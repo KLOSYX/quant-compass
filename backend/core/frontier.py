@@ -182,32 +182,49 @@ def _solve_minimum_variance(covariance, means=None, minimum_return=None, initial
                 "jac": lambda w: vector,
             }
         )
-    answer = minimize(
-        lambda w: float(w @ q @ w),
-        start,
-        jac=lambda w: 2 * q @ w,
-        method="SLSQP",
-        bounds=bounds,
-        constraints=constraints,
-        options={"ftol": 1e-14, "maxiter": 1000},
-    )
-    if not answer.success:
-        return None
-    weights = np.asarray(answer.x, dtype=float)
-    if not is_feasible(weights):
-        return None
-    weights = np.maximum(weights, 0)
-    weights /= weights.sum()
-    if not is_feasible(weights):
-        return None
-    gradient = 2 * q @ weights
-    certificate = linprog(gradient, **linear_kwargs)
-    if not certificate.success:
-        return None
-    gap = max(0.0, float(gradient @ weights - certificate.fun))
-    if gap > 1e-7:
-        return None
-    return weights, gap
+
+    def certify(answer):
+        if not answer.success:
+            return None
+        weights = np.asarray(answer.x, dtype=float)
+        if not is_feasible(weights):
+            return None
+        weights = np.maximum(weights, 0)
+        weights /= weights.sum()
+        if not is_feasible(weights):
+            return None
+        gradient = 2 * q @ weights
+        certificate = linprog(gradient, **linear_kwargs)
+        if not certificate.success:
+            return None
+        gap = max(0.0, float(gradient @ weights - certificate.fun))
+        if gap > 1e-7:
+            return None
+        return weights, gap
+
+    # SLSQP can stop on a tiny objective change before satisfying the global
+    # gap check when equity and money-market variances differ by many orders
+    # of magnitude. Polish the feasible iterate, then try a fresh feasible
+    # vertex. Every attempt must pass the SAME feasibility and gap checks.
+    for attempt in range(3):
+        if attempt == 2:
+            start = feasible.x
+        answer = minimize(
+            lambda w: float(w @ q @ w),
+            start,
+            jac=lambda w: 2 * q @ w,
+            method="SLSQP",
+            bounds=bounds,
+            constraints=constraints,
+            options={"ftol": 1e-14, "maxiter": 1000},
+        )
+        certified = certify(answer)
+        if certified is not None:
+            return certified
+        candidate = getattr(answer, "x", None)
+        if candidate is not None and is_feasible(np.asarray(candidate)):
+            start = np.asarray(candidate)
+    return None
 
 
 def calculate_efficient_frontier(
