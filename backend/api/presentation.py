@@ -41,6 +41,7 @@ def build_fund_advice(
         gross_gap = max(0.0, gap_val) * (1 + buy_fee)
         monthly_buy_limit = fund_monthly_limits.get(code, float("inf"))
         allocation_state = fund_execution.allocation_state
+        limit_applied = False
 
         # Reset action and amount for each fund to prevent leakage
         # Using a more robust if-elif-else structure
@@ -108,9 +109,6 @@ def build_fund_advice(
         else:
             action = "Hold"
             reason = "仓位已达标"
-
-        if gap_val <= 0:
-            limit_applied = False
 
         # target_val is already calculated as the ideal target (current + gap)
 
