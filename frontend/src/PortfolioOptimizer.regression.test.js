@@ -33,6 +33,55 @@ test('preserves legacy holdings for explicit migration rather than silently drop
     });
 });
 
+test.each(['zh', 'en'])('keeps legacy and removed holdings editable until explicitly corrected (%s)', async language => {
+    const t = translations[language];
+    localStorage.setItem('appLanguage', language);
+    localStorage.setItem('fundCodes', JSON.stringify(['A', 'C']));
+    localStorage.setItem('fundNames', JSON.stringify({ A: 'Fund A', B: 'Removed Fund B', C: 'Fund C' }));
+    localStorage.setItem('confirmedTarget', JSON.stringify({ weights: { A: 1 } }));
+    localStorage.setItem('initialHoldings', JSON.stringify({ A: '1000', RiskFree: '300', B: '200' }));
+    localStorage.setItem('currentCash', '20');
+    localStorage.setItem('monthlyInvestment', '1000');
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+        if (url === '/api/analyze') return { ok: true, json: async () => ({
+            analysis_status: 'target_only_fallback', fallback_message: 'Target only',
+            fallback_target: { weights: { A: 1 }, risk: null, return: null },
+            efficient_frontier: [], recommended_point_index: null,
+            fund_names: { A: 'Fund A', C: 'Fund C' }, warnings: []
+        }) };
+        const body = JSON.parse(options.body);
+        if (body.current_holdings.B || body.current_holdings.RiskFree) {
+            return { ok: false, json: async () => ({ detail: 'Stored holdings require correction' }) };
+        }
+        return { ok: true, json: async () => ({ monthly_budget: 1000, recommended_monthly_investment: 1000, fund_advice: [] }) };
+    });
+    render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
+    fireEvent.click(screen.getByRole('button', { name: t.analyze_btn }));
+    expect(await screen.findByLabelText('RiskFree')).toHaveValue(300);
+    expect(screen.getByLabelText('Removed Fund B')).toHaveValue(200);
+    expect(screen.getByLabelText('Fund C')).toBeInTheDocument();
+    expect(screen.getByText(t.legacy_riskfree_holding_help)).toBeInTheDocument();
+    expect(screen.getByText(t.outside_universe_holding_help)).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('initialHoldings'))).toEqual({ A: '1000', RiskFree: '300', B: '200' });
+
+    fireEvent.change(screen.getByLabelText('Removed Fund B'), { target: { value: '150' } });
+    fireEvent.click(screen.getByRole('button', { name: `${t.clear_verified_holding} RiskFree` }));
+    expect(JSON.parse(localStorage.getItem('initialHoldings'))).toEqual({ A: '1000', B: '150' });
+    expect(localStorage.getItem('currentCash')).toBe('20');
+    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Stored holdings require correction');
+    let requests = fetchMock.mock.calls.filter(([url]) => url === '/api/current_recommendation');
+    expect(JSON.parse(requests[0][1].body).current_holdings).toEqual({ A: 1000, B: 150 });
+
+    fireEvent.click(screen.getByRole('button', { name: `${t.clear_verified_holding} Removed Fund B` }));
+    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/api/current_recommendation')).toHaveLength(2));
+    requests = fetchMock.mock.calls.filter(([url]) => url === '/api/current_recommendation');
+    const corrected = JSON.parse(requests[1][1].body);
+    expect(corrected.current_holdings).toEqual({ A: 1000 });
+    expect(corrected.current_cash).toBe(20);
+});
+
 test('builds explicit categories only for the current analysis universe', () => {
     expect(buildAssetCategoriesPayload(
         ['000001', '000002', '000003'],

@@ -310,6 +310,15 @@ function PortfolioOptimizer() {
         localStorage.setItem('initialHoldings', JSON.stringify(newHoldings));
     };
 
+    const handleClearStoredHolding = (code) => {
+        const newHoldings = { ...initialHoldings };
+        delete newHoldings[code];
+        setInitialHoldings(newHoldings);
+        localStorage.setItem('initialHoldings', JSON.stringify(newHoldings));
+        setStrategyResult(null);
+        setRecommendationResult(null);
+    };
+
     const setDateRange = (years) => {
         const end = new Date();
         const start = new Date();
@@ -802,6 +811,11 @@ function PortfolioOptimizer() {
     const isRecommendedPointSelected = sameTargetWeights(recommendedPoint, selectedPoint);
     const canUndoTarget = previousTarget?.weights && !sameTargetWeights(previousTarget, selectedPoint)
         && Object.keys(previousTarget.weights).every(code => fundCodes.includes(code) || code === 'RiskFree');
+    const holdingInputCodes = [...new Set([
+        ...fundCodes,
+        ...Object.keys(selectedPoint?.weights || {}),
+        ...Object.keys(initialHoldings)
+    ])];
 
     return (
         <div className="portfolio-optimizer">
@@ -1141,12 +1155,20 @@ function PortfolioOptimizer() {
                                             <table className="data-table">
                                                 <thead><tr><th>{t('current_holding_val')}</th><th>{t('input_amount')}</th></tr></thead>
                                                 <tbody>
-                                                    {Object.entries(selectedPoint.weights).map(([code, weight]) => (
-                                                        <tr key={code}>
-                                                            <td>{fundNames[code] || analysisResult.fund_names[code] || code}</td>
-                                                            <td><input type="number" className="form-input py-1 text-sm w-32" value={initialHoldings[code] || ''} onChange={(e) => handleHoldingChange(code, e.target.value)} placeholder="0" /></td>
-                                                        </tr>
-                                                    ))}
+                                                    {holdingInputCodes.map(code => {
+                                                        const name = fundNames[code] || analysisResult.fund_names[code] || code;
+                                                        const outsideUniverse = !fundCodes.includes(code);
+                                                        return <tr key={code}>
+                                                            <td>
+                                                                <label htmlFor={`holding-${code}`}>{name}</label>
+                                                                {outsideUniverse && <p className="panel-copy">{t(code === 'RiskFree' ? 'legacy_riskfree_holding_help' : 'outside_universe_holding_help')}</p>}
+                                                            </td>
+                                                            <td>
+                                                                <input id={`holding-${code}`} type="number" className="form-input py-1 text-sm w-32" value={initialHoldings[code] ?? ''} onChange={(e) => handleHoldingChange(code, e.target.value)} placeholder="0" />
+                                                                {outsideUniverse && <button type="button" className="text-link-btn" aria-label={`${t('clear_verified_holding')} ${name}`} onClick={() => handleClearStoredHolding(code)}>{t('clear_verified_holding')}</button>}
+                                                            </td>
+                                                        </tr>;
+                                                    })}
                                                 </tbody>
                                             </table>
                                         </div>
