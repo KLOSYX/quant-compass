@@ -61,3 +61,18 @@ test('exports settlement conditions and does not present unavailable risk as zer
     expect(html).not.toContain('<svg');
     expect(html).toContain('— / —');
 });
+
+test('exports multiple conditional purchases without text between table rows', () => {
+    const html = createPortfolioReportHtml({
+        ...options,
+        recommendationResult: {
+            ...options.recommendationResult,
+            rebalancing: { conditional_buys_after_settlement: { A: 2000, B: 1000 } }
+        }
+    });
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    const tables = Array.from(document.querySelectorAll('table'));
+    const conditionalTable = tables[tables.length - 1];
+    expect(conditionalTable.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(html).not.toContain('</tr>,<tr>');
+});
