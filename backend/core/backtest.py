@@ -1,8 +1,12 @@
-from typing import Dict
+from typing import Dict, Mapping
 
 import numpy as np
 import pandas as pd
 
+from core.cash_carryover import (
+    settle_opening_sale_proceeds,
+    update_reusable_cash_after_execution,
+)
 from core.classification import (
     calculate_exposure_metrics,
     normalize_asset_categories,
@@ -22,6 +26,7 @@ from core.execution_optimizer import build_execution_covariance
 from core.portfolio import (
     decompose_selected_weights,
     normalize_weights,
+    validate_initial_holdings,
     validate_weight_universe,
 )
 from core.performance import performance_summary
@@ -29,13 +34,13 @@ from core.risk import calculate_max_drawdown
 from core.strategy import (
     validate_strategy_params,
 )
+from core.validation import non_negative_number
 
 
 def backtest_lump_sum(
     df_nav, weights_dict, total_investment, initial_holdings=None, initial_cash=0.0
 ):
-    if initial_holdings is None:
-        initial_holdings = {}
+    initial_holdings = validate_initial_holdings(initial_holdings, list(df_nav.columns))
     validate_weight_universe(weights_dict, list(df_nav.columns))
     weights = normalize_weights(weights_dict, list(df_nav.columns))
     initial_nav = df_nav.iloc[0]
@@ -97,8 +102,7 @@ def backtest_lump_sum(
 def backtest_dca(
     df_nav, weights_dict, monthly_investment, initial_holdings=None, initial_cash=0.0
 ):
-    if initial_holdings is None:
-        initial_holdings = {}
+    initial_holdings = validate_initial_holdings(initial_holdings, list(df_nav.columns))
     validate_weight_universe(weights_dict, list(df_nav.columns))
     weights = normalize_weights(weights_dict, list(df_nav.columns))
     initial_nav = df_nav.iloc[0]
@@ -263,11 +267,18 @@ def backtest_fixed_target(
     )
 
     # Initialize holdings from initial_holdings if provided
-    if initial_holdings is None:
-        initial_holdings = {}
-    if "RiskFree" not in df_nav.columns and initial_holdings.get("RiskFree", 0.0) > 0:
+    raw_holdings = initial_holdings or {}
+    if not isinstance(raw_holdings, Mapping):
+        raise ValueError("initial_holdings must be a mapping of asset code to amount")
+    risk_free_initial = (
+        non_negative_number(raw_holdings["RiskFree"], "initial_holdings.RiskFree")
+        if "RiskFree" in raw_holdings
+        else 0.0
+    )
+    if "RiskFree" not in df_nav.columns and risk_free_initial > 0:
         df_nav = df_nav.copy()
         df_nav["RiskFree"] = 1.0
+    initial_holdings = validate_initial_holdings(raw_holdings, list(df_nav.columns))
 
     selected = decompose_selected_weights(weights_dict, list(df_nav.columns))
     normalized_asset_categories = normalize_asset_categories(
@@ -315,7 +326,10 @@ def backtest_fixed_target(
         initial_nav.to_dict(),
     )
     regular_contribution = monthly_investment
-    reusable_cash_remaining = available_existing_cash
+    reusable_cash_remaining = min(
+        max(0.0, available_existing_cash),
+        max(0.0, cash_balance - minimum_cash_reserve),
+    )
     unit_nav_history = {}
     external_contributions = []
     if accumulated_investment > 0:
@@ -330,9 +344,12 @@ def backtest_fixed_target(
             if contributions is None
             else float(contributions.get(timestamp, 0.0))
         )
-        settled_sales = ledger.receivables.pop("sale_proceeds", 0.0)
-        ledger.cash += settled_sales
-        reusable_cash_remaining += settled_sales
+        settlement = settle_opening_sale_proceeds(
+            ledger,
+            reusable_cash=reusable_cash_remaining,
+            minimum_cash_reserve=minimum_cash_reserve,
+        )
+        reusable_cash_remaining = settlement.reusable_cash_after
         if idx > 0:
             ledger.process_actions(
                 corporate_actions,
@@ -380,7 +397,7 @@ def backtest_fixed_target(
                 reuse_settled_sale_proceeds=reuse_settled_sale_proceeds,
                 allocation_method=execution_allocation_method,
                 execution_covariance=build_execution_covariance(
-                    signal_nav.iloc[:idx],
+                    signal_nav.loc[signal_nav.index < timestamp],
                     risky_columns,
                     estimation_window=estimation_window,
                 ),
@@ -406,30 +423,32 @@ def backtest_fixed_target(
         )
 
         ledger.apply_execution(execution, nav_row.to_dict())
-        reusable_cash_remaining = max(
-            0.0,
-            reusable_cash_remaining
-            - max(
-                0.0,
-                execution.total_gross_buy
-                + execution.risk_free_gross_buy
-                - monthly_investment
-                - execution.reused_sale_proceeds,
-            ),
+        reusable_cash_remaining = update_reusable_cash_after_execution(
+            reusable_cash_before=reusable_cash_remaining,
+            cash_before_contribution=cash_balance,
+            monthly_investment=monthly_investment,
+            minimum_cash_reserve=minimum_cash_reserve,
+            execution=execution,
+            ending_cash=ledger.cash,
         )
         total_shares = pd.Series(
             {code: ledger.shares.get(code, 0.0) for code in risky_columns}, dtype=float
         )
         risk_free_shares = ledger.shares.get("RiskFree", 0.0)
         cash_balance = ledger.cash
-        pending_sale_proceeds = sum(ledger.receivables.values())
+        pending_sale_proceeds = ledger.pending_sale_proceeds()
+        total_receivables = ledger.total_receivables()
+        pending_distribution_receivables = ledger.pending_distribution_receivables()
         execution_history[timestamp] = {
             "total_gross_buy": execution.total_gross_buy,
             "total_gross_sell": execution.total_gross_sell,
             "total_net_sell_proceeds": execution.total_net_sell_proceeds,
             "reused_sale_proceeds": execution.reused_sale_proceeds,
             "cash_after": execution.cash_after,
+            "reusable_cash_after": reusable_cash_remaining,
             "pending_sale_proceeds": pending_sale_proceeds,
+            "pending_distribution_receivables": pending_distribution_receivables,
+            "total_receivables": total_receivables,
             "risk_free_after": execution.risk_free_after,
             "accounting_error": execution.accounting_error,
             "allocation_diagnostics": dict(execution.allocation_diagnostics),
@@ -456,7 +475,7 @@ def backtest_fixed_target(
         if can_use_risk_free_asset:
             attribution_dict["RiskFree"] = risk_free_shares * nav_row["RiskFree"]
         attribution_dict["Cash"] = cash_balance
-        attribution_dict["PendingCash"] = pending_sale_proceeds
+        attribution_dict["PendingCash"] = total_receivables
         attribution_history[timestamp] = attribution_dict
 
         total_portfolio_value = ledger.wealth(nav_row.to_dict())

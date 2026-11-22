@@ -11,6 +11,13 @@ from core.domain import CorporateAction, DistributionPolicy, canonical_hash
 from core.validation import finite_number, non_negative_number
 
 
+SALE_PROCEEDS_RECEIVABLE_KEY = "sale_proceeds"
+RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY = "reserve_repair_proceeds"
+SALE_RECEIVABLE_KEYS = frozenset(
+    {SALE_PROCEEDS_RECEIVABLE_KEY, RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY}
+)
+
+
 @dataclass
 class AccountUnitLedger:
     shares: dict[str, float]
@@ -149,6 +156,24 @@ class AccountUnitLedger:
         self.unit_nav_history[pd.Timestamp(timestamp)] = nav
         return nav
 
+    def total_receivables(self) -> float:
+        return float(sum(self.receivables.values()))
+
+    def pending_sale_proceeds(self) -> float:
+        return float(
+            self.receivables.get(SALE_PROCEEDS_RECEIVABLE_KEY, 0.0)
+            + self.receivables.get(RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY, 0.0)
+        )
+
+    def pending_distribution_receivables(self) -> float:
+        return float(
+            sum(
+                amount
+                for key, amount in self.receivables.items()
+                if key not in SALE_RECEIVABLE_KEYS
+            )
+        )
+
     def apply_execution(self, execution, prices: Mapping[str, float]) -> None:
         """Post validated trades once; receivables never become spendable cash."""
         for code, item in execution.funds.items():
@@ -158,7 +183,20 @@ class AccountUnitLedger:
                 prices["RiskFree"]
             )
         self.cash = execution.cash_after
-        self.receivables["sale_proceeds"] = execution.pending_sale_proceeds
+        total_pending = max(0.0, float(execution.pending_sale_proceeds))
+        repair_pending = min(
+            total_pending,
+            max(0.0, float(getattr(execution, "reserve_repair_pending_proceeds", 0.0))),
+        )
+        reinvestable_pending = max(0.0, total_pending - repair_pending)
+        if reinvestable_pending > 1e-12:
+            self.receivables[SALE_PROCEEDS_RECEIVABLE_KEY] = reinvestable_pending
+        else:
+            self.receivables.pop(SALE_PROCEEDS_RECEIVABLE_KEY, None)
+        if repair_pending > 1e-12:
+            self.receivables[RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY] = repair_pending
+        else:
+            self.receivables.pop(RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY, None)
 
     def process_actions(self, actions, start, end, prices, policy="cash") -> None:
         """Process events between monthly trades using observed dealing prices.

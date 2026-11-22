@@ -3,7 +3,7 @@
 import numpy as np
 from scipy.optimize import linprog
 
-from core.limits import monthly_investment_limit
+from core.limits import effective_period_gross_limit
 
 
 def plan_rebalance_sales(
@@ -20,6 +20,8 @@ def plan_rebalance_sales(
     band,
     timestamp,
     planned_purchase_days,
+    min_purchase_amount=0.0,
+    amount_step=0.01,
 ):
     """First minimize absolute fee-adjusted target deviation, then turnover.
 
@@ -47,12 +49,14 @@ def plan_rebalance_sales(
     buy_bounds, sell_bounds = [], []
     for i, code in enumerate(codes):
         config = investment_limits.get(code)
-        limit = monthly_investment_limit(
-            config, timestamp, planned_purchase_days=planned_purchase_days
+        limit = effective_period_gross_limit(
+            config,
+            timestamp=timestamp,
+            buy_fee_rate=float(buy_rate[i]),
+            planned_purchase_days=planned_purchase_days,
+            min_purchase_amount=min_purchase_amount,
+            amount_step=amount_step,
         )
-        config = config.model_dump() if hasattr(config, "model_dump") else config or {}
-        if config.get("limit_basis") == "net_asset_add":
-            limit *= 1 + buy_rate[i]
         gap = targets[code] - baseline_values.get(code, 0)
         # Keep existing contribution purchases feasible, even if their fee makes
         # the resulting tiny gap switch sign.

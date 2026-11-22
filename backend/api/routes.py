@@ -55,6 +55,7 @@ from core.portfolio import (
     append_fee_warnings,
     decompose_selected_weights,
     normalize_risky_weights,
+    validate_initial_holdings,
 )
 from core.risk import calculate_asset_diagnostics, estimate_account_risk
 from core.reference import build_reference_basket
@@ -372,8 +373,16 @@ async def analyze_portfolio(request: AnalysisRequest):
                 cvar_limit=request.cvar_limit,
                 enable_drawdown_constraint=request.enable_drawdown_constraint,
                 max_drawdown_limit=request.max_drawdown_limit,
-                initial_lump_sum=request.initial_lump_sum or 0.0,
-                monthly_investment=request.monthly_investment or 1000.0,
+                initial_lump_sum=(
+                    0.0
+                    if request.initial_lump_sum is None
+                    else request.initial_lump_sum
+                ),
+                monthly_investment=(
+                    1000.0
+                    if request.monthly_investment is None
+                    else request.monthly_investment
+                ),
                 fund_investment_limits=request.fund_investment_limits,
                 asset_categories=asset_categories,
                 daily_nav=daily_nav,
@@ -988,6 +997,7 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
             weights_dict=request.weights,
             holdings_dict=request.initial_holdings,
         )
+        validate_initial_holdings(request.initial_holdings, list(fund_df.columns))
         asset_categories = normalize_asset_categories(
             list(fund_df.columns), request.asset_categories
         )

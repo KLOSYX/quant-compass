@@ -1,10 +1,41 @@
-from typing import Dict, List
+from typing import Dict, List, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
 from fastapi import HTTPException
 
-from core.validation import finite_number
+from core.validation import finite_number, non_negative_number
+
+
+def validate_initial_holdings(
+    initial_holdings: Mapping[str, object] | None,
+    valid_columns: Sequence[str],
+    *,
+    field_name: str = "initial_holdings",
+    universe_name: str = "current analysis universe",
+) -> dict[str, float]:
+    """Validate that initial holdings are finite, non-negative, and in-universe."""
+    if initial_holdings is None:
+        return {}
+    if not isinstance(initial_holdings, Mapping):
+        raise ValueError(f"{field_name} must be a mapping of asset code to amount")
+
+    valid_set = set(valid_columns)
+    parsed: dict[str, float] = {}
+    unknown_assets: list[str] = []
+    for raw_code, raw_value in initial_holdings.items():
+        code = str(raw_code)
+        amount = non_negative_number(raw_value, f"{field_name}.{code}")
+        parsed[code] = amount
+        if amount > 1e-12 and code not in valid_set:
+            unknown_assets.append(code)
+
+    if unknown_assets:
+        raise ValueError(
+            f"{field_name} contain assets outside the {universe_name}: "
+            + ", ".join(sorted(unknown_assets))
+        )
+    return parsed
 
 
 def normalize_weights(

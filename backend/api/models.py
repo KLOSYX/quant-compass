@@ -1,7 +1,7 @@
 from datetime import date
-from typing import Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from core.constants import (
     DEFAULT_APPLY_FUND_FEES_TO_HISTORY,
@@ -14,15 +14,24 @@ from core.constants import (
 )
 
 
+def _reject_bool_number(value: Any) -> Any:
+    if isinstance(value, bool):
+        raise ValueError("numeric field must not be a boolean")
+    return value
+
+
+StrictFloat = Annotated[float, BeforeValidator(_reject_bool_number)]
+
+
 class FiniteBaseModel(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
 
 class FundInvestmentLimit(FiniteBaseModel):
-    daily_limit: Optional[float] = None
-    monthly_limit: Optional[float] = None
-    daily_used: float = Field(default=0.0, ge=0)
-    monthly_used: float = Field(default=0.0, ge=0)
+    daily_limit: Optional[StrictFloat] = None
+    monthly_limit: Optional[StrictFloat] = None
+    daily_used: StrictFloat = Field(default=0.0, ge=0)
+    monthly_used: StrictFloat = Field(default=0.0, ge=0)
     limit_basis: Literal["gross_cash_out", "net_asset_add"] = "gross_cash_out"
 
 
@@ -33,8 +42,8 @@ class FundNamesRequest(FiniteBaseModel):
 class ActualFillRequest(FiniteBaseModel):
     decision_hash: str
     filled_at: date
-    fills: Dict[str, float]
-    fees: Dict[str, float] = {}
+    fills: Dict[str, StrictFloat]
+    fees: Dict[str, StrictFloat] = {}
 
 
 class PortfolioSettings(FiniteBaseModel):
@@ -47,29 +56,29 @@ class PortfolioSettings(FiniteBaseModel):
     substitute_for: Dict[str, str] = {}
     planning_period_days: int = Field(default=30, ge=1)
     planned_purchase_days: Optional[int] = Field(default=21, ge=1)
-    min_purchase_amount: float = Field(default=0.0, ge=0)
-    amount_step: float = Field(default=0.01, gt=0)
+    min_purchase_amount: StrictFloat = Field(default=0.0, ge=0)
+    amount_step: StrictFloat = Field(default=0.01, gt=0)
     apply_fund_fees_to_history: bool = DEFAULT_APPLY_FUND_FEES_TO_HISTORY
-    risk_free_rate: Optional[float] = None
-    benchmark_rate: Optional[float] = None
+    risk_free_rate: Optional[StrictFloat] = None
+    benchmark_rate: Optional[StrictFloat] = None
     strategy_mode: Literal["fixed_weight"] = DEFAULT_STRATEGY_MODE
     estimation_window: int = DEFAULT_ESTIMATION_WINDOW
-    minimum_cash_reserve: float = Field(default=0.0, ge=0)
+    minimum_cash_reserve: StrictFloat = Field(default=0.0, ge=0)
     rebalance_enabled: bool = True
-    rebalance_band: float = Field(default=0.02, ge=0, le=1)
-    available_existing_cash: float = Field(default=0.0, ge=0)
-    pending_sale_proceeds: float = Field(default=0.0, ge=0)
-    pending_sell_amounts: Dict[str, float] = {}
-    redemption_limits: Dict[str, float] = {}
+    rebalance_band: StrictFloat = Field(default=0.02, ge=0, le=1)
+    available_existing_cash: StrictFloat = Field(default=0.0, ge=0)
+    pending_sale_proceeds: StrictFloat = Field(default=0.0, ge=0)
+    pending_sell_amounts: Dict[str, StrictFloat] = {}
+    redemption_limits: Dict[str, StrictFloat] = {}
     planned_purchase_dates: List[date] = []
     enable_cvar_constraint: bool = True
-    cvar_confidence: float = DEFAULT_CVAR_CONFIDENCE
-    cvar_limit: float = DEFAULT_CVAR_LIMIT
+    cvar_confidence: StrictFloat = DEFAULT_CVAR_CONFIDENCE
+    cvar_limit: StrictFloat = DEFAULT_CVAR_LIMIT
     enable_drawdown_constraint: bool = True
-    max_drawdown_limit: float = DEFAULT_MAX_DRAWDOWN_LIMIT
+    max_drawdown_limit: StrictFloat = DEFAULT_MAX_DRAWDOWN_LIMIT
     risk_horizon_days: int = DEFAULT_RISK_HORIZON_DAYS
-    buy_fee: Dict[str, float] = {}
-    sell_fee: Dict[str, float] = {}
+    buy_fee: Dict[str, StrictFloat] = {}
+    sell_fee: Dict[str, StrictFloat] = {}
     fund_investment_limits: Dict[str, FundInvestmentLimit] = {}
     allow_partial_return_data_for_research: bool = False
 
@@ -84,24 +93,24 @@ class PortfolioSettings(FiniteBaseModel):
 
 
 class AnalysisRequest(PortfolioSettings):
-    target_weights: Optional[Dict[str, float]] = None
-    fund_fees: Dict[str, float]
+    target_weights: Optional[Dict[str, StrictFloat]] = None
+    fund_fees: Dict[str, StrictFloat]
     start_date: Optional[date] = None
     end_date: Optional[date] = None
     # Add Strategy Params to align chart with actual backtest
     include_strategy_frontier: bool = False
-    initial_lump_sum: Optional[float] = 10000.0
-    monthly_investment: Optional[float] = 1000.0
+    initial_lump_sum: Optional[StrictFloat] = 10000.0
+    monthly_investment: Optional[StrictFloat] = 1000.0
 
 
 class StrategyBacktestRequest(PortfolioSettings):
-    weights: Dict[str, float]
-    fund_fees: Dict[str, float]
+    weights: Dict[str, StrictFloat]
+    fund_fees: Dict[str, StrictFloat]
     start_date: date
     end_date: date
-    monthly_investment: float
-    initial_holdings: Dict[str, float] = {}
-    initial_cash: float = 0.0
+    monthly_investment: StrictFloat
+    initial_holdings: Dict[str, StrictFloat] = {}
+    initial_cash: StrictFloat = 0.0
     exit_fund_codes: List[str] = []
     reuse_settled_sale_proceeds: bool = False
     include_walk_forward: bool = False
@@ -109,10 +118,10 @@ class StrategyBacktestRequest(PortfolioSettings):
 
 
 class CurrentRecommendationRequest(PortfolioSettings):
-    fund_fees: Dict[str, float] = {}
-    weights: Dict[str, float]
-    current_holdings: Dict[str, float] = {}
-    current_cash: float = 0.0
-    monthly_budget: float
+    fund_fees: Dict[str, StrictFloat] = {}
+    weights: Dict[str, StrictFloat]
+    current_holdings: Dict[str, StrictFloat] = {}
+    current_cash: StrictFloat = 0.0
+    monthly_budget: StrictFloat
     exit_fund_codes: List[str] = []
     reuse_settled_sale_proceeds: bool = False

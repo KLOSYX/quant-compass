@@ -160,6 +160,8 @@ class ReturnQuality:
     reconciliation_tolerance: float | None = None
     availability_quality: AvailabilityQuality = "inferred"
     warnings: tuple[str, ...] = ()
+    reconciliation_error_unit: str | None = None
+    reconciliation_precision_basis: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.status not in {"verified", "reconciled", "partial", "unsupported"}:

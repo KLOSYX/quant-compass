@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import math
 from typing import Mapping
 
 import pandas as pd
 
 from core.domain import MarketSnapshot, SubstitutionGroup, canonical_hash
-from core.execution import ExecutionResult, execute_monthly_plan
+from core.execution import EXECUTION_EPSILON, ExecutionResult, execute_monthly_plan
 from core.portfolio import decompose_selected_weights
 from core.rebalancing import plan_rebalance_sales
 from core.validation import non_negative_number, unit_interval_number
 
 
-DECISION_ENGINE_VERSION = "4.1"
+DECISION_ENGINE_VERSION = "4.2"
+MAX_ROUNDED_SALE_SEARCH_ITERATIONS = 8
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,180 @@ class DecisionResult:
     constraint_residuals: Mapping[str, float | bool]
     warnings: tuple[str, ...]
     decision_readiness: str
+
+
+def _remaining_stage2_limits(
+    investment_limits: Mapping[str, object],
+    stage1_execution: ExecutionResult,
+    *,
+    pending_sell_amounts: Mapping[str, float],
+) -> dict[str, dict[str, object]]:
+    """Preserve daily/monthly limits after locking Stage 1 immediate orders."""
+    remaining: dict[str, dict[str, object]] = {}
+    all_codes = [*stage1_execution.funds.keys(), "RiskFree"]
+    for code in all_codes:
+        stage1_sold = (
+            stage1_execution.risk_free_gross_sell
+            if code == "RiskFree"
+            else stage1_execution.funds[code].gross_sell
+        )
+        if (
+            stage1_sold > EXECUTION_EPSILON
+            or float(pending_sell_amounts.get(code, 0.0)) > EXECUTION_EPSILON
+        ):
+            remaining[code] = {
+                "monthly_limit": 0.0,
+                "limit_basis": "gross_cash_out",
+            }
+            continue
+        config = investment_limits.get(code)
+        if config is None:
+            continue
+        config_dict = (
+            config.model_dump() if hasattr(config, "model_dump") else dict(config)
+        )
+        stage1_buy = (
+            stage1_execution.risk_free_gross_buy
+            if code == "RiskFree"
+            else stage1_execution.funds[code].gross_buy
+        )
+        config_dict["prior_gross_buy"] = (
+            float(config_dict.get("prior_gross_buy", 0.0)) + stage1_buy
+        )
+        remaining[code] = config_dict
+    return remaining
+
+
+def _l1_target_deviation(
+    holdings_by_code: Mapping[str, float],
+    all_targets: Mapping[str, float],
+    total_fees: float,
+) -> float:
+    capital = sum(all_targets.values())
+    if capital <= EXECUTION_EPSILON:
+        return 0.0
+    adjusted_capital = max(0.0, capital - total_fees)
+    return float(
+        sum(
+            abs(holdings_by_code.get(code, 0.0) - (target / capital) * adjusted_capital)
+            for code, target in all_targets.items()
+        )
+    )
+
+
+def _trim_sales_to_target_net(
+    sales: Mapping[str, float],
+    *,
+    target_net: float,
+    sell_fees: Mapping[str, float],
+) -> dict[str, float]:
+    """Scale down candidate sales from highest sell-fee legs first to fit target_net."""
+    if target_net <= EXECUTION_EPSILON:
+        return {}
+    keep_order = sorted(
+        sales.keys(),
+        key=lambda code: (float(sell_fees.get(code, 0.0)), code),
+    )
+    remaining_net = float(target_net)
+    trimmed: dict[str, float] = {}
+    for code in keep_order:
+        if remaining_net <= EXECUTION_EPSILON:
+            break
+        fee = float(sell_fees.get(code, 0.0))
+        max_gross = float(sales[code])
+        max_net = max_gross * (1.0 - fee)
+        if max_net <= remaining_net + 1e-12:
+            if max_gross >= 0.01:
+                trimmed[code] = max_gross
+            remaining_net = max(0.0, remaining_net - max_net)
+        else:
+            needed_gross = remaining_net / (1.0 - fee)
+            ceiled_gross = min(
+                max_gross,
+                math.ceil((needed_gross - 1e-12) * 100.0) / 100.0,
+            )
+            if ceiled_gross >= 0.01:
+                trimmed[code] = ceiled_gross
+            remaining_net = 0.0
+    return trimmed
+
+
+def _evaluate_two_stage_rebalance(
+    candidate_sales: Mapping[str, float],
+    *,
+    execution_kwargs: Mapping[str, object],
+    all_targets: Mapping[str, float],
+    buy_fees: Mapping[str, float],
+    as_of,
+    planned_purchase_days: int,
+    pending_sell_amounts: Mapping[str, float],
+):
+    """Fix Stage 1 immediate orders, then independently verify Stage 2 conditional buys."""
+    unsettled = execute_monthly_plan(
+        **{
+            **execution_kwargs,
+            "planned_sales": candidate_sales,
+            "reuse_settled_sale_proceeds": False,
+        }
+    )
+    net_proceeds = float(unsettled.pending_sale_proceeds)
+    if net_proceeds <= EXECUTION_EPSILON:
+        return unsettled, 0.0, {}, {}, float(unsettled.transaction_fees), "standard"
+
+    stage1_holdings = {
+        code: float(item.executable_holding) for code, item in unsettled.funds.items()
+    }
+    remaining_limits = _remaining_stage2_limits(
+        execution_kwargs.get("investment_limits") or {},
+        unsettled,
+        pending_sell_amounts=pending_sell_amounts,
+    )
+    conditional_stage = execute_monthly_plan(
+        **{
+            **execution_kwargs,
+            "current_holdings": stage1_holdings,
+            "current_risk_free": unsettled.risk_free_after,
+            "current_cash": 0.0,
+            "monthly_budget": net_proceeds,
+            "available_existing_cash": 0.0,
+            "minimum_cash_reserve": 0.0,
+            "target_cash": 0.0,
+            "exit_fund_codes": (),
+            "reuse_settled_sale_proceeds": False,
+            "repair_cash_reserve": False,
+            "planned_sales": {},
+            "investment_limits": remaining_limits,
+            "existing_pending_proceeds": 0.0,
+        }
+    )
+    conditional_buys = {
+        code: float(item.gross_buy)
+        for code, item in conditional_stage.funds.items()
+        if item.gross_buy > EXECUTION_EPSILON
+    }
+    if conditional_stage.risk_free_gross_buy > EXECUTION_EPSILON:
+        conditional_buys["RiskFree"] = float(conditional_stage.risk_free_gross_buy)
+    sale_funded_buys = float(
+        conditional_stage.total_gross_buy + conditional_stage.risk_free_gross_buy
+    )
+    final_holdings = {
+        code: float(item.executable_holding)
+        for code, item in conditional_stage.funds.items()
+    }
+    if "RiskFree" in all_targets:
+        final_holdings["RiskFree"] = float(conditional_stage.risk_free_after)
+    total_fees = float(unsettled.transaction_fees + conditional_stage.transaction_fees)
+    allocation_mode = str(
+        conditional_stage.allocation_diagnostics.get("allocation_mode", "standard")
+    )
+    return (
+        unsettled,
+        sale_funded_buys,
+        conditional_buys,
+        final_holdings,
+        total_fees,
+        allocation_mode,
+    )
 
 
 def plan_month(
@@ -266,46 +442,84 @@ def plan_month(
                 band=context.rebalance_band,
                 timestamp=as_of,
                 planned_purchase_days=purchase_days,
+                min_purchase_amount=context.min_purchase_amount,
+                amount_step=context.amount_step,
             )
             if sales:
-                # A projection may use future proceeds; today's recommendation may not.
-                preview = execute_monthly_plan(
-                    **{
-                        **kwargs,
-                        "planned_sales": sales,
-                        "reuse_settled_sale_proceeds": True,
-                    }
+                baseline_l1 = _l1_target_deviation(
+                    values, all_targets, execution.transaction_fees
                 )
-                extra_buys = (
-                    preview.total_gross_buy
-                    + preview.risk_free_gross_buy
-                    - sum(buys.values())
-                )
-                if preview.total_net_sell_proceeds <= extra_buys + 0.01:
-                    execution = execute_monthly_plan(
-                        **{
-                            **kwargs,
-                            "planned_sales": sales,
-                            "reuse_settled_sale_proceeds": False,
-                        }
+                candidate_sales = dict(sales)
+                accepted_execution = None
+                accepted_conditional_buys: dict[str, float] = {}
+                accepted_allocation_mode = "standard"
+                final_status = None
+
+                for iteration in range(MAX_ROUNDED_SALE_SEARCH_ITERATIONS + 1):
+                    (
+                        unsettled,
+                        sale_funded_buys,
+                        conditional_buys,
+                        final_holdings,
+                        total_fees,
+                        allocation_mode,
+                    ) = _evaluate_two_stage_rebalance(
+                        candidate_sales,
+                        execution_kwargs=kwargs,
+                        all_targets=all_targets,
+                        buy_fees=context.buy_fees,
+                        as_of=as_of,
+                        planned_purchase_days=purchase_days,
+                        pending_sell_amounts=context.pending_sell_amounts,
                     )
-                    rebalance["conditional_buys_after_settlement"] = {
-                        c: max(0.0, f.gross_buy - execution.funds[c].gross_buy)
-                        for c, f in preview.funds.items()
-                        if f.gross_buy > execution.funds[c].gross_buy + 0.01
-                    }
-                    if (
-                        preview.risk_free_gross_buy
-                        > execution.risk_free_gross_buy + 0.01
-                    ):
-                        rebalance["conditional_buys_after_settlement"]["RiskFree"] = (
-                            preview.risk_free_gross_buy - execution.risk_free_gross_buy
+                    if sale_funded_buys <= EXECUTION_EPSILON:
+                        final_status = "rounded_purchase_capacity_insufficient"
+                        break
+                    if unsettled.pending_sale_proceeds <= sale_funded_buys + 0.01:
+                        final_l1 = _l1_target_deviation(
+                            final_holdings, all_targets, total_fees
+                        )
+                        if final_l1 < baseline_l1 - 1e-6:
+                            accepted_execution = unsettled
+                            accepted_conditional_buys = conditional_buys
+                            accepted_allocation_mode = allocation_mode
+                            final_status = "rebalance_planned"
+                        else:
+                            final_status = "no_post_fee_tracking_improvement"
+                        break
+                    if iteration >= MAX_ROUNDED_SALE_SEARCH_ITERATIONS:
+                        final_status = "rounded_sale_search_limit_reached"
+                        break
+                    trimmed_sales = _trim_sales_to_target_net(
+                        candidate_sales,
+                        target_net=sale_funded_buys,
+                        sell_fees=context.sell_fees,
+                    )
+                    if not trimmed_sales:
+                        final_status = "rounded_purchase_capacity_insufficient"
+                        break
+                    if trimmed_sales == candidate_sales:
+                        final_status = "rounded_sale_search_limit_reached"
+                        break
+                    candidate_sales = trimmed_sales
+
+                if accepted_execution is not None:
+                    execution = accepted_execution
+                    rebalance["status"] = "rebalance_planned"
+                    rebalance["conditional_buys_after_settlement"] = (
+                        accepted_conditional_buys
+                    )
+                    if accepted_allocation_mode != "standard":
+                        rebalance["conditional_allocation_mode"] = (
+                            accepted_allocation_mode
                         )
                     rebalance["condition"] = (
                         "卖出净款实际到账后，更新持仓和可用现金，重新核验购买日期、资格与剩余额度"
                     )
                 else:
-                    rebalance["status"] = "rounded_purchase_capacity_insufficient"
+                    rebalance["status"] = (
+                        final_status or "rounded_purchase_capacity_insufficient"
+                    )
     diagnostics = {
         **execution.allocation_diagnostics,
         "rebalancing": rebalance,

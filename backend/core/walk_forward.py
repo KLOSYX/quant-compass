@@ -4,6 +4,10 @@ from typing import Mapping
 import numpy as np
 import pandas as pd
 
+from core.cash_carryover import (
+    settle_opening_sale_proceeds,
+    update_reusable_cash_after_execution,
+)
 from core.classification import (
     ASSET_CATEGORIES,
     calculate_exposure_metrics,
@@ -25,7 +29,7 @@ from core.execution_optimizer import (
     strategic_fund_codes,
 )
 from core.frontier import calculate_efficient_frontier
-from core.portfolio import decompose_selected_weights
+from core.portfolio import decompose_selected_weights, validate_initial_holdings
 from core.risk import calculate_cvar_loss, calculate_drawdown_from_returns
 
 
@@ -374,6 +378,10 @@ def _summarize_state(
             if state.purchase_lots
             else None
         ),
+        "final_cash": float(state.cash),
+        "final_reusable_cash": float(state.reusable_cash),
+        "final_pending_sale_proceeds": float(state.ledger.pending_sale_proceeds()),
+        "final_total_receivables": float(state.ledger.total_receivables()),
         "unit_nav_history": state.unit_nav_history,
         "wealth_history": state.wealth_history,
         "data_access_audit": state.audit,
@@ -422,24 +430,11 @@ def evaluate_executable_walk_forward(
         raise ValueError("monthly_investment must be non-negative")
     if initial_cash < 0:
         raise ValueError("initial_cash must be non-negative")
-    initial_holdings = initial_holdings or {}
-    unknown_holdings = sorted(
-        code
-        for code, value in initial_holdings.items()
-        if code not in df_nav.columns and float(value or 0.0) > 0
+    initial_holdings = validate_initial_holdings(
+        initial_holdings,
+        list(df_nav.columns),
+        universe_name="walk-forward universe",
     )
-    if unknown_holdings:
-        raise ValueError(
-            "initial_holdings contain assets outside the walk-forward universe: "
-            + ", ".join(unknown_holdings)
-        )
-    negative_holdings = sorted(
-        code for code, value in initial_holdings.items() if float(value or 0.0) < 0
-    )
-    if negative_holdings:
-        raise ValueError(
-            "initial_holdings must be non-negative: " + ", ".join(negative_holdings)
-        )
     if len(df_nav) <= min_train_months:
         return {
             "status": "insufficient_data",
@@ -503,7 +498,10 @@ def evaluate_executable_walk_forward(
     equal_weights = {code: 1.0 / len(strategic_codes) for code in strategic_codes}
     fixed_weights = None
     for state in states.values():
-        state.reusable_cash = min(available_existing_cash, initial_cash)
+        state.reusable_cash = min(
+            max(0.0, available_existing_cash),
+            max(0.0, initial_cash - minimum_cash_reserve),
+        )
 
     for realized_position in range(min_train_months, len(df_nav)):
         signal_position = realized_position - 1
@@ -556,9 +554,12 @@ def evaluate_executable_walk_forward(
 
         for strategy_name, weights in strategy_weights.items():
             state = states[strategy_name]
-            settled_sales = state.ledger.receivables.pop("sale_proceeds", 0.0)
-            state.ledger.cash += settled_sales
-            state.reusable_cash += settled_sales
+            settlement = settle_opening_sale_proceeds(
+                state.ledger,
+                reusable_cash=state.reusable_cash,
+                minimum_cash_reserve=minimum_cash_reserve,
+            )
+            state.reusable_cash = settlement.reusable_cash_after
             signal_nav = account_nav.iloc[signal_position]
             realized_nav = account_nav.iloc[realized_position]
             current_assets = state.shares * signal_nav[state.shares.index]
@@ -571,11 +572,12 @@ def evaluate_executable_walk_forward(
                 current_assets.sum()
                 + current_risk_free
                 + state.cash
-                + sum(state.ledger.receivables.values())
+                + state.ledger.total_receivables()
             )
             unit_nav_before = (
                 wealth_before_flow / state.units if state.units > 0 else 1.0
             )
+            cash_before_contribution = state.cash
             if monthly_investment > 0:
                 state.ledger.contribute(
                     signal_date, monthly_investment, signal_nav.to_dict()
@@ -592,7 +594,7 @@ def evaluate_executable_walk_forward(
                         **current_assets.to_dict(),
                         "RiskFree": current_risk_free,
                     },
-                    cash=state.cash - monthly_investment,
+                    cash=cash_before_contribution,
                 ),
                 strategy=StrategySpec(strategy_name, weights),
                 context=ExecutionContext(
@@ -602,7 +604,7 @@ def evaluate_executable_walk_forward(
                     rebalance_band=rebalance_band,
                     redemption_limits=redemption_limits or {},
                     available_existing_cash=min(
-                        state.reusable_cash, state.cash - monthly_investment
+                        state.reusable_cash, cash_before_contribution
                     ),
                     buy_fees=buy_fees,
                     sell_fees=sell_fees,
@@ -646,15 +648,13 @@ def evaluate_executable_walk_forward(
                 else 0.0
             )
             state.ledger.apply_execution(execution, signal_nav.to_dict())
-            state.reusable_cash = max(
-                0.0,
-                state.reusable_cash
-                - max(
-                    0.0,
-                    execution.total_gross_buy
-                    + execution.risk_free_gross_buy
-                    - monthly_investment,
-                ),
+            state.reusable_cash = update_reusable_cash_after_execution(
+                reusable_cash_before=state.reusable_cash,
+                cash_before_contribution=cash_before_contribution,
+                monthly_investment=monthly_investment,
+                minimum_cash_reserve=minimum_cash_reserve,
+                execution=execution,
+                ending_cash=state.ledger.cash,
             )
 
             state.total_fee_cost += execution.transaction_fees

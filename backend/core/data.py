@@ -204,8 +204,85 @@ def _build_money_fund_nav(fund_history: pd.DataFrame) -> pd.Series:
     return nav
 
 
-def _distribution_per_share(row) -> float:
-    """Normalize provider units explicitly; never interpret a ten-share payout as one."""
+DEFAULT_NAV_DECIMAL_PLACES = 4
+
+
+def _infer_series_precisions(
+    raw_series: pd.Series,
+    dates: pd.Series,
+    field_name: str,
+) -> tuple[pd.Series, str]:
+    """Infer per-date rounding precision row by row, preserving text rows even in mixed columns."""
+    parsed_dates = pd.to_datetime(dates, errors="coerce")
+    numeric = pd.to_numeric(raw_series, errors="coerce")
+    valid_mask = parsed_dates.notna() & numeric.notna()
+    valid_dates = parsed_dates.loc[valid_mask]
+    raw_valid = raw_series.loc[valid_mask]
+    numeric_valid = numeric.loc[valid_mask]
+
+    if valid_dates.empty:
+        precision = 10.0 ** (-DEFAULT_NAV_DECIMAL_PLACES)
+        return (
+            pd.Series(dtype=float),
+            f"{field_name}:assumed_default_{DEFAULT_NAV_DECIMAL_PLACES}dp:{precision:g}",
+        )
+
+    observed_numeric_digits = []
+    for raw_value, num_value in zip(raw_valid, numeric_valid):
+        if isinstance(raw_value, str):
+            continue
+        formatted = f"{float(num_value):.6f}".rstrip("0")
+        if "." in formatted:
+            observed_numeric_digits.append(len(formatted.partition(".")[2]))
+    max_numeric_obs = max(observed_numeric_digits, default=0)
+    if max_numeric_obs > DEFAULT_NAV_DECIMAL_PLACES:
+        float_dp = min(6, max_numeric_obs)
+        float_basis = (
+            f"{field_name}:inferred_float_{float_dp}dp:{10.0 ** (-float_dp):g}"
+        )
+    else:
+        float_dp = DEFAULT_NAV_DECIMAL_PLACES
+        float_basis = (
+            f"{field_name}:inferred_float_default_"
+            f"{DEFAULT_NAV_DECIMAL_PLACES}dp:{10.0 ** (-float_dp):g}"
+        )
+
+    row_dps: list[int] = []
+    text_row_count = 0
+    inferred_row_count = 0
+    for raw_value in raw_valid:
+        if isinstance(raw_value, str):
+            stripped = raw_value.strip()
+            if "." in stripped:
+                frac = stripped.partition(".")[2]
+                if frac.isdigit() and len(frac) > 0:
+                    row_dps.append(min(6, len(frac)))
+                    text_row_count += 1
+                    continue
+        row_dps.append(float_dp)
+        inferred_row_count += 1
+
+    precisions = pd.Series(
+        [10.0 ** (-dp) for dp in row_dps],
+        index=valid_dates,
+        dtype=float,
+    ).sort_index()
+    min_dp, max_dp = min(row_dps), max(row_dps)
+    if inferred_row_count == 0:
+        if min_dp == max_dp:
+            p = 10.0 ** (-min_dp)
+            basis = f"{field_name}:observed_text_{min_dp}dp:{p:g}"
+        else:
+            basis = f"{field_name}:observed_text_per_date_{min_dp}to{max_dp}dp"
+    elif text_row_count == 0:
+        basis = float_basis
+    else:
+        basis = f"{field_name}:mixed_text_and_float_per_date_{min_dp}to{max_dp}dp"
+    return precisions, basis
+
+
+def _distribution_per_share_with_precision(row) -> tuple[float, float, str]:
+    """Normalize provider units explicitly and return (amount_per_share, rounding_precision, basis)."""
     for field, divisor in (
         ("每份分红", 1),
         ("每10份分红", 10),
@@ -216,6 +293,7 @@ def _distribution_per_share(row) -> float:
         if value is None or pd.isna(value):
             continue
         amount = pd.to_numeric(value, errors="coerce")
+        raw_amount_text = None
         if pd.isna(amount):
             match = re.fullmatch(
                 r"\s*每\s*(\d+(?:\.\d+)?)\s*份派现金\s*(\d+(?:\.\d+)?)\s*元\s*",
@@ -223,12 +301,42 @@ def _distribution_per_share(row) -> float:
             )
             if not match or float(match[1]) <= 0:
                 raise ValueError(f"无法解析分红字段 {field}: {value}")
+            raw_amount_text = match[2]
             amount, divisor = float(match[2]), float(match[1])
-        amount = float(amount) / divisor
-        if not np.isfinite(amount) or amount < 0:
+        elif isinstance(value, str):
+            raw_amount_text = value.strip()
+
+        per_share = float(amount) / divisor
+        if not np.isfinite(per_share) or per_share < 0:
             raise ValueError(f"无效分红金额: {value}")
-        return amount
+
+        if raw_amount_text is not None and "." in raw_amount_text:
+            frac = raw_amount_text.partition(".")[2]
+            if frac.isdigit() and len(frac) > 0:
+                decimal_places = min(6, len(frac))
+                precision = (10.0 ** (-decimal_places)) / divisor
+                return (
+                    per_share,
+                    precision,
+                    f"distribution:observed_text_{decimal_places}dp_div{divisor:g}:{precision:g}",
+                )
+
+        formatted = f"{float(amount):.6f}".rstrip("0")
+        obs_dp = len(formatted.partition(".")[2]) if "." in formatted else 0
+        decimal_places = min(6, max(DEFAULT_NAV_DECIMAL_PLACES, obs_dp))
+        precision = (10.0 ** (-decimal_places)) / divisor
+        return (
+            per_share,
+            precision,
+            f"distribution:inferred_float_{decimal_places}dp_div{divisor:g}:{precision:g}",
+        )
     raise ValueError("缺少每份或每10份分红金额")
+
+
+def _distribution_per_share(row) -> float:
+    """Normalize provider units explicitly; never interpret a ten-share payout as one."""
+    amount, _, _ = _distribution_per_share_with_precision(row)
+    return amount
 
 
 def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
@@ -259,12 +367,16 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
     if fund_history.empty or not required_columns.issubset(fund_history.columns):
         raise ValueError("开放式基金净值数据为空或字段不完整")
 
+    unit_nav_precisions, unit_nav_precision_basis = _infer_series_precisions(
+        fund_history["单位净值"], fund_history["净值日期"], "unit_nav"
+    )
     fund_history["净值日期"] = pd.to_datetime(fund_history["净值日期"], errors="coerce")
     nav = pd.to_numeric(fund_history["单位净值"], errors="coerce")
     nav.index = fund_history["净值日期"]
     nav = nav.dropna().sort_index()
 
     actions: list[CorporateAction] = []
+    distribution_precisions: list[tuple[CorporateAction, float, str]] = []
     raw_action_responses: dict[str, list[dict[str, Any]]] = {}
     coverage_complete = True
     quality_warnings = []
@@ -303,28 +415,28 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
                     coverage_complete = False
                     continue
                 if kind == "cash_distribution":
-                    amount = _distribution_per_share(row)
-                    actions.append(
-                        CorporateAction(
-                            asset_code=code,
-                            kind="cash_distribution",
-                            record_date=pd.to_datetime(
-                                row.get("权益登记日", event_date), errors="coerce"
-                            ),
-                            ex_date=pd.to_datetime(
-                                row.get("除息日", event_date), errors="coerce"
-                            ),
-                            payment_date=pd.to_datetime(
-                                row.get(
-                                    "分红发放日", row.get("红利发放日", event_date)
-                                ),
-                                errors="coerce",
-                            ),
-                            cash_per_share=float(amount),
-                            source="akshare:eastmoney",
-                            observed_at=observed_at,
-                        )
+                    amount, dist_precision, dist_basis = (
+                        _distribution_per_share_with_precision(row)
                     )
+                    action = CorporateAction(
+                        asset_code=code,
+                        kind="cash_distribution",
+                        record_date=pd.to_datetime(
+                            row.get("权益登记日", event_date), errors="coerce"
+                        ),
+                        ex_date=pd.to_datetime(
+                            row.get("除息日", event_date), errors="coerce"
+                        ),
+                        payment_date=pd.to_datetime(
+                            row.get("分红发放日", row.get("红利发放日", event_date)),
+                            errors="coerce",
+                        ),
+                        cash_per_share=float(amount),
+                        source="akshare:eastmoney",
+                        observed_at=observed_at,
+                    )
+                    actions.append(action)
+                    distribution_precisions.append((action, dist_precision, dist_basis))
                 else:
                     ratio = pd.to_numeric(
                         row.get("拆分比例", row.get("折算比例")), errors="coerce"
@@ -348,6 +460,9 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
 
     reconciliation_error = None
     reconciliation_tolerance = None
+    reconciliation_error_unit = "per_share_nav_absolute"
+    precision_basis_items: list[str] = [unit_nav_precision_basis]
+    all_dates_within_bound = False
     try:
         cumulative_frame = _fetch_with_retry(
             lambda: ak.fund_open_fund_info_em(symbol=code, indicator="累计净值走势"),
@@ -358,6 +473,14 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
             orient="records"
         )
         if {"净值日期", "累计净值"}.issubset(cumulative_frame.columns):
+            cumulative_precisions, cumulative_precision_basis = (
+                _infer_series_precisions(
+                    cumulative_frame["累计净值"],
+                    cumulative_frame["净值日期"],
+                    "cumulative_nav",
+                )
+            )
+            precision_basis_items.append(cumulative_precision_basis)
             cumulative = pd.Series(
                 pd.to_numeric(cumulative_frame["累计净值"], errors="coerce").values,
                 index=pd.to_datetime(cumulative_frame["净值日期"], errors="coerce"),
@@ -381,27 +504,42 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
             if len(aligned) >= 2 and (aligned["vendor"] > 0).all():
                 # Align the historical dividend offset before the first
                 # available observation without altering return conventions.
+                first_aligned_date = aligned.index[0]
                 aligned["rebuilt"] += (
                     aligned["vendor"].iloc[0] - aligned["rebuilt"].iloc[0]
                 )
-                relative_error = (
-                    aligned["rebuilt"] - aligned["vendor"]
-                ).abs() / aligned["vendor"]
-                reconciliation_error = float(relative_error.max())
-                numeric_text = cumulative_frame["累计净值"].dropna().astype(str)
-                observed_decimal_places = [
-                    len(value.partition(".")[2].rstrip("0"))
-                    for value in numeric_text
-                    if len(value.partition(".")[2].rstrip("0")) > 0
-                ]
-                # Use the least precise non-integer observation as the
-                # provider field-resolution floor. Extra float digits must not
-                # fabricate a tighter reconciliation tolerance.
-                decimal_places = min(observed_decimal_places, default=0)
-                field_precision = 10.0 ** (-decimal_places)
-                reconciliation_tolerance = float(
-                    field_precision / max(float(cumulative.abs().median()), 1e-12)
+                abs_error = (aligned["rebuilt"] - aligned["vendor"]).abs()
+                # Each aligned date t compares (nav[t] - nav[t0]) + sum(dist) vs
+                # (vendor[t] - vendor[t0]). Half-ULP rounding on nav[t0], nav[t],
+                # vendor[t0], vendor[t], and each post-t0 distribution yields the
+                # per-observation absolute bound below.
+                unit_p = unit_nav_precisions.reindex(aligned.index)
+                cum_p = cumulative_precisions.reindex(aligned.index)
+                abs_bound = (
+                    0.5 * float(unit_p.iloc[0])
+                    + 0.5 * unit_p
+                    + 0.5 * float(cum_p.iloc[0])
+                    + 0.5 * cum_p
+                    + 1e-12
                 )
+                seen_dist_bases: set[str] = set()
+                for action, dist_precision, dist_basis in distribution_precisions:
+                    if (
+                        action.ex_date is not None
+                        and not pd.isna(action.ex_date)
+                        and action.ex_date > first_aligned_date
+                    ):
+                        abs_bound.loc[abs_bound.index >= action.ex_date] += (
+                            0.5 * dist_precision
+                        )
+                        seen_dist_bases.add(dist_basis)
+                precision_basis_items.extend(sorted(seen_dist_bases))
+
+                utilization = abs_error / abs_bound
+                worst_date = utilization.idxmax()
+                reconciliation_error = float(abs_error.loc[worst_date])
+                reconciliation_tolerance = float(abs_bound.loc[worst_date])
+                all_dates_within_bound = bool((abs_error <= abs_bound).all())
         else:
             coverage_complete = False
     except Exception:
@@ -409,6 +547,7 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
 
     reconciled = bool(
         coverage_complete
+        and all_dates_within_bound
         and reconciliation_error is not None
         and reconciliation_tolerance is not None
         and reconciliation_error <= reconciliation_tolerance
@@ -422,6 +561,8 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
         reconciliation_tolerance=reconciliation_tolerance,
         availability_quality="observed",
         warnings=tuple(quality_warnings),
+        reconciliation_error_unit=reconciliation_error_unit,
+        reconciliation_precision_basis=tuple(precision_basis_items),
     )
     return nav
 

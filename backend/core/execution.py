@@ -1,11 +1,12 @@
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_FLOOR
+import math
 from typing import Mapping, Sequence
 
 import pandas as pd
 
 from core.execution_optimizer import allocate_buy_amounts
-from core.limits import monthly_investment_limit
+from core.limits import effective_period_gross_limit, max_executable_period_buy
 from core.validation import non_negative_number, unit_interval_number
 
 
@@ -56,6 +57,7 @@ class ExecutionResult:
     allocation_diagnostics: Mapping[str, object]
     cash_reserve_shortfall: float = 0.0
     pending_sale_proceeds: float = 0.0
+    reserve_repair_pending_proceeds: float = 0.0
     risk_free_gross_buy: float = 0.0
     risk_free_gross_sell: float = 0.0
     transaction_fees: float = 0.0
@@ -225,6 +227,7 @@ def execute_monthly_plan(
         safe_sellable,
         _non_negative(planned_sales.get("RiskFree", 0), "planned safe sale"),
     )
+    reserve_repair_net_sell = 0.0
     if repair_cash_reserve:
         # Sell only the amount needed to repair the reserve, prioritizing lower
         # configured fees. Proceeds remain pending unless settlement is confirmed.
@@ -241,9 +244,14 @@ def execute_monthly_plan(
             )
             - sum(sell_amounts[code] * (1 - sell_fee_rates[code]) for code in codes),
         )
+        prior_risk_free_sale = risk_free_sale
         risk_free_sale = max(
             risk_free_sale, min(safe_sellable, shortage / (1 - risk_free_sell_fee))
         )
+        added_rf_net = max(0.0, risk_free_sale - prior_risk_free_sale) * (
+            1 - risk_free_sell_fee
+        )
+        reserve_repair_net_sell += added_rf_net
         shortage = max(0.0, shortage - risk_free_sale * (1 - risk_free_sell_fee))
         for code in sorted(codes, key=lambda item: (sell_fee_rates[item], item)):
             additional = min(
@@ -251,7 +259,9 @@ def execute_monthly_plan(
                 shortage / (1 - sell_fee_rates[code]),
             )
             sell_amounts[code] += additional
-            shortage = max(0.0, shortage - additional * (1 - sell_fee_rates[code]))
+            added_code_net = additional * (1 - sell_fee_rates[code])
+            reserve_repair_net_sell += added_code_net
+            shortage = max(0.0, shortage - added_code_net)
             if shortage <= EXECUTION_EPSILON:
                 break
     net_sell_proceeds = {
@@ -262,8 +272,9 @@ def execute_monthly_plan(
         1 - risk_free_sell_fee
     )
     reusable_sales = total_net_sell if reuse_settled_sale_proceeds else 0.0
+    post_sell_holdings = {code: current[code] - sell_amounts[code] for code in codes}
 
-    aggregate_gap = sum(targets.values()) - sum(current.values())
+    aggregate_gap = sum(targets.values()) - sum(post_sell_holdings.values())
     contribution_for_funds = (
         external_budget if aggregate_gap > EXECUTION_EPSILON else 0.0
     )
@@ -278,7 +289,6 @@ def execute_monthly_plan(
     spendable_liquidity = max(0.0, reserve_liquidity - cash_reserve)
     max_cash_to_spend = min(requested_buy_budget, spendable_liquidity)
 
-    post_sell_holdings = {code: current[code] - sell_amounts[code] for code in codes}
     investment_limits = dict(investment_limits or {})
     for code, pending in pending_sell_amounts.items():
         if pending > EXECUTION_EPSILON:
@@ -289,6 +299,24 @@ def execute_monthly_plan(
     buy_fee_rates = {
         code: _fee_rate(buy_fees.get(code, 0.0), f"buy fee {code}") for code in codes
     }
+    effective_limits = {}
+    for code in codes:
+        raw_cfg = investment_limits.get(code)
+        if raw_cfg is None:
+            continue
+        eff_gross = effective_period_gross_limit(
+            raw_cfg,
+            timestamp=timestamp,
+            buy_fee_rate=buy_fee_rates[code],
+            planned_purchase_days=planned_purchase_days,
+            min_purchase_amount=minimum_purchase,
+            amount_step=step,
+        )
+        if math.isfinite(eff_gross):
+            effective_limits[code] = {
+                "monthly_limit": eff_gross,
+                "limit_basis": "gross_cash_out",
+            }
     allocation = allocate_buy_amounts(
         fund_codes=codes,
         post_sell_holdings=post_sell_holdings,
@@ -296,7 +324,7 @@ def execute_monthly_plan(
         target_weights=weights,
         buy_fees=buy_fee_rates,
         max_cash_to_spend=max_cash_to_spend,
-        investment_limits=investment_limits,
+        investment_limits=effective_limits,
         timestamp=timestamp,
         allocation_method=allocation_method,
         covariance=execution_covariance,
@@ -304,9 +332,148 @@ def execute_monthly_plan(
         planned_purchase_days=planned_purchase_days,
     )
     buy_allocations = {
-        code: executable_amount(value)
+        code: max_executable_period_buy(
+            value,
+            investment_limits.get(code),
+            timestamp=timestamp,
+            buy_fee_rate=buy_fee_rates[code],
+            planned_purchase_days=planned_purchase_days,
+            min_purchase_amount=minimum_purchase,
+            amount_step=step,
+        )
         for code, value in allocation.gross_allocations.items()
     }
+    used_concentrated_min_purchase = False
+    if minimum_purchase > EXECUTION_EPSILON and any(
+        allocation.gross_allocations.get(code, 0.0) > EXECUTION_EPSILON
+        and buy_allocations.get(code, 0.0) <= EXECUTION_EPSILON
+        for code in codes
+    ):
+        # When proportional splitting drops orders below min_purchase_amount,
+        # compare (1) greedy top-up from rounded allocations and (2) seeding
+        # minimum legal orders across eligible receivers before topping up,
+        # picking the feasible plan with strictly lower L1 target deviation.
+        def _l1_risky_deviation(plan_buys: Mapping[str, float]) -> float:
+            return float(
+                sum(
+                    abs(
+                        post_sell_holdings[c]
+                        + plan_buys.get(c, 0.0) / (1.0 + buy_fee_rates[c])
+                        - targets[c]
+                    )
+                    for c in codes
+                )
+            )
+
+        def _greedy_top_up(seed_buys: dict[str, float]) -> dict[str, float]:
+            plan = dict(seed_buys)
+            rem_cash = max(0.0, max_cash_to_spend - sum(plan.values()))
+            rem_agg = max(
+                0.0,
+                aggregate_gap
+                - sum(plan.get(c, 0.0) / (1.0 + buy_fee_rates[c]) for c in codes),
+            )
+            eligible = []
+            for c in codes:
+                if weights[c] <= EXECUTION_EPSILON:
+                    continue
+                net_after = post_sell_holdings[c] + plan.get(c, 0.0) / (
+                    1.0 + buy_fee_rates[c]
+                )
+                rem_gap = max(0.0, targets[c] - net_after)
+                if rem_gap > EXECUTION_EPSILON:
+                    eligible.append((c, rem_gap, buy_fee_rates[c]))
+            eligible.sort(key=lambda item: (-item[1], item[2], item[0]))
+
+            for c, rem_gap, fee in eligible:
+                if rem_cash <= EXECUTION_EPSILON or rem_agg <= EXECUTION_EPSILON:
+                    break
+                existing = plan.get(c, 0.0)
+                max_add = min(
+                    rem_cash,
+                    rem_gap * (1.0 + fee),
+                    rem_agg * (1.0 + fee),
+                )
+                feasible_total = max_executable_period_buy(
+                    existing + max_add,
+                    investment_limits.get(c),
+                    timestamp=timestamp,
+                    buy_fee_rate=fee,
+                    planned_purchase_days=planned_purchase_days,
+                    min_purchase_amount=minimum_purchase,
+                    amount_step=step,
+                )
+                added = max(0.0, feasible_total - existing)
+                if added > EXECUTION_EPSILON:
+                    plan[c] = feasible_total
+                    rem_cash = max(0.0, rem_cash - added)
+                    rem_agg = max(0.0, rem_agg - added / (1.0 + fee))
+            return plan
+
+        candidate_top_up = _greedy_top_up(dict(buy_allocations))
+
+        # Candidate 2: seed minimum legal orders across eligible funds first,
+        # then distribute remaining budget (allows trimming a partial order to
+        # unlock a second receiver that meets min_purchase_amount).
+        seeded = {c: 0.0 for c in codes}
+        seed_rem_cash = max_cash_to_spend
+        seed_rem_agg = max(0.0, aggregate_gap)
+        seed_candidates = sorted(
+            (
+                (c, max(0.0, targets[c] - post_sell_holdings[c]), buy_fee_rates[c])
+                for c in codes
+                if weights[c] > EXECUTION_EPSILON
+                and targets[c] - post_sell_holdings[c] > EXECUTION_EPSILON
+            ),
+            key=lambda item: (-item[1], item[2], item[0]),
+        )
+        min_order_units = (
+            Decimal(str(minimum_purchase)) / Decimal(str(step))
+        ).to_integral_value(rounding=ROUND_FLOOR)
+        min_legal = float(min_order_units * Decimal(str(step)))
+        if min_legal + EXECUTION_EPSILON < minimum_purchase:
+            min_legal = float((min_order_units + 1) * Decimal(str(step)))
+
+        for c, rem_gap, fee in seed_candidates:
+            if seed_rem_cash + EXECUTION_EPSILON < min_legal:
+                break
+            max_for_fund = min(
+                seed_rem_cash,
+                rem_gap * (1.0 + fee),
+                seed_rem_agg * (1.0 + fee),
+            )
+            if max_for_fund + EXECUTION_EPSILON < min_legal:
+                continue
+            seed_buy = max_executable_period_buy(
+                min(min_legal, max_for_fund),
+                investment_limits.get(c),
+                timestamp=timestamp,
+                buy_fee_rate=fee,
+                planned_purchase_days=planned_purchase_days,
+                min_purchase_amount=minimum_purchase,
+                amount_step=step,
+            )
+            if seed_buy > EXECUTION_EPSILON:
+                seeded[c] = seed_buy
+                seed_rem_cash = max(0.0, seed_rem_cash - seed_buy)
+                seed_rem_agg = max(0.0, seed_rem_agg - seed_buy / (1.0 + fee))
+        candidate_seeded = _greedy_top_up(seeded)
+
+        baseline_rounded = dict(buy_allocations)
+        best_plan = baseline_rounded
+        best_key = (_l1_risky_deviation(best_plan), -sum(best_plan.values()))
+        for cand in (candidate_top_up, candidate_seeded):
+            cand_key = (_l1_risky_deviation(cand), -sum(cand.values()))
+            if cand_key[0] < best_key[0] - 1e-6 or (
+                abs(cand_key[0] - best_key[0]) <= 1e-6
+                and cand_key[1] < best_key[1] - 1e-6
+            ):
+                best_plan = cand
+                best_key = cand_key
+
+        if best_plan != baseline_rounded:
+            buy_allocations = best_plan
+            used_concentrated_min_purchase = True
     substitute_codes = set(substitute_for or {})
 
     fund_results = {}
@@ -353,6 +520,11 @@ def execute_monthly_plan(
     total_gross_buy = sum(item.gross_buy for item in fund_results.values())
     cash_after = cash_before + external_budget + reusable_sales - total_gross_buy
     pending_sale_proceeds = total_net_sell - reusable_sales
+    reserve_repair_pending_proceeds = (
+        min(pending_sale_proceeds, reserve_repair_net_sell)
+        if not reuse_settled_sale_proceeds
+        else 0.0
+    )
     risk_free_after = risk_free_before - risk_free_sale
     risk_free_fee_cost = 0.0
     gross = 0.0
@@ -369,20 +541,18 @@ def execute_monthly_plan(
         total_net_sell += redeem_amount * (1 - risk_free_sell_fee)
     if target_has_risk_free and cash_after > cash_target:
         config = (investment_limits or {}).get("RiskFree")
-        limit = monthly_investment_limit(
-            config, timestamp, planned_purchase_days=planned_purchase_days
+        requested_rf = min(
+            cash_after - cash_target,
+            max(0.0, risk_free_target - risk_free_after) * (1 + risk_free_buy_fee),
         )
-        config_dict = (
-            config.model_dump() if hasattr(config, "model_dump") else config or {}
-        )
-        if config_dict.get("limit_basis") == "net_asset_add":
-            limit *= 1 + risk_free_buy_fee
-        gross = executable_amount(
-            min(
-                cash_after - cash_target,
-                limit,
-                max(0.0, risk_free_target - risk_free_after) * (1 + risk_free_buy_fee),
-            )
+        gross = max_executable_period_buy(
+            requested_rf,
+            config,
+            timestamp=timestamp,
+            buy_fee_rate=risk_free_buy_fee,
+            planned_purchase_days=planned_purchase_days,
+            min_purchase_amount=minimum_purchase,
+            amount_step=step,
         )
         net = gross / (1 + risk_free_buy_fee)
         risk_free_after += net
@@ -418,10 +588,20 @@ def execute_monthly_plan(
     ):
         raise RuntimeError("monthly execution violated available cash or reserve")
     diagnostics = allocation.diagnostics.to_dict()
-    rounding_remainder = sum(allocation.gross_allocations.values()) - total_gross_buy
-    diagnostics["unspent_budget"] += rounding_remainder
-    if rounding_remainder > EXECUTION_EPSILON:
-        diagnostics["unspent_reason"] = "purchase_amount_constraints"
+    rounding_remainder = max(
+        0.0, sum(allocation.gross_allocations.values()) - total_gross_buy
+    )
+    if used_concentrated_min_purchase:
+        diagnostics["allocation_mode"] = "concentrated_min_purchase_fallback"
+        diagnostics["unspent_budget"] = max(0.0, max_cash_to_spend - total_gross_buy)
+        if diagnostics["unspent_budget"] <= EXECUTION_EPSILON:
+            diagnostics["unspent_reason"] = None
+        else:
+            diagnostics["unspent_reason"] = "purchase_amount_constraints"
+    else:
+        diagnostics["unspent_budget"] += rounding_remainder
+        if rounding_remainder > EXECUTION_EPSILON:
+            diagnostics["unspent_reason"] = "purchase_amount_constraints"
     diagnostics["constraint_residuals"] = {
         "accounting_error": accounting_error,
         "cash_reserve_shortfall": shortfall,
@@ -443,6 +623,7 @@ def execute_monthly_plan(
         allocation_diagnostics=diagnostics,
         cash_reserve_shortfall=shortfall,
         pending_sale_proceeds=pending_sale_proceeds,
+        reserve_repair_pending_proceeds=reserve_repair_pending_proceeds,
         risk_free_gross_buy=gross,
         risk_free_gross_sell=risk_free_total_sold,
         transaction_fees=buy_fee_cost + sell_fee_cost,

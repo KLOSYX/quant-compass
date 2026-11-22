@@ -5,11 +5,13 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 
+import numpy as np
+
 
 def finite_number(value, name: str) -> float:
     """Parse a finite float and reject booleans and non-numeric values."""
 
-    if isinstance(value, bool):
+    if isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} must be a finite number")
     try:
         parsed = float(value)

@@ -134,18 +134,21 @@ def test_fixed_target_independent_fee_ledger_uses_fixed_budget_without_sales():
         enable_drawdown_constraint=False,
     )
 
+    january = actual["attribution"]["2024-01"]
     february = actual["attribution"]["2024-02"]
     # January equalizes net asset additions. B's fee therefore requires a
     # slightly larger gross allocation than A under the fixed gross budget.
-    # In February A is overweight after doubling, so the entire 100 budget goes
+    # Executable gross orders are rounded down to cents; 0.01 stays in Cash in
+    # January and carries forward as authorized investment budget into February.
+    # In February A is overweight after doubling, so the full 100.01 budget goes
     # to B; no A sale and no use of the sell fee is permitted.
-    # Executable gross orders are rounded down to cents; 0.01 stays in Cash.
     january_a = 500.0 + 49.50
     january_b = 500.0 + 50.49 / 1.02
     expected_a = january_a * 2.0
-    expected_b = january_b + 100.0 / 1.02
+    expected_b = january_b + 100.01 / 1.02
 
+    assert january["Cash"] == pytest.approx(0.01)
     assert february["A"] == pytest.approx(expected_a)
     assert february["B"] == pytest.approx(expected_b)
-    assert february["Cash"] == pytest.approx(0.01)
-    assert actual["final_value"] == pytest.approx(expected_a + expected_b + 0.01)
+    assert february["Cash"] == pytest.approx(0.0)
+    assert actual["final_value"] == pytest.approx(expected_a + expected_b)
