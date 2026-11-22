@@ -248,6 +248,7 @@ def backtest_fixed_target(
     contributions=None,
     rebalance_enabled=True,
     rebalance_band=0.02,
+    group_rebalance_trim_mode="to_band",
     available_existing_cash=0.0,
     redemption_limits=None,
     min_purchase_amount=0.0,
@@ -338,6 +339,7 @@ def backtest_fixed_target(
     allocation_signal_current = "neutral"
     optimizer_info_current = None
 
+    exit_set = {str(code) for code in (exit_fund_codes or ())}
     for idx, (timestamp, nav_row) in enumerate(df_nav.iterrows()):
         monthly_investment = (
             regular_contribution
@@ -363,7 +365,11 @@ def backtest_fixed_target(
         )
         risk_free_shares = ledger.shares.get("RiskFree", 0.0)
         cash_balance = ledger.cash
-        current_risk_free_value = risk_free_shares * nav_row.get("RiskFree", 0.0)
+        current_risk_free_value = (
+            risk_free_shares * float(nav_row["RiskFree"])
+            if risk_free_shares > 1e-12
+            else 0.0
+        )
         ledger.contribute(timestamp, monthly_investment, nav_row.to_dict())
         accumulated_investment += monthly_investment
         if monthly_investment > 0:
@@ -372,11 +378,29 @@ def backtest_fixed_target(
         market_signal_current = allocation_signal_current = "neutral"
         optimizer_info_current = {"policy": "fixed_weight"}
 
+        holdings_now = {
+            code: (
+                float(total_shares[code]) * float(nav_row[code])
+                if float(total_shares[code]) > 1e-12
+                else 0.0
+            )
+            for code in risky_columns
+        }
+        active_cov_columns = [
+            code
+            for code in risky_columns
+            if not (
+                code in exit_set
+                and holdings_now[code] <= 1e-12
+                and float(risky_weights.get(code, 0.0)) <= 1e-12
+            )
+        ]
+
         execution = plan_month(
             columns=list(df_nav.columns),
             state=PortfolioState(
                 holdings={
-                    **(total_shares * nav_row[total_shares.index]).to_dict(),
+                    **holdings_now,
                     "RiskFree": current_risk_free_value,
                 },
                 cash=cash_balance,
@@ -386,6 +410,7 @@ def backtest_fixed_target(
                 monthly_budget=monthly_investment,
                 rebalance_enabled=rebalance_enabled,
                 rebalance_band=rebalance_band,
+                group_rebalance_trim_mode=group_rebalance_trim_mode,
                 available_existing_cash=min(reusable_cash_remaining, cash_balance),
                 redemption_limits=redemption_limits or {},
                 buy_fees=buy_fee or {},
@@ -398,7 +423,7 @@ def backtest_fixed_target(
                 allocation_method=execution_allocation_method,
                 execution_covariance=build_execution_covariance(
                     signal_nav.loc[signal_nav.index < timestamp],
-                    risky_columns,
+                    active_cov_columns,
                     estimation_window=estimation_window,
                 ),
                 substitution_groups=tuple(
@@ -470,10 +495,20 @@ def backtest_fixed_target(
         }
 
         # 5. Record State
-        current_asset_values = total_shares * nav_row[total_shares.index]
-        attribution_dict = current_asset_values.to_dict()
+        attribution_dict = {
+            code: (
+                float(total_shares[code]) * float(nav_row[code])
+                if float(total_shares[code]) > 1e-12
+                else 0.0
+            )
+            for code in risky_columns
+        }
         if can_use_risk_free_asset:
-            attribution_dict["RiskFree"] = risk_free_shares * nav_row["RiskFree"]
+            attribution_dict["RiskFree"] = (
+                risk_free_shares * float(nav_row["RiskFree"])
+                if risk_free_shares > 1e-12
+                else 0.0
+            )
         attribution_dict["Cash"] = cash_balance
         attribution_dict["PendingCash"] = total_receivables
         attribution_history[timestamp] = attribution_dict

@@ -1,7 +1,25 @@
+from decimal import Decimal, ROUND_CEILING
 from typing import Dict, List
 
 import numpy as np
 import pandas as pd
+
+
+def cvar_tail_mass(observations: int, confidence: float) -> Decimal:
+    """Exact decimal tail mass N * (1 - confidence), avoiding IEEE-754 boundary drift."""
+    if observations <= 0:
+        return Decimal("0")
+    return Decimal(int(observations)) * (Decimal("1") - Decimal(str(float(confidence))))
+
+
+def cvar_tail_observation_count(observations: int, confidence: float) -> int:
+    """Exact count of empirical tail observations covered at the given confidence."""
+    if observations <= 0:
+        return 0
+    mass = cvar_tail_mass(observations, confidence)
+    if mass <= 0:
+        return 1
+    return max(1, int(mass.to_integral_value(rounding=ROUND_CEILING)))
 
 
 def estimate_account_risk(
@@ -171,21 +189,42 @@ def calculate_asset_diagnostics(
 
 
 def calculate_max_drawdown(nav_series: pd.Series) -> float:
-    """Return max drawdown as a decimal (e.g., 0.2 for -20%)."""
+    """Return max drawdown as a non-positive decimal (e.g., -0.2 for -20%)."""
     if nav_series.empty:
         return 0.0
-    rolling_max = nav_series.cummax()
-    drawdowns = (nav_series - rolling_max) / rolling_max
-    return drawdowns.min()
+    nav = pd.Series(nav_series, dtype=float)
+    rolling_max = nav.cummax().replace(0, np.nan)
+    drawdowns = (nav - rolling_max) / rolling_max
+    finite = drawdowns.replace([np.inf, -np.inf], np.nan).dropna()
+    if finite.empty:
+        return 0.0
+    return float(finite.min())
 
 
 def calculate_cvar_loss(returns: pd.Series, confidence: float) -> float:
+    """Return exact empirical tail expected loss (Acerbi-Tasche / Rockafellar-Uryasev).
+
+    For N sorted losses L_(1) >= ... >= L_(N) and tail mass q = N * (1 - alpha):
+    CVaR_alpha = (sum_{i=1..floor(q)} L_(i) + (q - floor(q)) * L_(floor(q)+1)) / q.
+    """
     if returns.empty:
         return 0.0
-    losses = -returns.astype(float)
-    tail_count = max(1, int(np.ceil(len(losses) * (1 - confidence))))
-    tail_losses = losses.nlargest(tail_count)
-    return max(0.0, float(tail_losses.mean()))
+    clean = pd.Series(returns, dtype=float).replace([np.inf, -np.inf], np.nan).dropna()
+    if clean.empty:
+        return 0.0
+    losses = np.sort((-clean).to_numpy(dtype=float))[::-1]
+    tail_mass_dec = cvar_tail_mass(len(losses), confidence)
+    tail_mass = float(tail_mass_dec)
+    if tail_mass <= 1e-12:
+        return max(0.0, float(losses[0]))
+    full_count = int(tail_mass_dec // 1)
+    if full_count >= len(losses):
+        return max(0.0, float(losses.mean()))
+    remainder = float(tail_mass_dec - Decimal(full_count))
+    tail_sum = float(losses[:full_count].sum())
+    if remainder > 1e-12:
+        tail_sum += remainder * float(losses[full_count])
+    return max(0.0, float(tail_sum / tail_mass))
 
 
 def calculate_cvar_diagnostics(
@@ -202,10 +241,7 @@ def calculate_cvar_diagnostics(
         if not clean_returns.empty
         else 0
     )
-    if effective_observations == 0:
-        tail_count = 0
-    else:
-        tail_count = max(1, int(np.ceil(effective_observations * (1 - confidence))))
+    tail_count = cvar_tail_observation_count(effective_observations, confidence)
     return {
         "return_observations": int(len(clean_returns)),
         "effective_return_observations": effective_observations,

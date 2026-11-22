@@ -1,8 +1,9 @@
+from dataclasses import replace
 import math
 import re
 import time
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import akshare as ak
 import numpy as np
@@ -108,14 +109,34 @@ def _normalize_money_fund_history(rows: List[Any]) -> pd.DataFrame:
         normalized = frame.iloc[:, [0, 1, 2, 7, 8]].copy()
         normalized.columns = MONEY_FUND_HISTORY_COLUMNS
 
-    normalized.sort_values("净值日期", inplace=True, ignore_index=True)
-    normalized["净值日期"] = pd.to_datetime(
-        normalized["净值日期"], errors="coerce"
-    ).dt.date
+    parsed_dates = pd.to_datetime(normalized["净值日期"], errors="coerce")
+    normalized["净值日期"] = parsed_dates
     normalized["每万份收益"] = pd.to_numeric(normalized["每万份收益"], errors="coerce")
     normalized["7日年化收益率"] = pd.to_numeric(
         normalized["7日年化收益率"], errors="coerce"
     )
+    valid_dates_frame = normalized.dropna(subset=["净值日期"])
+    if not valid_dates_frame.empty:
+        grouped = valid_dates_frame.groupby("净值日期", sort=True)["每万份收益"]
+        conflict_dates = []
+        for dt_value, values in grouped:
+            non_null = values.dropna().to_numpy(dtype=float)
+            if (
+                len(non_null) >= 2
+                and float(np.max(non_null) - np.min(non_null)) > 1e-12
+            ):
+                conflict_dates.append(pd.Timestamp(dt_value).strftime("%Y-%m-%d"))
+        if conflict_dates:
+            raise ValueError(
+                "货币基金历史收益存在同日冲突记录: " + ", ".join(conflict_dates[:5])
+            )
+    normalized.sort_values("净值日期", inplace=True, ignore_index=True)
+    normalized = normalized.drop_duplicates(
+        subset=["净值日期", "每万份收益"], keep="first"
+    ).reset_index(drop=True)
+    normalized["净值日期"] = pd.to_datetime(
+        normalized["净值日期"], errors="coerce"
+    ).dt.date
     return normalized
 
 
@@ -197,10 +218,32 @@ def _build_money_fund_nav(fund_history: pd.DataFrame) -> pd.Series:
     if not valid.any():
         raise ValueError("货币基金历史收益数据中没有可用记录")
 
-    nav = (1.0 + daily_returns.loc[valid]).cumprod()
-    nav.index = dates.loc[valid]
-    nav = nav.sort_index()
-    nav.name = "单位净值"
+    valid_frame = pd.DataFrame(
+        {
+            "date": dates.loc[valid].values,
+            "ret": daily_returns.loc[valid].to_numpy(dtype=float),
+        }
+    )
+    conflict_dates = []
+    for dt_value, grp in valid_frame.groupby("date", sort=True)["ret"]:
+        vals = grp.to_numpy(dtype=float)
+        if len(vals) >= 2 and float(np.max(vals) - np.min(vals)) > 1e-12:
+            conflict_dates.append(pd.Timestamp(dt_value).strftime("%Y-%m-%d"))
+    if conflict_dates:
+        raise ValueError(
+            "货币基金历史收益存在同日冲突记录: " + ", ".join(conflict_dates[:5])
+        )
+    deduped = (
+        valid_frame.sort_values("date", kind="mergesort")
+        .drop_duplicates(subset=["date"], keep="first")
+        .reset_index(drop=True)
+    )
+    nav = pd.Series(
+        (1.0 + deduped["ret"].to_numpy(dtype=float)).cumprod(),
+        index=pd.DatetimeIndex(deduped["date"]),
+        name="单位净值",
+        dtype=float,
+    )
     return nav
 
 
@@ -296,13 +339,16 @@ def _distribution_per_share_with_precision(row) -> tuple[float, float, str]:
         raw_amount_text = None
         if pd.isna(amount):
             match = re.fullmatch(
-                r"\s*每\s*(\d+(?:\.\d+)?)\s*份派现金\s*(\d+(?:\.\d+)?)\s*元\s*",
+                r"\s*每\s*(\d+(?:\.\d+)?)?\s*份派现金\s*(\d+(?:\.\d+)?)\s*元\s*",
                 str(value),
             )
-            if not match or float(match[1]) <= 0:
+            if not match:
+                raise ValueError(f"无法解析分红字段 {field}: {value}")
+            parsed_divisor = 1.0 if match[1] is None else float(match[1])
+            if parsed_divisor <= 0:
                 raise ValueError(f"无法解析分红字段 {field}: {value}")
             raw_amount_text = match[2]
-            amount, divisor = float(match[2]), float(match[1])
+            amount, divisor = float(match[2]), parsed_divisor
         elif isinstance(value, str):
             raw_amount_text = value.strip()
 
@@ -337,6 +383,27 @@ def _distribution_per_share(row) -> float:
     """Normalize provider units explicitly; never interpret a ten-share payout as one."""
     amount, _, _ = _distribution_per_share_with_precision(row)
     return amount
+
+
+def _parse_optional_action_date(
+    row, *field_names: str
+) -> tuple[pd.Timestamp | None, bool]:
+    """Parse an explicit corporate-action date field without cross-filling other dates.
+
+    Returns (timestamp_or_none, had_invalid_non_empty_value).
+    """
+    had_invalid = False
+    for name in field_names:
+        raw = row.get(name)
+        if raw is None or pd.isna(raw):
+            continue
+        if isinstance(raw, str) and raw.strip() in {"", "--", "-"}:
+            continue
+        parsed = pd.to_datetime(raw, errors="coerce")
+        if pd.notna(parsed):
+            return pd.Timestamp(parsed), False
+        had_invalid = True
+    return None, had_invalid
 
 
 def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
@@ -378,7 +445,8 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
     actions: list[CorporateAction] = []
     distribution_precisions: list[tuple[CorporateAction, float, str]] = []
     raw_action_responses: dict[str, list[dict[str, Any]]] = {}
-    coverage_complete = True
+    total_return_coverage_complete = True
+    distribution_dates_complete = True
     quality_warnings = []
     observed_at = datetime.now(timezone.utc)
     for indicator, kind in (
@@ -394,43 +462,51 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
                 max_retries=2,
             )
             raw_action_responses[indicator] = frame.to_dict(orient="records")
-            for _, row in frame.iterrows():
-                date_values = [
-                    row.get(name)
-                    for name in (
-                        "除息日",
-                        "权益登记日",
-                        "红利发放日",
-                        "分红发放日",
-                        "拆分折算日",
-                        "年份",
-                    )
-                    if row.get(name) is not None
-                ]
-                event_date = next(
-                    (pd.to_datetime(value, errors="coerce") for value in date_values),
-                    pd.NaT,
-                )
-                if pd.isna(event_date):
-                    coverage_complete = False
-                    continue
+        except Exception as exc:
+            total_return_coverage_complete = False
+            quality_warnings.append(f"{indicator} fetch: {type(exc).__name__}: {exc}")
+            continue
+
+        for row_idx, (_, row) in enumerate(frame.iterrows()):
+            try:
                 if kind == "cash_distribution":
+                    ex_date, ex_invalid = _parse_optional_action_date(row, "除息日")
+                    record_date, rec_invalid = _parse_optional_action_date(
+                        row, "权益登记日"
+                    )
+                    payment_date, pay_invalid = _parse_optional_action_date(
+                        row, "分红发放日", "红利发放日"
+                    )
+                    if ex_date is None:
+                        total_return_coverage_complete = False
+                        reason = "invalid ex_date" if ex_invalid else "missing ex_date"
+                        quality_warnings.append(f"{indicator} row {row_idx}: {reason}")
+                        continue
+                    if record_date is None:
+                        distribution_dates_complete = False
+                        reason = (
+                            "invalid record_date"
+                            if rec_invalid
+                            else "missing record_date"
+                        )
+                        quality_warnings.append(f"{indicator} row {row_idx}: {reason}")
+                    if payment_date is None:
+                        distribution_dates_complete = False
+                        reason = (
+                            "invalid payment_date"
+                            if pay_invalid
+                            else "missing payment_date"
+                        )
+                        quality_warnings.append(f"{indicator} row {row_idx}: {reason}")
                     amount, dist_precision, dist_basis = (
                         _distribution_per_share_with_precision(row)
                     )
                     action = CorporateAction(
                         asset_code=code,
                         kind="cash_distribution",
-                        record_date=pd.to_datetime(
-                            row.get("权益登记日", event_date), errors="coerce"
-                        ),
-                        ex_date=pd.to_datetime(
-                            row.get("除息日", event_date), errors="coerce"
-                        ),
-                        payment_date=pd.to_datetime(
-                            row.get("分红发放日", row.get("红利发放日", event_date)),
-                            errors="coerce",
-                        ),
+                        record_date=record_date,
+                        ex_date=ex_date,
+                        payment_date=payment_date,
                         cash_per_share=float(amount),
                         source="akshare:eastmoney",
                         observed_at=observed_at,
@@ -438,25 +514,42 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
                     actions.append(action)
                     distribution_precisions.append((action, dist_precision, dist_basis))
                 else:
+                    split_date, split_invalid = _parse_optional_action_date(
+                        row, "拆分折算日", "除息日"
+                    )
+                    if split_date is None:
+                        total_return_coverage_complete = False
+                        reason = (
+                            "invalid split_date"
+                            if split_invalid
+                            else "missing split_date"
+                        )
+                        quality_warnings.append(f"{indicator} row {row_idx}: {reason}")
+                        continue
                     ratio = pd.to_numeric(
                         row.get("拆分比例", row.get("折算比例")), errors="coerce"
                     )
                     if pd.isna(ratio) or float(ratio) <= 0:
-                        coverage_complete = False
+                        total_return_coverage_complete = False
+                        quality_warnings.append(
+                            f"{indicator} row {row_idx}: invalid split_ratio"
+                        )
                         continue
                     actions.append(
                         CorporateAction(
                             asset_code=code,
                             kind="split",
-                            ex_date=event_date,
+                            ex_date=split_date,
                             split_ratio=float(ratio),
                             source="akshare:eastmoney",
                             observed_at=observed_at,
                         )
                     )
-        except Exception as exc:
-            coverage_complete = False
-            quality_warnings.append(f"{indicator}: {type(exc).__name__}: {exc}")
+            except Exception as exc:
+                total_return_coverage_complete = False
+                quality_warnings.append(
+                    f"{indicator} row {row_idx}: {type(exc).__name__}: {exc}"
+                )
 
     reconciliation_error = None
     reconciliation_tolerance = None
@@ -489,7 +582,7 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
             # total-return index. Split-adjusted vendor conventions require a
             # separate reference and must not be silently guessed here.
             if any(action.kind == "split" for action in actions):
-                coverage_complete = False
+                total_return_coverage_complete = False
             reconstructed = nav.copy()
             for action in actions:
                 if action.kind == "cash_distribution" and action.ex_date is not None:
@@ -541,17 +634,21 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
                 reconciliation_tolerance = float(abs_bound.loc[worst_date])
                 all_dates_within_bound = bool((abs_error <= abs_bound).all())
         else:
-            coverage_complete = False
+            total_return_coverage_complete = False
     except Exception:
-        coverage_complete = False
+        total_return_coverage_complete = False
 
-    reconciled = bool(
-        coverage_complete
+    total_return_reconciled = bool(
+        total_return_coverage_complete
         and all_dates_within_bound
         and reconciliation_error is not None
         and reconciliation_tolerance is not None
         and reconciliation_error <= reconciliation_tolerance
     )
+    coverage_complete = total_return_coverage_complete and distribution_dates_complete
+    reconciled = bool(coverage_complete and total_return_reconciled)
+    nav.attrs["total_return_coverage_complete"] = total_return_coverage_complete
+    nav.attrs["total_return_reconciled"] = total_return_reconciled
     nav.attrs["corporate_actions"] = tuple(actions)
     nav.attrs["corporate_action_source_responses"] = raw_action_responses
     nav.attrs["return_quality"] = ReturnQuality(
@@ -567,11 +664,48 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
     return nav
 
 
+def _distribution_completed_before(
+    action: CorporateAction, window_start: pd.Timestamp
+) -> bool:
+    if action.kind != "cash_distribution":
+        return False
+    if action.ex_date is None or action.payment_date is None:
+        return False
+    settlement = (
+        max(action.payment_date, action.confirmation_date)
+        if action.confirmation_date is not None
+        else action.payment_date
+    )
+    if max(action.ex_date, settlement) > window_start:
+        return False
+    if action.record_date is not None and action.record_date > window_start:
+        return False
+    return True
+
+
+def _distribution_starts_after(
+    action: CorporateAction, window_end: pd.Timestamp
+) -> bool:
+    if action.kind != "cash_distribution":
+        return False
+    if action.record_date is None or action.ex_date is None:
+        return False
+    if min(action.record_date, action.ex_date) <= window_end:
+        return False
+    if action.payment_date is not None and action.payment_date <= window_end:
+        return False
+    if action.confirmation_date is not None and action.confirmation_date <= window_end:
+        return False
+    return True
+
+
 def get_fund_data(
     fund_codes: List[str],
     start_date: Optional[date],
     end_date: Optional[date],
     risk_free_rate: Optional[float],
+    *,
+    align_codes: Optional[Sequence[str]] = None,
 ) -> (pd.DataFrame, Dict[str, str], List[str]):
     fund_list = _get_fund_list()
 
@@ -624,16 +758,41 @@ def get_fund_data(
     daily_df = pd.DataFrame(daily_fund_data).sort_index()
     daily_total_return_df = pd.DataFrame(daily_total_return_data).sort_index()
 
+    anchor_codes: list[str] = []
+    synthetic_risk_free_only = False
     if not df.empty:
-        latest_start_date = max(
-            df[c].first_valid_index()
-            for c in df.columns
-            if pd.notna(df[c].first_valid_index())
-        )
-        user_start = pd.to_datetime(start_date) if start_date else latest_start_date
-        user_end = pd.to_datetime(end_date) if end_date else daily_df.index.max()
-        actual_start = max(latest_start_date, user_start)
-        actual_end = min(user_end, daily_df.index.max())
+        valid_cols = [c for c in df.columns if pd.notna(df[c].first_valid_index())]
+        if align_codes is not None:
+            requested_anchors = [c for c in align_codes if c in valid_cols]
+            if (
+                not requested_anchors
+                and risk_free_rate is not None
+                and start_date is not None
+                and end_date is not None
+            ):
+                synthetic_risk_free_only = True
+                anchor_codes = []
+                user_start = pd.to_datetime(start_date)
+                user_end = pd.to_datetime(end_date)
+                actual_start, actual_end = user_start, user_end
+            else:
+                anchor_codes = requested_anchors or valid_cols
+        else:
+            anchor_codes = valid_cols
+        if not synthetic_risk_free_only:
+            latest_start_date = max(df[c].first_valid_index() for c in anchor_codes)
+            daily_anchor_cols = [c for c in anchor_codes if c in daily_df.columns]
+            anchor_daily_end = (
+                daily_df[daily_anchor_cols].dropna(how="all").index.max()
+                if daily_anchor_cols
+                else daily_df.index.max()
+            )
+            if pd.isna(anchor_daily_end):
+                anchor_daily_end = daily_df.index.max()
+            user_start = pd.to_datetime(start_date) if start_date else latest_start_date
+            user_end = pd.to_datetime(end_date) if end_date else anchor_daily_end
+            actual_start = max(latest_start_date, user_start)
+            actual_end = min(user_end, anchor_daily_end)
     else:
         if not start_date or not end_date:
             raise HTTPException(
@@ -655,18 +814,49 @@ def get_fund_data(
             raise HTTPException(
                 status_code=400, detail="risk_free_rate must be greater than -1"
             )
-        monthly_rf_return = (1 + risk_free_rate) ** (1 / 12) - 1
-        rf_index = pd.date_range(start=actual_start, end=actual_end, freq="ME")
-        rf_returns = pd.Series(monthly_rf_return, index=rf_index)
-        rf_nav = (1 + rf_returns).cumprod()
-        df["RiskFree"] = rf_nav
-        daily_rf_return = (1 + risk_free_rate) ** (1 / 252) - 1
-        daily_rf_index = pd.bdate_range(start=actual_start, end=actual_end)
-        daily_df["RiskFree"] = pd.Series(
-            (1 + daily_rf_return) ** np.arange(1, len(daily_rf_index) + 1),
-            index=daily_rf_index,
-        )
-        daily_total_return_df["RiskFree"] = daily_df["RiskFree"]
+        # Single calendar-day compounding convention (actual days / 365.25),
+        # sampled into monthly NAV from the exact same daily series so daily
+        # and monthly valuations agree on every valuation date.
+        if synthetic_risk_free_only:
+            rf_daily_index = pd.bdate_range(start=actual_start, end=actual_end)
+            elapsed_years = (rf_daily_index - actual_start).days / 365.25
+            daily_rf_nav = pd.Series(
+                (1.0 + risk_free_rate) ** elapsed_years,
+                index=rf_daily_index,
+                dtype=float,
+            )
+            monthly_rf_nav = daily_rf_nav.resample("ME").last()
+            daily_df = daily_df.reindex(rf_daily_index)
+            daily_total_return_df = daily_total_return_df.reindex(rf_daily_index)
+            df = df.reindex(monthly_rf_nav.index)
+            daily_df["RiskFree"] = daily_rf_nav
+            daily_total_return_df["RiskFree"] = daily_rf_nav
+            df["RiskFree"] = monthly_rf_nav
+        else:
+            if align_codes is not None and anchor_codes:
+                anchor_daily_cols = [c for c in anchor_codes if c in daily_df.columns]
+                rf_daily_index = (
+                    daily_df[anchor_daily_cols].dropna(how="all").index
+                    if anchor_daily_cols
+                    else pd.bdate_range(start=actual_start, end=actual_end)
+                )
+            else:
+                rf_daily_index = (
+                    daily_df.index
+                    if not daily_df.empty
+                    else pd.bdate_range(start=actual_start, end=actual_end)
+                )
+            elapsed_years = (rf_daily_index - actual_start).days / 365.25
+            daily_rf_nav = pd.Series(
+                (1.0 + risk_free_rate) ** elapsed_years,
+                index=rf_daily_index,
+                dtype=float,
+            )
+            daily_df["RiskFree"] = daily_rf_nav
+            daily_total_return_df["RiskFree"] = daily_rf_nav
+            df["RiskFree"] = daily_rf_nav.resample("ME").last()
+        if align_codes is not None:
+            anchor_codes = [*anchor_codes, "RiskFree"]
         return_quality["RiskFree"] = ReturnQuality(
             status="verified",
             corporate_action_coverage_complete=True,
@@ -686,15 +876,66 @@ def get_fund_data(
         )
 
     df_filtered = df.loc[actual_start:actual_end]
-    df_processed = df_filtered.ffill().dropna()
-    daily_processed = daily_df.loc[actual_start:actual_end].ffill().dropna()
+    drop_subset = anchor_codes if align_codes is not None and anchor_codes else None
+    df_processed = df_filtered.ffill().dropna(subset=drop_subset)
+    daily_processed = (
+        daily_df.loc[actual_start:actual_end].ffill().dropna(subset=drop_subset)
+    )
     daily_total_return_processed = (
-        daily_total_return_df.loc[actual_start:actual_end].ffill().dropna()
+        daily_total_return_df.loc[actual_start:actual_end]
+        .ffill()
+        .dropna(subset=drop_subset)
     )
 
     if df_processed.empty:
         raise HTTPException(status_code=400, detail="数据处理后为空，无法进行分析。")
 
+    if fund_codes and not daily_processed.empty:
+        window_end = max(pd.Timestamp(actual_end), pd.Timestamp(df_processed.index[-1]))
+        for code in fund_codes:
+            fund_nav = daily_fund_data.get(code)
+            if fund_nav is None:
+                continue
+            code_series = (
+                daily_processed[code].dropna()
+                if code in daily_processed.columns
+                else pd.Series(dtype=float)
+            )
+            code_window_start = (
+                pd.Timestamp(user_start)
+                if start_date is not None
+                else (
+                    pd.Timestamp(code_series.index[0])
+                    if not code_series.empty
+                    else pd.Timestamp(daily_processed.index[0])
+                )
+            )
+            if (
+                return_quality[code].status == "partial"
+                and fund_nav.attrs.get("total_return_reconciled") is True
+                and fund_nav.attrs.get("total_return_coverage_complete") is True
+            ):
+                actions = fund_nav.attrs.get("corporate_actions", ())
+                in_window_complete = all(
+                    (
+                        action.record_date is not None
+                        and action.ex_date is not None
+                        and action.payment_date is not None
+                    )
+                    or _distribution_completed_before(action, code_window_start)
+                    or _distribution_starts_after(action, window_end)
+                    for action in actions
+                    if action.kind == "cash_distribution"
+                )
+                if in_window_complete:
+                    return_quality[code] = replace(
+                        return_quality[code],
+                        status="reconciled",
+                        corporate_action_coverage_complete=True,
+                    )
+
+    if align_codes is not None and anchor_codes:
+        df_processed.attrs["alignment_codes"] = tuple(anchor_codes)
     df_processed.attrs["daily_nav"] = daily_processed
     df_processed.attrs["daily_total_return"] = daily_total_return_processed
     df_processed.attrs["monthly_total_return"] = daily_total_return_processed.resample(
@@ -703,8 +944,14 @@ def get_fund_data(
     df_processed.attrs["corporate_actions"] = tuple(corporate_actions)
     df_processed.attrs["return_quality"] = return_quality
     df_processed.attrs["corporate_action_source_responses"] = raw_action_responses
+    snapshot_price_series = {}
+    for code in daily_processed.columns:
+        col_series = daily_processed[code].dropna()
+        if col_series.empty and code in daily_fund_data:
+            col_series = daily_fund_data[code].dropna()
+        snapshot_price_series[code] = col_series
     df_processed.attrs["market_snapshot"] = build_market_snapshot(
-        price_series=daily_processed,
+        price_series=snapshot_price_series,
         corporate_actions=corporate_actions,
         return_quality=return_quality,
         source="akshare:eastmoney",
@@ -719,7 +966,7 @@ def get_fund_data(
 def apply_fund_fee_drag(
     df_nav: pd.DataFrame, fund_fees: Dict[str, float]
 ) -> pd.DataFrame:
-    monthly_returns = df_nav.pct_change().dropna(how="all")
+    monthly_returns = df_nav.pct_change(fill_method=None).dropna(how="all")
     for code in monthly_returns.columns:
         if code == "RiskFree":
             continue
@@ -747,7 +994,10 @@ def prepare_nav_for_analysis(
 
 
 def estimation_total_return_nav(
-    df_nav: pd.DataFrame, *, allow_degraded_research: bool = False
+    df_nav: pd.DataFrame,
+    *,
+    allow_degraded_research: bool = False,
+    required_codes: Optional[Sequence[str]] = None,
 ) -> tuple[pd.DataFrame, list[str]]:
     """Return the economic-return series and enforce its quality gate.
 
@@ -759,26 +1009,43 @@ def estimation_total_return_nav(
     monthly_total_return = df_nav.attrs.get("monthly_total_return")
     if quality is None or monthly_total_return is None:
         return df_nav.copy(), []
-    degraded = sorted(
+    degraded_all = sorted(
         code
         for code, item in quality.items()
         if item.status not in {"verified", "reconciled"}
+        or not item.corporate_action_coverage_complete
     )
-    if degraded and not allow_degraded_research:
+    required_set = (
+        {str(code) for code in required_codes}
+        if required_codes is not None
+        else set(quality.keys())
+    )
+    blocking_degraded = [code for code in degraded_all if code in required_set]
+    non_blocking_degraded = [code for code in degraded_all if code not in required_set]
+    if blocking_degraded and not allow_degraded_research:
         raise ValueError(
             "total-return data quality blocks frontier and historical estimates: "
-            + ", ".join(degraded)
+            + ", ".join(blocking_degraded)
         )
     warnings = []
-    if degraded:
+    if blocking_degraded:
         warnings.append(
-            "降级研究结果：以下基金的公司行为数据不完整：" + ", ".join(degraded)
+            "降级研究结果：以下基金的公司行为数据不完整："
+            + ", ".join(blocking_degraded)
+        )
+    if non_blocking_degraded:
+        warnings.append(
+            "已退出且零持仓的基金收益数据不完整（不影响本次活跃资产回测）："
+            + ", ".join(non_blocking_degraded)
         )
     # A partial current month is labeled with a future month-end by resample.
     # Estimate only on the same completed periods available to execution.
+    align_subset = df_nav.attrs.get("alignment_codes")
+    drop_source = align_subset if align_subset else required_codes
+    drop_cols = [c for c in drop_source if c in df_nav.columns] if drop_source else None
     result = monthly_total_return.reindex(
         index=df_nav.index, columns=df_nav.columns
-    ).dropna()
+    ).dropna(subset=drop_cols)
     if result.empty:
         raise ValueError("total-return series is empty after alignment")
     return result, warnings

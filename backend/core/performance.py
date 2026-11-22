@@ -17,6 +17,9 @@ def calculate_xirr(cash_flows: Iterable[tuple[object, float]]) -> float | None:
     ):
         return None
     origin = min(date for date, _ in flows)
+    latest = max(date for date, _ in flows)
+    if (latest - origin).days == 0:
+        return None
 
     def npv(rate: float) -> float:
         return sum(

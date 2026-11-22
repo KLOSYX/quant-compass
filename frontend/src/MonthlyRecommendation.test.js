@@ -37,3 +37,35 @@ test('labels standard-month allocations as staged totals', () => {
     expect(screen.getByText(/规划周期为 30 个自然日，按 21 个可交易日估算/)).toBeInTheDocument();
     expect(screen.getByText(/这是分批投入总额/)).toBeInTheDocument();
 });
+
+test('displays account_unspent_budget rather than risky-only allocator remainder after RiskFree buy', () => {
+    const result = {
+        monthly_budget: 100,
+        recommended_monthly_investment: 100,
+        fund_advice: [],
+        execution_allocation: {
+            planning_period_days: 30,
+            planned_purchase_days: 21,
+            status: 'ok',
+            unspent_budget: 50,
+            risky_allocator_unspent_budget: 50,
+            account_unspent_budget: 0
+        }
+    };
+    render(<LanguageProvider><MonthlyRecommendation recommendationResult={result} onExport={() => {}} /></LanguageProvider>);
+    expect(screen.getByText(/ok\s*·.*¥0\.00/)).toBeInTheDocument();
+    expect(screen.queryByText(/¥50\.00/)).not.toBeInTheDocument();
+});
+
+test('explains when combined substitution-group exposures are already on target', () => {
+    const result = {
+        monthly_budget: 0,
+        recommended_monthly_investment: 0,
+        target_reached: false,
+        group_target_reached: true,
+        cash_reserve_shortfall: 0,
+        fund_advice: []
+    };
+    render(<LanguageProvider><MonthlyRecommendation recommendationResult={result} onExport={() => {}} /></LanguageProvider>);
+    expect(screen.getByText(/各替代组总敞口已达标/)).toBeInTheDocument();
+});

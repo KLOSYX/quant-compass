@@ -1,6 +1,7 @@
 import traceback
 from dataclasses import asdict
-from datetime import date
+from datetime import timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 import pandas as pd
@@ -37,7 +38,13 @@ from core.decision import (
     StrategySpec,
     decide,
 )
-from core.domain import ReturnQuality, SubstitutionGroup
+from core.domain import (
+    AssetPriceSeries,
+    AssetTotalReturnSeries,
+    MarketSnapshot,
+    ReturnQuality,
+    SubstitutionGroup,
+)
 from core.execution_optimizer import (
     build_execution_covariance,
     normalize_substitute_for,
@@ -65,6 +72,13 @@ from core.strategy import (
 from core.walk_forward import evaluate_executable_walk_forward
 
 router = APIRouter()
+
+
+def _shanghai_timezone():
+    try:
+        return ZoneInfo("Asia/Shanghai")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=8))
 
 
 def _benchmark_rate(request) -> float:
@@ -441,8 +455,14 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             risk_horizon_days=request.risk_horizon_days,
         )
 
-        # Fetch sufficient history for non-overlapping CVaR diagnostics.
-        end_date_obj = date.today()
+        # Use Shanghai business date for the historical fetch window, then stamp
+        # decision_as_of AFTER market data is retrieved so freshly fetched
+        # snapshots are never rejected as future data while genuine future
+        # snapshots still fail freshness checks.
+        fetch_shanghai_today = (
+            pd.Timestamp.now(tz="UTC").tz_convert(_shanghai_timezone()).date()
+        )
+        end_date_obj = fetch_shanghai_today
         start_date_obj = (pd.Timestamp(end_date_obj) - pd.DateOffset(years=10)).date()
 
         universe = list(
@@ -461,10 +481,26 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
         )
         decompose_selected_weights(request.weights, universe)
         data_unavailable = False
+        exit_codes_set = {str(code) for code in request.exit_fund_codes}
+        align_codes = [
+            code for code in request.fund_codes if code not in exit_codes_set
+        ]
         try:
-            fund_df, fund_names, data_warnings = get_fund_data(
-                request.fund_codes, start_date_obj, end_date_obj, request.risk_free_rate
-            )
+            if align_codes and align_codes != list(request.fund_codes):
+                fund_df, fund_names, data_warnings = get_fund_data(
+                    request.fund_codes,
+                    start_date_obj,
+                    end_date_obj,
+                    request.risk_free_rate,
+                    align_codes=align_codes,
+                )
+            else:
+                fund_df, fund_names, data_warnings = get_fund_data(
+                    request.fund_codes,
+                    start_date_obj,
+                    end_date_obj,
+                    request.risk_free_rate,
+                )
         except (HTTPException, ValueError, RuntimeError, OSError) as exc:
             # Input/universe validation is above. A provider outage must not erase
             # a user's valid monetary target, holdings, or reserve instructions.
@@ -483,16 +519,27 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 for code in universe
             }
         data_quality = fund_df.attrs.get("return_quality", {})
-        target_only_fallback = data_unavailable or any(
-            item.status not in {"verified", "reconciled"}
-            for item in data_quality.values()
-        )
         daily_total_return_nav = fund_df.attrs.get("daily_total_return")
+        had_risk_free_before = "RiskFree" in fund_df.columns
         fund_df, fund_names = ensure_risk_free_column(
             fund_df,
             fund_names,
             weights_dict=request.weights,
             holdings_dict=request.current_holdings,
+        )
+        risk_free_return_missing = (
+            not had_risk_free_before
+            and "RiskFree" in fund_df.columns
+            and request.risk_free_rate is None
+        )
+        target_only_fallback = (
+            data_unavailable
+            or risk_free_return_missing
+            or any(
+                item.status not in {"verified", "reconciled"}
+                or not item.corporate_action_coverage_complete
+                for item in data_quality.values()
+            )
         )
         asset_categories = normalize_asset_categories(
             list(fund_df.columns), request.asset_categories
@@ -502,10 +549,16 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
         base_risky_ratio = float(selected["base_risky_ratio"])
         if target_only_fallback:
             estimation_nav = fund_df.copy()
-            quality_warnings = [
-                *data_warnings,
-                "收益证据不足，本月沿用已确认目标，不依赖收益预测；补齐数据或下月更新时重算。",
-            ]
+            extra_warnings = []
+            if risk_free_return_missing:
+                extra_warnings.append(
+                    "未提供无风险利率，本月按已确认目标安排资金；由于缺失 RiskFree 收益序列，执行后账户风险无法完整估计。"
+                )
+            else:
+                extra_warnings.append(
+                    "收益证据不足，本月沿用已确认目标，不依赖收益预测；补齐数据或下月更新时重算。"
+                )
+            quality_warnings = [*data_warnings, *extra_warnings]
         else:
             estimation_nav, quality_warnings = estimation_total_return_nav(
                 fund_df,
@@ -517,11 +570,12 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             apply_fund_fees_to_history=request.apply_fund_fees_to_history,
         )
         has_risky_assets = base_risky_ratio > 0 and float(risky_weights.sum()) > 0
+        positive_risky = risky_weights[risky_weights > 1e-12]
 
         # Reference basket is a historical illustration, never the account Cash sleeve.
-        if has_risky_assets:
+        if has_risky_assets and not positive_risky.empty:
             reference_portfolio_nav = build_reference_basket(
-                adjusted_fund_df[risky_weights.index], risky_weights
+                adjusted_fund_df[positive_risky.index].dropna(), positive_risky
             )
         else:
             reference_portfolio_nav = pd.Series(1.0, index=fund_df.index, dtype=float)
@@ -584,6 +638,8 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             + request.pending_sale_proceeds
         )
 
+        decision_as_of = pd.Timestamp.now(tz="UTC")
+        business_date_obj = decision_as_of.tz_convert(_shanghai_timezone()).date()
         market_signal = "neutral"
         allocation_signal = "neutral"
         optimizer_info = {"policy": "fixed_weight"}
@@ -591,18 +647,29 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
         fund_monthly_limits = get_monthly_investment_limits(
             unique_fund_codes,
             request.fund_investment_limits,
-            end_date_obj,
+            business_date_obj,
             planned_purchase_days=len(request.planned_purchase_dates)
             or request.planned_purchase_days,
         )
         decision_snapshot = fund_df.attrs.get("market_snapshot")
-        decision_as_of = pd.Timestamp.now(tz="UTC")
         if decision_snapshot is None:
             synthetic_quality = {
-                code: ReturnQuality(
-                    status="partial" if target_only_fallback else "verified",
-                    corporate_action_coverage_complete=not target_only_fallback,
-                    availability_quality="inferred",
+                code: (
+                    ReturnQuality(
+                        status="partial",
+                        corporate_action_coverage_complete=False,
+                        availability_quality="inferred",
+                    )
+                    if data_unavailable
+                    or (code == "RiskFree" and risk_free_return_missing)
+                    else data_quality.get(
+                        code,
+                        ReturnQuality(
+                            status="verified",
+                            corporate_action_coverage_complete=True,
+                            availability_quality="inferred",
+                        ),
+                    )
                 )
                 for code in fund_df.columns
             }
@@ -614,10 +681,155 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 fetched_at=decision_as_of,
                 available_at={code: decision_as_of for code in fund_df.columns},
             )
+        else:
+            missing_codes = [
+                code
+                for code in fund_df.columns
+                if code not in decision_snapshot.price_series
+            ]
+            if missing_codes:
+                # Preserve existing assets' source, fetched_at, return_quality,
+                # and available_at verbatim so freshness validation still catches
+                # future timestamps when an auxiliary RiskFree column is added.
+                price_series = dict(decision_snapshot.price_series)
+                total_return_series = dict(decision_snapshot.total_return_series)
+                return_quality_map = dict(decision_snapshot.return_quality)
+                available_at_map = dict(decision_snapshot.available_at)
+                for code in missing_codes:
+                    series = fund_df[code].astype(float)
+                    is_missing_rf = code == "RiskFree" and risk_free_return_missing
+                    placeholder_source = (
+                        "missing-risk-free-placeholder"
+                        if is_missing_rf
+                        else "caller-supplied"
+                    )
+                    price_series[code] = AssetPriceSeries(
+                        asset_code=code,
+                        values=series,
+                        source=placeholder_source,
+                        observed_at=decision_as_of,
+                        availability_quality="inferred",
+                    )
+                    total_return_series[code] = AssetTotalReturnSeries(
+                        asset_code=code,
+                        values=series,
+                        source=placeholder_source,
+                    )
+                    return_quality_map[code] = (
+                        ReturnQuality(
+                            status="partial",
+                            corporate_action_coverage_complete=False,
+                            availability_quality="inferred",
+                        )
+                        if is_missing_rf or data_unavailable
+                        else data_quality.get(
+                            code,
+                            ReturnQuality(
+                                status="verified",
+                                corporate_action_coverage_complete=True,
+                                availability_quality="inferred",
+                            ),
+                        )
+                    )
+                    available_at_map[code] = decision_as_of
+                decision_snapshot = MarketSnapshot(
+                    price_series=price_series,
+                    total_return_series=total_return_series,
+                    corporate_actions=decision_snapshot.corporate_actions,
+                    return_quality=return_quality_map,
+                    fetched_at=decision_snapshot.fetched_at,
+                    available_at=available_at_map,
+                    source=decision_snapshot.source,
+                )
         grouped_substitutes = {}
         for substitute, primary in request.substitute_for.items():
             if primary:
                 grouped_substitutes.setdefault(primary, []).append(substitute)
+
+        def _code_return_verified(code: str) -> bool:
+            candidates = [
+                q
+                for q in (
+                    decision_snapshot.return_quality.get(code),
+                    data_quality.get(code),
+                )
+                if q is not None
+            ]
+            if not candidates:
+                return False
+            return all(
+                q.status in {"verified", "reconciled"}
+                and bool(q.corporate_action_coverage_complete)
+                for q in candidates
+            )
+
+        exit_set = {str(code) for code in request.exit_fund_codes}
+        sub_primary = {
+            str(sub): str(primary)
+            for sub, primary in request.substitute_for.items()
+            if primary
+        }
+        unverified_subs = {
+            sub
+            for sub, primary in sub_primary.items()
+            if not (_code_return_verified(sub) and _code_return_verified(primary))
+        }
+
+        def _post_exit_holding(code: str) -> float:
+            holding = float(equity_holdings.get(code, 0.0))
+            if code in exit_set:
+                pending = float(request.pending_sell_amounts.get(code, 0.0))
+                redemption_cap = float(request.redemption_limits.get(code, holding))
+                sellable = max(0.0, min(holding - pending, redemption_cap))
+                return max(0.0, holding - sellable)
+            return holding
+
+        def _is_inert_cov_asset(code: str) -> bool:
+            return (
+                _post_exit_holding(code) <= 1e-12
+                and float(request.weights.get(code, 0.0)) <= 1e-12
+                and (code in exit_set or code in unverified_subs)
+            )
+
+        active_cov_codes = [
+            code for code in unique_fund_codes if not _is_inert_cov_asset(code)
+        ]
+        covariance_assets_verified = (
+            (not data_unavailable)
+            and bool(active_cov_codes)
+            and all(_code_return_verified(code) for code in active_cov_codes)
+        )
+        execution_covariance = None
+        if covariance_assets_verified:
+            cov_source_nav = adjusted_fund_df
+            monthly_total_return = fund_df.attrs.get("monthly_total_return")
+            if (
+                target_only_fallback
+                and isinstance(monthly_total_return, pd.DataFrame)
+                and set(active_cov_codes).issubset(set(monthly_total_return.columns))
+            ):
+                aligned_tr = monthly_total_return.reindex(
+                    index=fund_df.index, columns=active_cov_codes
+                ).dropna()
+                if not aligned_tr.empty:
+                    cov_source_nav = prepare_nav_for_analysis(
+                        aligned_tr,
+                        request.fund_fees,
+                        apply_fund_fees_to_history=request.apply_fund_fees_to_history,
+                    )
+            execution_covariance = build_execution_covariance(
+                cov_source_nav,
+                active_cov_codes,
+                estimation_window=request.estimation_window,
+            )
+        if grouped_substitutes and (
+            not covariance_assets_verified or bool(unverified_subs - exit_set)
+        ):
+            quality_warnings = [
+                *quality_warnings,
+                "相关基金收益数据不完整，本次不启用替代基金协方差承接；仅按已确认目标输出可独立核实的交易和现金安排。",
+            ]
+
         decision_input = DecisionInput(
             as_of=decision_as_of,
             portfolio_state=PortfolioState(
@@ -638,6 +850,7 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 pending_sell_amounts=request.pending_sell_amounts,
                 redemption_limits=request.redemption_limits,
                 planned_purchase_dates=tuple(request.planned_purchase_dates),
+                business_date=business_date_obj,
                 buy_fees=request.buy_fee,
                 sell_fees=request.sell_fee,
                 investment_limits=request.fund_investment_limits,
@@ -658,11 +871,7 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 min_purchase_amount=request.min_purchase_amount,
                 amount_step=request.amount_step,
                 allocation_method=_execution_allocation_method(request.substitute_for),
-                execution_covariance=build_execution_covariance(
-                    adjusted_fund_df,
-                    unique_fund_codes,
-                    estimation_window=request.estimation_window,
-                ),
+                execution_covariance=execution_covariance,
             ),
         )
         decision_result = decide(decision_input)
@@ -774,18 +983,21 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             }
         )
 
-        if execution.pending_sale_proceeds > 0:
+        if execution.pending_sale_proceeds > 0 or request.pending_sale_proceeds > 0:
+            opening_pending = float(request.pending_sale_proceeds)
+            ending_pending = float(execution.pending_sale_proceeds)
+            period_pending_change = ending_pending - opening_pending
             fund_advice.append(
                 {
                     "code": "PendingCash",
                     "name": "待到账卖出款",
-                    "current_holding": 0.0,
+                    "current_holding": opening_pending,
                     "target_holding": 0.0,
-                    "executable_holding": execution.pending_sale_proceeds,
+                    "executable_holding": ending_pending,
                     "ideal_holding": 0.0,
-                    "gap": 0.0,
+                    "gap": period_pending_change,
                     "action": "Hold",
-                    "amount": execution.pending_sale_proceeds,
+                    "amount": period_pending_change,
                     "reason": "到账后更新现金余额并重新计算；不计入本次可用现金或现金底线",
                 }
             )
@@ -844,12 +1056,49 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             asset_categories=asset_categories,
         )
         # Target attainment is an execution fact, never a future-risk guarantee.
+        deviation_codes = list(
+            dict.fromkeys(
+                [
+                    *target_asset_values.keys(),
+                    *(
+                        code
+                        for code, value in projected_assets.items()
+                        if abs(value) > 1e-9
+                    ),
+                ]
+            )
+        )
         target_deviations = {
-            code: projected_assets.get(code, 0.0) - value
-            for code, value in target_asset_values.items()
+            code: projected_assets.get(code, 0.0) - target_asset_values.get(code, 0.0)
+            for code in deviation_codes
         }
         target_reached = (
             all(abs(value) <= 0.01 for value in target_deviations.values())
+            and cash_reserve_shortfall <= 0.01
+        )
+        sub_map = {
+            str(sub): str(primary)
+            for sub, primary in request.substitute_for.items()
+            if str(sub) in deviation_codes
+            and str(primary) in deviation_codes
+            and str(sub) != str(primary)
+        }
+        subs_by_primary: dict[str, list[str]] = {}
+        for sub, primary in sub_map.items():
+            subs_by_primary.setdefault(primary, []).append(sub)
+        group_target_deviations = {
+            code: (
+                sum(
+                    projected_assets.get(member, 0.0)
+                    for member in (code, *subs_by_primary.get(code, ()))
+                )
+                - target_asset_values.get(code, 0.0)
+            )
+            for code in deviation_codes
+            if code not in sub_map
+        }
+        group_target_reached = (
+            all(abs(value) <= 0.01 for value in group_target_deviations.values())
             and cash_reserve_shortfall <= 0.01
         )
         projected_risk = estimate_account_risk(
@@ -896,6 +1145,8 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             "cash_reserve_shortfall": cash_reserve_shortfall,
             "target_reached": target_reached,
             "target_deviations": target_deviations,
+            "group_target_reached": group_target_reached,
+            "group_target_deviations": group_target_deviations,
             "target_equity_exposure": target_exposures["equity_exposure"],
             "target_risk_asset_exposure": target_exposures["risk_asset_exposure"],
             "target_category_values": target_exposures["category_values"],
@@ -982,13 +1233,33 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
             risk_horizon_days=request.risk_horizon_days,
         )
 
-        fund_df, _, _ = get_fund_data(
-            request.fund_codes,
-            request.start_date,
-            request.end_date,
-            request.risk_free_rate,
-        )
-        account_actions = tuple(fund_df.attrs.get("corporate_actions", ()))
+        exit_codes_set = {str(code) for code in request.exit_fund_codes}
+        align_codes = [
+            code
+            for code in request.fund_codes
+            if not (
+                code in exit_codes_set
+                and float(request.initial_holdings.get(code, 0.0)) <= 1e-12
+                and float(request.weights.get(code, 0.0)) <= 1e-12
+            )
+        ]
+        if align_codes != list(request.fund_codes) and (
+            align_codes or request.risk_free_rate is not None
+        ):
+            fund_df, _, _ = get_fund_data(
+                request.fund_codes,
+                request.start_date,
+                request.end_date,
+                request.risk_free_rate,
+                align_codes=align_codes,
+            )
+        else:
+            fund_df, _, _ = get_fund_data(
+                request.fund_codes,
+                request.start_date,
+                request.end_date,
+                request.risk_free_rate,
+            )
         daily_nav = fund_df.attrs.get("daily_nav")
         daily_total_return_nav = fund_df.attrs.get("daily_total_return")
         fund_df, _ = ensure_risk_free_column(
@@ -1002,9 +1273,25 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
             list(fund_df.columns), request.asset_categories
         )
 
+        participating_codes = [
+            code
+            for code in fund_df.columns
+            if not (
+                code in exit_codes_set
+                and float(request.initial_holdings.get(code, 0.0)) <= 1e-12
+                and float(request.weights.get(code, 0.0)) <= 1e-12
+            )
+        ]
+        participating_set = set(participating_codes)
+        account_actions = tuple(
+            action
+            for action in fund_df.attrs.get("corporate_actions", ())
+            if action.asset_code in participating_set
+        )
         estimation_nav, quality_warnings = estimation_total_return_nav(
             fund_df,
             allow_degraded_research=request.allow_partial_return_data_for_research,
+            required_codes=participating_codes,
         )
         nav_adjusted = prepare_nav_for_analysis(
             estimation_nav,
@@ -1084,6 +1371,7 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
                 buy_fees=request.buy_fee,
                 sell_fees=request.sell_fee,
                 fund_investment_limits=request.fund_investment_limits,
+                exit_fund_codes=request.exit_fund_codes,
                 estimation_window=request.estimation_window,
                 risk_free_rate=_benchmark_rate(request),
                 minimum_cash_reserve=request.minimum_cash_reserve,

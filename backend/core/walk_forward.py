@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Mapping
+from typing import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -30,7 +30,11 @@ from core.execution_optimizer import (
 )
 from core.frontier import calculate_efficient_frontier
 from core.portfolio import decompose_selected_weights, validate_initial_holdings
-from core.risk import calculate_cvar_loss, calculate_drawdown_from_returns
+from core.risk import (
+    calculate_cvar_loss,
+    calculate_drawdown_from_returns,
+    cvar_tail_observation_count,
+)
 
 
 WALK_FORWARD_STRATEGIES = (
@@ -243,8 +247,8 @@ def _summarize_state(
             else None
         )
         worst_month = float(returns.min())
-        cvar_tail_observations = max(
-            1, int(np.ceil(observations * (1 - cvar_confidence)))
+        cvar_tail_observations = cvar_tail_observation_count(
+            observations, cvar_confidence
         )
         cvar_loss = float(calculate_cvar_loss(returns, cvar_confidence))
         average_monthly_log_return = (
@@ -422,8 +426,10 @@ def evaluate_executable_walk_forward(
     amount_step=0.01,
     rebalance_enabled=True,
     rebalance_band=0.02,
+    group_rebalance_trim_mode="to_band",
     available_existing_cash=0.0,
     redemption_limits=None,
+    exit_fund_codes: Sequence[str] | None = None,
 ) -> dict:
     """Evaluate executable strategies using only information available at each split."""
     if monthly_investment < 0:
@@ -453,16 +459,38 @@ def evaluate_executable_walk_forward(
             "available_months": len(df_nav) - 1,
             "strategies": {},
         }
+    normalized_exits = tuple(
+        dict.fromkeys(str(code) for code in (exit_fund_codes or ()))
+    )
+    exit_set = set(normalized_exits)
+    unknown_exits = sorted(exit_set - set(risky_codes))
+    if unknown_exits:
+        raise ValueError(
+            "exit_fund_codes contain assets outside the walk-forward universe: "
+            + ", ".join(unknown_exits)
+        )
     normalized_asset_categories = normalize_asset_categories(
         list(df_nav.columns), asset_categories
     )
+    inert_exit_codes = {
+        code for code in exit_set if float(initial_holdings.get(code, 0.0)) <= 1e-12
+    }
+    required_price_cols = [
+        code for code in df_nav.columns if code not in inert_exit_codes
+    ]
     account_nav = (
         df_nav
         if execution_nav is None
         else execution_nav.reindex(index=df_nav.index, columns=df_nav.columns)
     )
-    if account_nav.isna().any().any() or (account_nav <= 0).any().any():
+    required_nav = account_nav[required_price_cols]
+    if required_nav.isna().any().any() or (required_nav <= 0).any().any():
         raise ValueError("execution prices must cover every replay date and asset")
+    for code in inert_exit_codes:
+        observed = account_nav[code].dropna()
+        if (observed <= 0).any():
+            raise ValueError("execution prices must cover every replay date and asset")
+    active_cov_codes = [code for code in risky_codes if code not in inert_exit_codes]
     first_signal_position = min_train_months - 1
     strategy_states = {
         name: _initialize_state(
@@ -495,7 +523,18 @@ def evaluate_executable_walk_forward(
         )
     if not strategic_codes:
         raise ValueError("at least one strategic fund is required")
-    equal_weights = {code: 1.0 / len(strategic_codes) for code in strategic_codes}
+    active_strategic_codes = [code for code in strategic_codes if code not in exit_set]
+    if not active_strategic_codes:
+        return {
+            "status": "not_applicable",
+            "reason": "no_non_exited_strategic_funds",
+            "minimum_training_months": min_train_months,
+            "available_months": len(df_nav) - 1,
+            "strategies": {},
+        }
+    equal_weights = {
+        code: 1.0 / len(active_strategic_codes) for code in active_strategic_codes
+    }
     fixed_weights = None
     for state in states.values():
         state.reusable_cash = min(
@@ -509,7 +548,7 @@ def evaluate_executable_walk_forward(
         signal_date = df_nav.index[signal_position]
         realized_date = df_nav.index[realized_position]
         frontier_columns = [
-            *strategic_codes,
+            *active_strategic_codes,
             *(["RiskFree"] if "RiskFree" in train_df.columns else []),
         ]
         frontier_train_df = train_df[frontier_columns]
@@ -519,8 +558,11 @@ def evaluate_executable_walk_forward(
         else:
             frontier = calculate_efficient_frontier(frontier_train_df, dict(fund_fees))
             if not frontier:
-                continue
-            dynamic_weights = _select_train_point(frontier, risk_free_rate)["weights"]
+                dynamic_weights = equal_weights
+            else:
+                dynamic_weights = _select_train_point(frontier, risk_free_rate)[
+                    "weights"
+                ]
         candidate_weights = None
         if include_covariance_ablation and len(frontier_train_df) >= 3:
             candidate_frontier = calculate_efficient_frontier(
@@ -562,7 +604,17 @@ def evaluate_executable_walk_forward(
             state.reusable_cash = settlement.reusable_cash_after
             signal_nav = account_nav.iloc[signal_position]
             realized_nav = account_nav.iloc[realized_position]
-            current_assets = state.shares * signal_nav[state.shares.index]
+            current_assets = pd.Series(
+                {
+                    code: (
+                        float(state.shares[code]) * float(signal_nav[code])
+                        if float(state.shares[code]) > 1e-12
+                        else 0.0
+                    )
+                    for code in risky_codes
+                },
+                dtype=float,
+            )
             current_risk_free = (
                 state.risk_free_shares * float(signal_nav["RiskFree"])
                 if "RiskFree" in df_nav.columns
@@ -602,6 +654,7 @@ def evaluate_executable_walk_forward(
                     rebalance_enabled=rebalance_enabled
                     and strategy_name != "equal_weight_dca",
                     rebalance_band=rebalance_band,
+                    group_rebalance_trim_mode=group_rebalance_trim_mode,
                     redemption_limits=redemption_limits or {},
                     available_existing_cash=min(
                         state.reusable_cash, cash_before_contribution
@@ -610,12 +663,14 @@ def evaluate_executable_walk_forward(
                     sell_fees=sell_fees,
                     investment_limits=fund_investment_limits or {},
                     minimum_cash_reserve=minimum_cash_reserve,
+                    allow_sales=bool(normalized_exits),
+                    exit_fund_codes=normalized_exits,
                     allocation_method="proportional_gap"
                     if strategy_name == allocation_baseline_name
                     else execution_allocation_method,
                     execution_covariance=build_execution_covariance(
                         train_df,
-                        risky_codes,
+                        active_cov_codes,
                         estimation_window=estimation_window,
                         covariance_method="ledoit_wolf"
                         if strategy_name == "full_strategy_ledoit_wolf"
@@ -799,7 +854,17 @@ def evaluate_executable_walk_forward(
                 daily_nav if daily_nav is not None else account_nav,
                 account_distribution_policy,
             )
-            realized_assets = state.shares * realized_nav[state.shares.index]
+            realized_assets = pd.Series(
+                {
+                    code: (
+                        float(state.shares[code]) * float(realized_nav[code])
+                        if float(state.shares[code]) > 1e-12
+                        else 0.0
+                    )
+                    for code in risky_codes
+                },
+                dtype=float,
+            )
             realized_risk_free = (
                 state.risk_free_shares * float(realized_nav["RiskFree"])
                 if "RiskFree" in df_nav.columns

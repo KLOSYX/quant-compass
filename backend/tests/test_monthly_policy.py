@@ -110,7 +110,14 @@ def test_dividend_reconciliation_uses_cumulative_not_reinvested_nav(monkeypatch)
     frames = {
         "单位净值走势": pd.DataFrame({"净值日期": dates, "单位净值": [1.0, 0.9, 0.99]}),
         "累计净值走势": pd.DataFrame({"净值日期": dates, "累计净值": [1.0, 1.0, 1.09]}),
-        "分红送配详情": pd.DataFrame({"除息日": [dates[1]], "每份分红": [0.1]}),
+        "分红送配详情": pd.DataFrame(
+            {
+                "权益登记日": [dates[0]],
+                "除息日": [dates[1]],
+                "分红发放日": [dates[2]],
+                "每份分红": [0.1],
+            }
+        ),
         "拆分详情": pd.DataFrame(),
     }
     monkeypatch.setattr(

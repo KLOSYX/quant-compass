@@ -141,6 +141,8 @@ def build_execution_covariance(
     covariance_method: CovarianceMethod = "fixed_20",
 ) -> pd.DataFrame | None:
     codes = list(dict.fromkeys(fund_codes))
+    if not codes:
+        return None
     available = [code for code in codes if code in nav_history.columns]
     if len(available) != len(codes):
         return None
@@ -330,8 +332,21 @@ def build_feasible_execution_envelope(
     )
     aggregate_net_gap = max(0.0, sum(targets.values()) - sum(current.values()))
     strategic = [code for code in codes if code not in relationships]
+    substitutes_by_primary: dict[str, list[str]] = {}
+    for substitute, primary in relationships.items():
+        substitutes_by_primary.setdefault(primary, []).append(substitute)
+
+    # Low-turnover group exposure: existing substitute holdings count toward
+    # their primary group's exposure when computing remaining buy gaps.
     primary_gaps = {
-        code: max(0.0, targets[code] - current[code])
+        code: max(
+            0.0,
+            targets[code]
+            - (
+                current[code]
+                + sum(current[sub] for sub in substitutes_by_primary.get(code, ()))
+            ),
+        )
         if weights[code] > OPTIMIZER_EPSILON
         else 0.0
         for code in strategic
@@ -352,39 +367,22 @@ def build_feasible_execution_envelope(
     # substitute is an explicitly qualified QP option and is not activated
     # when covariance evidence is unavailable or the solver falls back.
     safe = {code: safe_primary.get(code, 0.0) for code in codes}
-    primary_net_added = {code: safe[code] / (1.0 + fees[code]) for code in strategic}
-    remaining_aggregate = max(
-        0.0,
-        aggregate_net_gap - sum(primary_net_added.values()),
-    )
 
     group_members: dict[str, tuple[str, ...]] = {}
     group_caps: dict[str, float] = {}
-    substitutes_by_primary: dict[str, list[str]] = {}
-    for substitute, primary in relationships.items():
-        substitutes_by_primary.setdefault(primary, []).append(substitute)
     for primary in sorted(substitutes_by_primary):
         substitutes = tuple(sorted(substitutes_by_primary[primary]))
         group_members[primary] = substitutes
-        main_gap = max(0.0, targets[primary] - current[primary])
+        group_gap = primary_gaps.get(primary, 0.0)
         main_limit_capacity = min(
-            main_gap,
+            group_gap,
             gross_limits[primary] / (1.0 + fees[primary]),
         )
-        blocked_by_main_limit = max(0.0, main_gap - main_limit_capacity)
-        existing_group_value = current[primary] + sum(
-            current[code] for code in substitutes
-        )
-        group_remaining_after_main = max(
-            0.0,
-            targets[primary]
-            - existing_group_value
-            - primary_net_added.get(primary, 0.0),
-        )
-        cap = min(
-            blocked_by_main_limit, group_remaining_after_main, remaining_aggregate
-        )
-        group_caps[primary] = cap
+        blocked_by_main_limit = max(0.0, group_gap - main_limit_capacity)
+        # Bound substitutes by the primary's limit-blocked group gap and global
+        # aggregate_net_gap (not static remaining_aggregate after strategic water-fill,
+        # so the QP may reallocate budget from uncapped strategic funds to substitutes).
+        group_caps[primary] = min(blocked_by_main_limit, aggregate_net_gap)
 
     upper = {code: 0.0 for code in codes}
     for code in strategic:
@@ -607,16 +605,58 @@ def allocate_buy_amounts(
             status="fallback_missing_covariance",
             message="insufficient overlapping history for constrained tracking",
         )
-    covariance = covariance.reindex(index=codes, columns=codes)
-    if covariance.isna().any().any() or not np.isfinite(covariance.to_numpy()).all():
-        return _fallback_result(
-            fund_codes=codes,
-            envelope=envelope,
-            buy_fees=fees,
-            method=allocation_method,
-            status="fallback_invalid_covariance",
-            message="execution covariance does not cover the complete execution universe",
+    missing_cov_codes = [
+        code
+        for code in codes
+        if code not in covariance.index or code not in covariance.columns
+    ]
+    if missing_cov_codes:
+        inert_missing = all(
+            float(post_sell_holdings.get(code, 0.0)) <= OPTIMIZER_EPSILON
+            and float(target_holdings.get(code, 0.0)) <= OPTIMIZER_EPSILON
+            and float(envelope.upper_gross_allocations.get(code, 0.0))
+            <= OPTIMIZER_EPSILON
+            for code in missing_cov_codes
         )
+        if not inert_missing:
+            return _fallback_result(
+                fund_codes=codes,
+                envelope=envelope,
+                buy_fees=fees,
+                method=allocation_method,
+                status="fallback_invalid_covariance",
+                message="execution covariance does not cover the complete execution universe",
+            )
+        present_codes = [code for code in codes if code not in set(missing_cov_codes)]
+        present_cov = covariance.reindex(index=present_codes, columns=present_codes)
+        if (
+            not present_codes
+            or present_cov.isna().any().any()
+            or not np.isfinite(present_cov.to_numpy()).all()
+        ):
+            return _fallback_result(
+                fund_codes=codes,
+                envelope=envelope,
+                buy_fees=fees,
+                method=allocation_method,
+                status="fallback_invalid_covariance",
+                message="execution covariance does not cover the complete execution universe",
+            )
+        covariance = covariance.reindex(index=codes, columns=codes).fillna(0.0)
+    else:
+        covariance = covariance.reindex(index=codes, columns=codes)
+        if (
+            covariance.isna().any().any()
+            or not np.isfinite(covariance.to_numpy()).all()
+        ):
+            return _fallback_result(
+                fund_codes=codes,
+                envelope=envelope,
+                buy_fees=fees,
+                method=allocation_method,
+                status="fallback_invalid_covariance",
+                message="execution covariance does not cover the complete execution universe",
+            )
 
     current = np.array(
         [

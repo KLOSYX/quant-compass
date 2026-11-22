@@ -22,82 +22,234 @@ def plan_rebalance_sales(
     planned_purchase_days,
     min_purchase_amount=0.0,
     amount_step=0.01,
+    substitute_for=None,
+    group_rebalance_trim_mode="to_band",
+    allow_substitute_receiving=False,
+    group_band_buffer_ratio=0.5,
+    exit_fund_codes=(),
 ):
     """First minimize absolute fee-adjusted target deviation, then turnover.
 
     Direction bounds prevent simultaneous buying/selling. New-money purchases
     cannot be replaced by sales. Sales must fund additional executable purchases;
     no discretionary sale to idle cash is permitted by this problem.
+
+    When substitute_for is configured, ordinary rebalancing evaluates combined
+    group exposure (primary + same-group substitutes) under a low-turnover policy:
+    substitutes are retained without forced selling unless the combined group is
+    overweight above the rebalance band. Proposed group trim default is "to_band"
+    (trimming back into the band with buffer); "to_target" is supported for
+    backtest comparison.
     """
     codes = list(targets)
     capital = sum(targets.values())
     if capital <= 0:
         return {}, {"status": "no_allocatable_capital"}
-    deviation = max(
-        abs(baseline_values.get(c, 0) - targets[c]) / capital for c in codes
-    )
-    diagnostics = {"band": band, "max_deviation_after_new_money": deviation}
+
+    sub_map = {
+        str(sub): str(primary)
+        for sub, primary in (substitute_for or {}).items()
+        if str(sub) in targets and str(primary) in targets and str(sub) != str(primary)
+    }
+    subs_by_primary: dict[str, list[str]] = {}
+    for sub, primary in sub_map.items():
+        subs_by_primary.setdefault(primary, []).append(sub)
+
+    groups: list[tuple[str, list[str]]] = [
+        (code, [code, *sorted(subs_by_primary.get(code, ()))])
+        for code in codes
+        if code not in sub_map
+    ]
+    code_index = {code: idx for idx, code in enumerate(codes)}
+
+    group_deviations = []
+    for owner, members in groups:
+        group_val = sum(baseline_values.get(m, 0.0) for m in members)
+        group_deviations.append(abs(group_val - targets[owner]) / capital)
+    deviation = max(group_deviations) if group_deviations else 0.0
+    diagnostics = {
+        "band": band,
+        "max_deviation_after_new_money": deviation,
+    }
+    if sub_map:
+        diagnostics["group_policy"] = f"low_turnover_{group_rebalance_trim_mode}"
+        if group_rebalance_trim_mode == "to_band":
+            diagnostics["group_trim_landing_ratio"] = float(group_band_buffer_ratio)
     if deviation <= band + 1e-9:
         return {}, {**diagnostics, "status": "within_band"}
+
+    exit_set = {str(code) for code in (exit_fund_codes or ())}
     n = len(codes)
-    weights = np.array([targets[c] / capital for c in codes])
+    m = len(groups)
     buy_rate = np.array([float(buy_fees.get(c, 0)) for c in codes])
     sell_rate = np.array([float(sell_fees.get(c, 0)) for c in codes])
     # b / (1+fee) is net purchased value; sell fee is withheld from gross.
-    fee_vector = np.r_[buy_rate / (1 + buy_rate), sell_rate, np.zeros(n)]
-    rows, rhs, bounds = [], [], []
-    buy_bounds, sell_bounds = [], []
-    for i, code in enumerate(codes):
-        config = investment_limits.get(code)
-        limit = effective_period_gross_limit(
-            config,
-            timestamp=timestamp,
-            buy_fee_rate=float(buy_rate[i]),
-            planned_purchase_days=planned_purchase_days,
-            min_purchase_amount=min_purchase_amount,
-            amount_step=amount_step,
+    fee_vector = np.r_[buy_rate / (1 + buy_rate), sell_rate, np.zeros(m)]
+    rows, rhs = [], []
+    buy_bounds = [(0.0, 0.0)] * n
+    sell_bounds = [(0.0, 0.0)] * n
+
+    for g_idx, (owner, members) in enumerate(groups):
+        group_target = float(targets[owner])
+        group_weight = group_target / capital
+        group_opening = sum(float(holdings.get(code, 0.0)) for code in members)
+        group_baseline = sum(float(baseline_values.get(code, 0.0)) for code in members)
+        group_gap = group_target - group_baseline
+        is_sub_group = len(members) > 1
+
+        # Buy bounds: ordinary rebalance proceeds buy primary funds first; when
+        # substitute receiving is qualified (constrained_tracking + covariance),
+        # substitutes may absorb the primary's limit-blocked group gap.
+        owner_i = code_index[owner]
+        owner_limit = (
+            0.0
+            if owner in exit_set
+            else effective_period_gross_limit(
+                investment_limits.get(owner),
+                timestamp=timestamp,
+                buy_fee_rate=float(buy_rate[owner_i]),
+                planned_purchase_days=planned_purchase_days,
+                min_purchase_amount=min_purchase_amount,
+                amount_step=amount_step,
+            )
         )
-        gap = targets[code] - baseline_values.get(code, 0)
-        # Keep existing contribution purchases feasible, even if their fee makes
-        # the resulting tiny gap switch sign.
-        # Match execution: an uncapped fund can receive only its target gap,
-        # not all proceeds that other (blocked) target funds cannot absorb.
+        group_open_gap = max(0.0, group_target - group_opening)
         receiving_capacity = min(
-            limit,
-            max(0.0, targets[code] - holdings.get(code, 0)) * (1 + buy_rate[i]),
+            owner_limit,
+            group_open_gap * (1 + buy_rate[owner_i]),
         )
-        buy_bounds.append(
-            (
-                0,
+        buy_bounds[owner_i] = (
+            (0.0, 0.0)
+            if owner in exit_set
+            else (
+                0.0,
                 max(
-                    baseline_buys.get(code, 0), receiving_capacity if gap > 1e-7 else 0
+                    float(baseline_buys.get(owner, 0.0)),
+                    receiving_capacity if group_gap > 1e-7 else 0.0,
                 ),
             )
         )
-        sell_bounds.append(
-            (
-                0,
-                min(
-                    holdings.get(code, 0),
-                    redemption_limits.get(code, holdings.get(code, 0)),
+        owner_net_cap = min(group_open_gap, owner_limit / (1 + buy_rate[owner_i]))
+        blocked_net_gap = max(0.0, group_open_gap - owner_net_cap)
+        sub_members = members[1:]
+        for sub_code in sub_members:
+            sub_i = code_index[sub_code]
+            if sub_code in exit_set:
+                buy_bounds[sub_i] = (0.0, 0.0)
+                continue
+            base_sub = float(baseline_buys.get(sub_code, 0.0))
+            if (
+                allow_substitute_receiving
+                and group_gap > 1e-7
+                and blocked_net_gap > 1e-7
+            ):
+                sub_limit = effective_period_gross_limit(
+                    investment_limits.get(sub_code),
+                    timestamp=timestamp,
+                    buy_fee_rate=float(buy_rate[sub_i]),
+                    planned_purchase_days=planned_purchase_days,
+                    min_purchase_amount=min_purchase_amount,
+                    amount_step=amount_step,
                 )
-                if gap < -1e-7 and baseline_buys.get(code, 0) <= 1e-7
-                else 0,
+                sub_cap = min(sub_limit, blocked_net_gap * (1 + buy_rate[sub_i]))
+                buy_bounds[sub_i] = (0.0, max(base_sub, sub_cap))
+            else:
+                buy_bounds[sub_i] = (0.0, base_sub)
+
+        if (
+            allow_substitute_receiving
+            and sub_members
+            and group_gap > 1e-7
+            and blocked_net_gap > 1e-7
+        ):
+            sub_cap_row = np.zeros(2 * n + m)
+            for sub_code in sub_members:
+                sub_i = code_index[sub_code]
+                sub_cap_row[sub_i] = 1.0 / (1 + buy_rate[sub_i])
+            rows.append(sub_cap_row)
+            rhs.append(
+                max(
+                    blocked_net_gap,
+                    sum(
+                        float(baseline_buys.get(sc, 0.0))
+                        / (1 + buy_rate[code_index[sc]])
+                        for sc in sub_members
+                    ),
+                )
             )
-        )
-        delta = weights[i] * fee_vector
-        delta[i] += 1 / (1 + buy_rate[i])
-        delta[n + i] -= 1
+            group_buy_row = np.zeros(2 * n + m)
+            for code in members:
+                idx_m = code_index[code]
+                group_buy_row[idx_m] = 1.0 / (1 + buy_rate[idx_m])
+            rows.append(group_buy_row)
+            rhs.append(
+                max(
+                    group_open_gap,
+                    sum(
+                        float(baseline_buys.get(c, 0.0)) / (1 + buy_rate[code_index[c]])
+                        for c in members
+                    ),
+                )
+            )
+
+        # Sell bounds: group-level exposure decides whether selling is permitted.
+        group_max_sell = None
+        can_sell_group = group_gap < -1e-7
+        if is_sub_group and can_sell_group:
+            outer_ceiling = group_target + band * capital
+            if group_baseline <= outer_ceiling + 1e-7:
+                # Both to_band and to_target share the same per-group outer
+                # band trigger so turnover comparisons isolate the post-trigger
+                # landing target (buffered band vs exact target).
+                can_sell_group = False
+            elif group_rebalance_trim_mode == "to_band":
+                # Distinguish outer trigger boundary (target + band) from
+                # buffered landing position (target + ratio * band) to avoid
+                # repeated small sells after minor post-trade price moves.
+                landing_ratio = min(1.0, max(0.0, float(group_band_buffer_ratio)))
+                landing_target = group_target + landing_ratio * band * capital
+                group_max_sell = max(0.0, group_baseline - landing_target)
+                if group_max_sell <= 1e-7:
+                    can_sell_group = False
+            else:
+                group_max_sell = max(0.0, group_baseline - group_target)
+
+        for code in members:
+            i = code_index[code]
+            if can_sell_group and float(baseline_buys.get(code, 0.0)) <= 1e-7:
+                individual_max = min(
+                    float(holdings.get(code, 0.0)),
+                    float(redemption_limits.get(code, holdings.get(code, 0.0))),
+                )
+                if group_max_sell is not None:
+                    individual_max = min(individual_max, group_max_sell)
+                sell_bounds[i] = (0.0, max(0.0, individual_max))
+            else:
+                sell_bounds[i] = (0.0, 0.0)
+
+        if is_sub_group and can_sell_group and group_max_sell is not None:
+            cap_row = np.zeros(2 * n + m)
+            for code in members:
+                cap_row[n + code_index[code]] = 1.0
+            rows.append(cap_row)
+            rhs.append(group_max_sell)
+
+        delta = group_weight * fee_vector
+        for code in members:
+            i = code_index[code]
+            delta[i] += 1 / (1 + buy_rate[i])
+            delta[n + i] -= 1
         for sign in (1, -1):
             row = sign * delta.copy()
-            row[2 * n + i] = -1
+            row[2 * n + g_idx] = -1
             rows.append(row)
-            rhs.append(sign * (targets[code] - holdings.get(code, 0)))
-    funding = np.r_[np.ones(n), -(1 - sell_rate), np.zeros(n)]
+            rhs.append(sign * (group_target - group_opening))
+
+    funding = np.r_[np.ones(n), -(1 - sell_rate), np.zeros(m)]
     rows.extend([funding, -funding])
     rhs.extend([available_budget, -sum(baseline_buys.values())])
-    bounds = buy_bounds + sell_bounds + [(0, None)] * n
-    objective = np.r_[np.zeros(2 * n), np.ones(n)]
+    bounds = buy_bounds + sell_bounds + [(0, None)] * m
+    objective = np.r_[np.zeros(2 * n), np.ones(m)]
     try:
         first = linprog(objective, A_ub=rows, b_ub=rhs, bounds=bounds, method="highs")
         if not first.success:
@@ -108,7 +260,7 @@ def plan_rebalance_sales(
             }
         # Keep the best tracking error to sub-cent precision, then prefer fewer sales.
         second = linprog(
-            np.r_[np.zeros(n), np.ones(n), np.zeros(n)],
+            np.r_[np.zeros(n), np.ones(n), np.zeros(m)],
             A_ub=[*rows, objective],
             b_ub=[*rhs, first.fun + 1e-6],
             bounds=bounds,
@@ -117,8 +269,8 @@ def plan_rebalance_sales(
         if second.success:
             # A third LP expresses a true priority, not an arbitrary mixed weight.
             third = linprog(
-                np.r_[np.ones(n), np.zeros(2 * n)],
-                A_ub=[*rows, objective, np.r_[np.zeros(n), np.ones(n), np.zeros(n)]],
+                np.r_[np.ones(n), np.zeros(n + m)],
+                A_ub=[*rows, objective, np.r_[np.zeros(n), np.ones(n), np.zeros(m)]],
                 b_ub=[*rhs, first.fun + 1e-6, second.fun + 1e-6],
                 bounds=bounds,
                 method="highs",

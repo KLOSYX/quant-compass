@@ -44,6 +44,7 @@ class AccountUnitLedger:
             sum(
                 normalized_shares[code] * finite_number(prices[code], f"price {code}")
                 for code in normalized_shares
+                if normalized_shares[code] > 1e-12
             )
             + normalized_cash
         )
@@ -65,8 +66,9 @@ class AccountUnitLedger:
             )
         return (
             sum(
-                self.shares.get(code, 0.0) * finite_number(price, f"price {code}")
-                for code, price in prices.items()
+                shares * finite_number(prices[code], f"price {code}")
+                for code, shares in self.shares.items()
+                if shares > 1e-12
             )
             + self.cash
             + sum(self.receivables.values())
@@ -177,11 +179,21 @@ class AccountUnitLedger:
     def apply_execution(self, execution, prices: Mapping[str, float]) -> None:
         """Post validated trades once; receivables never become spendable cash."""
         for code, item in execution.funds.items():
-            self.shares[code] = item.executable_holding / float(prices[code])
+            if item.executable_holding <= 1e-12:
+                self.shares[code] = 0.0
+            else:
+                price = finite_number(prices[code], f"price {code}")
+                if price <= 0:
+                    raise ValueError(f"price {code} must be positive")
+                self.shares[code] = item.executable_holding / price
         if "RiskFree" in prices:
-            self.shares["RiskFree"] = execution.risk_free_after / float(
-                prices["RiskFree"]
-            )
+            if execution.risk_free_after <= 1e-12:
+                self.shares["RiskFree"] = 0.0
+            else:
+                rf_price = finite_number(prices["RiskFree"], "price RiskFree")
+                if rf_price <= 0:
+                    raise ValueError("price RiskFree must be positive")
+                self.shares["RiskFree"] = execution.risk_free_after / rf_price
         self.cash = execution.cash_after
         total_pending = max(0.0, float(execution.pending_sale_proceeds))
         repair_pending = min(
@@ -204,6 +216,8 @@ class AccountUnitLedger:
         Eligibility is recorded before a same-date month-end purchase. Events
         before the opening snapshot belong to that snapshot, not this replay.
         """
+        start_ts = pd.Timestamp(start)
+        end_ts = pd.Timestamp(end)
         events = []
         for action in actions:
             key = canonical_hash(action)
@@ -212,22 +226,43 @@ class AccountUnitLedger:
                     raise ValueError("split ex_date is required")
                 events.append((action.ex_date, 1, key, action))
                 continue
-            record = (
-                action.record_date if action.record_date is not None else action.ex_date
-            )
-            if record is None or action.ex_date is None or action.payment_date is None:
-                raise ValueError("distribution record/ex/payment dates are required")
+            record = action.record_date
             settlement = (
                 action.payment_date
                 if policy == "cash"
                 else action.confirmation_date or action.payment_date
             )
-            # Completed historical events already belong to the opening
-            # holdings. Their dealing conventions must not block this replay.
-            dates = (record, action.ex_date, settlement)
-            if max(dates) <= pd.Timestamp(start) or min(dates) > pd.Timestamp(end):
+            # Completed historical distributions whose ex-date and settlement
+            # are both on or before the opening snapshot already belong to that
+            # snapshot, even when historical record_date metadata is missing.
+            if (
+                action.ex_date is not None
+                and settlement is not None
+                and max(action.ex_date, settlement) <= start_ts
+                and (record is None or record <= start_ts)
+            ):
                 continue
-            if record > action.ex_date or action.payment_date < action.ex_date:
+            # Post-window distributions whose record and ex-dates are both strictly
+            # after the replay end cannot affect eligibility, accrual, or settlement
+            # inside (start, end], even if payment_date is not yet published.
+            if (
+                record is not None
+                and action.ex_date is not None
+                and min(record, action.ex_date) > end_ts
+                and (action.payment_date is None or action.payment_date > end_ts)
+                and (settlement is None or settlement > end_ts)
+            ):
+                continue
+            if record is None or action.ex_date is None or action.payment_date is None:
+                raise ValueError("distribution record/ex/payment dates are required")
+            dates = (record, action.ex_date, settlement)
+            if max(dates) <= start_ts or min(dates) > end_ts:
+                continue
+            if (
+                record > action.ex_date
+                or action.payment_date < action.ex_date
+                or settlement < action.ex_date
+            ):
                 raise ValueError("invalid distribution event order")
             events.extend(
                 [

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import date
 import math
 from typing import Mapping
 
@@ -71,6 +72,8 @@ class ExecutionContext:
     pending_sell_amounts: Mapping[str, float] = field(default_factory=dict)
     redemption_limits: Mapping[str, float] = field(default_factory=dict)
     planned_purchase_dates: tuple = ()
+    business_date: date | None = None
+    group_rebalance_trim_mode: str = "to_band"
 
     def __post_init__(self) -> None:
         for name in (
@@ -124,14 +127,25 @@ class DecisionResult:
     decision_readiness: str
 
 
+def _asset_return_verified(return_quality: Mapping[str, object], code: str) -> bool:
+    item = return_quality.get(code)
+    return (
+        item is not None
+        and getattr(item, "status", None) in {"verified", "reconciled"}
+        and bool(getattr(item, "corporate_action_coverage_complete", False))
+    )
+
+
 def _remaining_stage2_limits(
     investment_limits: Mapping[str, object],
     stage1_execution: ExecutionResult,
     *,
     pending_sell_amounts: Mapping[str, float],
+    exit_fund_codes: tuple[str, ...] = (),
 ) -> dict[str, dict[str, object]]:
     """Preserve daily/monthly limits after locking Stage 1 immediate orders."""
     remaining: dict[str, dict[str, object]] = {}
+    exit_set = {str(code) for code in exit_fund_codes}
     all_codes = [*stage1_execution.funds.keys(), "RiskFree"]
     for code in all_codes:
         stage1_sold = (
@@ -140,7 +154,8 @@ def _remaining_stage2_limits(
             else stage1_execution.funds[code].gross_sell
         )
         if (
-            stage1_sold > EXECUTION_EPSILON
+            code in exit_set
+            or stage1_sold > EXECUTION_EPSILON
             or float(pending_sell_amounts.get(code, 0.0)) > EXECUTION_EPSILON
         ):
             remaining[code] = {
@@ -170,15 +185,34 @@ def _l1_target_deviation(
     holdings_by_code: Mapping[str, float],
     all_targets: Mapping[str, float],
     total_fees: float,
+    substitute_for: Mapping[str, str] | None = None,
 ) -> float:
     capital = sum(all_targets.values())
     if capital <= EXECUTION_EPSILON:
         return 0.0
     adjusted_capital = max(0.0, capital - total_fees)
+    sub_map = {
+        str(sub): str(primary)
+        for sub, primary in (substitute_for or {}).items()
+        if str(sub) in all_targets
+        and str(primary) in all_targets
+        and str(sub) != str(primary)
+    }
+    subs_by_primary: dict[str, list[str]] = {}
+    for sub, primary in sub_map.items():
+        subs_by_primary.setdefault(primary, []).append(sub)
+
     return float(
         sum(
-            abs(holdings_by_code.get(code, 0.0) - (target / capital) * adjusted_capital)
+            abs(
+                sum(
+                    holdings_by_code.get(member, 0.0)
+                    for member in (code, *subs_by_primary.get(code, ()))
+                )
+                - (target / capital) * adjusted_capital
+            )
             for code, target in all_targets.items()
+            if code not in sub_map
         )
     )
 
@@ -229,6 +263,7 @@ def _evaluate_two_stage_rebalance(
     as_of,
     planned_purchase_days: int,
     pending_sell_amounts: Mapping[str, float],
+    exit_fund_codes: tuple[str, ...] = (),
 ):
     """Fix Stage 1 immediate orders, then independently verify Stage 2 conditional buys."""
     unsettled = execute_monthly_plan(
@@ -249,6 +284,7 @@ def _evaluate_two_stage_rebalance(
         execution_kwargs.get("investment_limits") or {},
         unsettled,
         pending_sell_amounts=pending_sell_amounts,
+        exit_fund_codes=exit_fund_codes,
     )
     conditional_stage = execute_monthly_plan(
         **{
@@ -358,7 +394,11 @@ def plan_month(
     )
     if context.planned_purchase_dates:
         dates = [pd.Timestamp(value).date() for value in context.planned_purchase_dates]
-        today = pd.Timestamp(as_of).date()
+        today = (
+            context.business_date
+            if context.business_date is not None
+            else pd.Timestamp(as_of).date()
+        )
         if len(set(dates)) != len(dates) or any(
             d < today
             or d
@@ -373,6 +413,13 @@ def plan_month(
         purchase_days = len(dates)
     if purchase_days > context.planning_period_days or context.planning_period_days < 1:
         raise ValueError("planned_purchase_days cannot exceed planning_period_days")
+    explicit_exits = tuple(dict.fromkeys(str(code) for code in context.exit_fund_codes))
+    effective_investment_limits = dict(context.investment_limits)
+    for code in explicit_exits:
+        effective_investment_limits[code] = {
+            "monthly_limit": 0.0,
+            "limit_basis": "gross_cash_out",
+        }
     kwargs = dict(
         fund_codes=list(risky_weights.index),
         current_holdings=holdings,
@@ -382,10 +429,10 @@ def plan_month(
         monthly_budget=context.monthly_budget,
         buy_fees=dict(context.buy_fees),
         sell_fees=dict(context.sell_fees),
-        investment_limits=dict(context.investment_limits),
+        investment_limits=effective_investment_limits,
         timestamp=as_of,
         minimum_cash_reserve=context.minimum_cash_reserve,
-        exit_fund_codes=context.exit_fund_codes if context.allow_sales else (),
+        exit_fund_codes=explicit_exits if context.allow_sales else (),
         reuse_settled_sale_proceeds=context.reuse_settled_sale_proceeds,
         current_risk_free=current_risk_free,
         target_risk_free=target_risk_free,
@@ -436,7 +483,7 @@ def plan_month(
                 baseline_buys=buys,
                 buy_fees=context.buy_fees,
                 sell_fees=context.sell_fees,
-                investment_limits=context.investment_limits,
+                investment_limits=effective_investment_limits,
                 redemption_limits=context.redemption_limits,
                 available_budget=accessible,
                 band=context.rebalance_band,
@@ -444,10 +491,21 @@ def plan_month(
                 planned_purchase_days=purchase_days,
                 min_purchase_amount=context.min_purchase_amount,
                 amount_step=context.amount_step,
+                substitute_for=substitute_for,
+                group_rebalance_trim_mode=context.group_rebalance_trim_mode,
+                allow_substitute_receiving=(
+                    context.allocation_method == "constrained_tracking"
+                    and context.execution_covariance is not None
+                    and bool(substitute_for)
+                ),
+                exit_fund_codes=explicit_exits,
             )
             if sales:
                 baseline_l1 = _l1_target_deviation(
-                    values, all_targets, execution.transaction_fees
+                    values,
+                    all_targets,
+                    execution.transaction_fees,
+                    substitute_for=substitute_for,
                 )
                 candidate_sales = dict(sales)
                 accepted_execution = None
@@ -471,13 +529,17 @@ def plan_month(
                         as_of=as_of,
                         planned_purchase_days=purchase_days,
                         pending_sell_amounts=context.pending_sell_amounts,
+                        exit_fund_codes=explicit_exits,
                     )
                     if sale_funded_buys <= EXECUTION_EPSILON:
                         final_status = "rounded_purchase_capacity_insufficient"
                         break
                     if unsettled.pending_sale_proceeds <= sale_funded_buys + 0.01:
                         final_l1 = _l1_target_deviation(
-                            final_holdings, all_targets, total_fees
+                            final_holdings,
+                            all_targets,
+                            total_fees,
+                            substitute_for=substitute_for,
                         )
                         if final_l1 < baseline_l1 - 1e-6:
                             accepted_execution = unsettled
@@ -553,11 +615,106 @@ def decide(decision_input: DecisionInput) -> DecisionResult:
             + ", ".join(future_assets)
         )
 
+    effective_context = decision_input.execution_context
+    extra_warnings: list[str] = []
+    exit_set = {str(code) for code in effective_context.exit_fund_codes}
+    holdings_map = decision_input.portfolio_state.holdings
+    weights_map = decision_input.strategy_spec.target_weights
+    unverified_substitutes: set[str] = set()
+    for group in effective_context.substitution_groups:
+        primary_ok = _asset_return_verified(snapshot.return_quality, group.primary_fund)
+        for sub in group.substitutes:
+            if not primary_ok or not _asset_return_verified(
+                snapshot.return_quality, sub
+            ):
+                unverified_substitutes.add(sub)
+    if unverified_substitutes:
+        updated_limits = dict(effective_context.investment_limits)
+        for sub in unverified_substitutes:
+            updated_limits[sub] = {
+                "monthly_limit": 0.0,
+                "limit_basis": "gross_cash_out",
+            }
+        effective_context = replace(effective_context, investment_limits=updated_limits)
+
+    def _post_exit_holding(code: str) -> float:
+        holding = float(holdings_map.get(code, 0.0))
+        if code in exit_set:
+            pending = float(effective_context.pending_sell_amounts.get(code, 0.0))
+            redemption_cap = float(
+                effective_context.redemption_limits.get(code, holding)
+            )
+            sellable = max(0.0, min(holding - pending, redemption_cap))
+            return max(0.0, holding - sellable)
+        return holding
+
+    def _is_inert_asset(code: str) -> bool:
+        return (
+            _post_exit_holding(code) <= EXECUTION_EPSILON
+            and float(weights_map.get(code, 0.0)) <= EXECUTION_EPSILON
+            and (code in exit_set or code in unverified_substitutes)
+        )
+
+    if unverified_substitutes - exit_set:
+        extra_warnings.append("substitute_receiving_disabled_unverified_returns")
+
+    if effective_context.execution_covariance is not None:
+        active_risky_codes = [
+            str(code)
+            for code in snapshot.price_series
+            if str(code) != "RiskFree" and not _is_inert_asset(str(code))
+        ]
+        if any(
+            not _asset_return_verified(snapshot.return_quality, code)
+            for code in active_risky_codes
+        ):
+            effective_context = replace(effective_context, execution_covariance=None)
+            if (
+                effective_context.substitution_groups
+                and "substitute_receiving_disabled_unverified_returns"
+                not in extra_warnings
+            ):
+                extra_warnings.append(
+                    "substitute_receiving_disabled_unverified_returns"
+                )
+        else:
+            cov_df = effective_context.execution_covariance
+            cov_codes = [str(code) for code in cov_df.columns]
+            unverified_cov = [
+                code
+                for code in cov_codes
+                if not _asset_return_verified(snapshot.return_quality, code)
+            ]
+            if any(not _is_inert_asset(code) for code in unverified_cov):
+                effective_context = replace(
+                    effective_context, execution_covariance=None
+                )
+                if (
+                    effective_context.substitution_groups
+                    and "substitute_receiving_disabled_unverified_returns"
+                    not in extra_warnings
+                ):
+                    extra_warnings.append(
+                        "substitute_receiving_disabled_unverified_returns"
+                    )
+            elif unverified_cov:
+                verified_cov_cols = [
+                    code for code in cov_codes if code not in set(unverified_cov)
+                ]
+                trimmed_cov = (
+                    cov_df.loc[verified_cov_cols, verified_cov_cols]
+                    if verified_cov_cols
+                    else None
+                )
+                effective_context = replace(
+                    effective_context, execution_covariance=trimmed_cov
+                )
+
     execution = plan_month(
         columns=list(snapshot.price_series),
         state=decision_input.portfolio_state,
         strategy=decision_input.strategy_spec,
-        context=decision_input.execution_context,
+        context=effective_context,
         as_of=decision_input.as_of,
     )
     quality_ok = all(
@@ -565,7 +722,10 @@ def decide(decision_input: DecisionInput) -> DecisionResult:
         and item.corporate_action_coverage_complete
         for item in snapshot.return_quality.values()
     )
-    warnings = () if quality_ok else ("return_data_quality_requires_research_mode",)
+    warnings = (
+        *(() if quality_ok else ("return_data_quality_requires_research_mode",)),
+        *extra_warnings,
+    )
     residuals = {
         "cash_reserve_shortfall": execution.cash_reserve_shortfall,
         "accounting_error": float(execution.accounting_error),

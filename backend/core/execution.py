@@ -290,6 +290,8 @@ def execute_monthly_plan(
     max_cash_to_spend = min(requested_buy_budget, spendable_liquidity)
 
     investment_limits = dict(investment_limits or {})
+    for code in exits:
+        investment_limits[code] = {"monthly_limit": 0}
     for code, pending in pending_sell_amounts.items():
         if pending > EXECUTION_EPSILON:
             investment_limits[code] = {"monthly_limit": 0}
@@ -343,6 +345,22 @@ def execute_monthly_plan(
         )
         for code, value in allocation.gross_allocations.items()
     }
+    substitute_codes = set(substitute_for or {})
+    subs_by_primary: dict[str, list[str]] = {}
+    for sub, primary in (substitute_for or {}).items():
+        if primary:
+            subs_by_primary.setdefault(primary, []).append(sub)
+
+    def _effective_group_holding(code: str, plan_buys: Mapping[str, float]) -> float:
+        members = [code, *subs_by_primary.get(code, ())]
+        return float(
+            sum(
+                post_sell_holdings[m] + plan_buys.get(m, 0.0) / (1.0 + buy_fee_rates[m])
+                for m in members
+                if m in post_sell_holdings
+            )
+        )
+
     used_concentrated_min_purchase = False
     if minimum_purchase > EXECUTION_EPSILON and any(
         allocation.gross_allocations.get(code, 0.0) > EXECUTION_EPSILON
@@ -356,12 +374,9 @@ def execute_monthly_plan(
         def _l1_risky_deviation(plan_buys: Mapping[str, float]) -> float:
             return float(
                 sum(
-                    abs(
-                        post_sell_holdings[c]
-                        + plan_buys.get(c, 0.0) / (1.0 + buy_fee_rates[c])
-                        - targets[c]
-                    )
+                    abs(_effective_group_holding(c, plan_buys) - targets[c])
                     for c in codes
+                    if c not in substitute_codes
                 )
             )
 
@@ -375,12 +390,9 @@ def execute_monthly_plan(
             )
             eligible = []
             for c in codes:
-                if weights[c] <= EXECUTION_EPSILON:
+                if c in substitute_codes or weights[c] <= EXECUTION_EPSILON:
                     continue
-                net_after = post_sell_holdings[c] + plan.get(c, 0.0) / (
-                    1.0 + buy_fee_rates[c]
-                )
-                rem_gap = max(0.0, targets[c] - net_after)
+                rem_gap = max(0.0, targets[c] - _effective_group_holding(c, plan))
                 if rem_gap > EXECUTION_EPSILON:
                     eligible.append((c, rem_gap, buy_fee_rates[c]))
             eligible.sort(key=lambda item: (-item[1], item[2], item[0]))
@@ -420,10 +432,15 @@ def execute_monthly_plan(
         seed_rem_agg = max(0.0, aggregate_gap)
         seed_candidates = sorted(
             (
-                (c, max(0.0, targets[c] - post_sell_holdings[c]), buy_fee_rates[c])
+                (
+                    c,
+                    max(0.0, targets[c] - _effective_group_holding(c, seeded)),
+                    buy_fee_rates[c],
+                )
                 for c in codes
-                if weights[c] > EXECUTION_EPSILON
-                and targets[c] - post_sell_holdings[c] > EXECUTION_EPSILON
+                if c not in substitute_codes
+                and weights[c] > EXECUTION_EPSILON
+                and targets[c] - _effective_group_holding(c, seeded) > EXECUTION_EPSILON
             ),
             key=lambda item: (-item[1], item[2], item[0]),
         )
@@ -474,7 +491,6 @@ def execute_monthly_plan(
         if best_plan != baseline_rounded:
             buy_allocations = best_plan
             used_concentrated_min_purchase = True
-    substitute_codes = set(substitute_for or {})
 
     fund_results = {}
     for code in codes:
@@ -593,15 +609,27 @@ def execute_monthly_plan(
     )
     if used_concentrated_min_purchase:
         diagnostics["allocation_mode"] = "concentrated_min_purchase_fallback"
-        diagnostics["unspent_budget"] = max(0.0, max_cash_to_spend - total_gross_buy)
-        if diagnostics["unspent_budget"] <= EXECUTION_EPSILON:
-            diagnostics["unspent_reason"] = None
-        else:
-            diagnostics["unspent_reason"] = "purchase_amount_constraints"
+        risky_unspent_budget = max(0.0, max_cash_to_spend - total_gross_buy)
+        diagnostics["risky_allocator_unspent_budget"] = risky_unspent_budget
     else:
-        diagnostics["unspent_budget"] += rounding_remainder
+        risky_unspent_budget = float(diagnostics["unspent_budget"]) + rounding_remainder
+        diagnostics["risky_allocator_unspent_budget"] = risky_unspent_budget
         if rounding_remainder > EXECUTION_EPSILON:
             diagnostics["unspent_reason"] = "purchase_amount_constraints"
+
+    spendable_account_budget = min(
+        external_budget + available_existing_cash + reusable_sales,
+        spendable_liquidity,
+    )
+    account_unspent_budget = max(
+        0.0, spendable_account_budget - total_gross_buy - gross
+    )
+    diagnostics["account_unspent_budget"] = account_unspent_budget
+    diagnostics["unspent_budget"] = account_unspent_budget
+    if account_unspent_budget <= EXECUTION_EPSILON:
+        diagnostics["unspent_reason"] = None
+    elif used_concentrated_min_purchase and account_unspent_budget > EXECUTION_EPSILON:
+        diagnostics["unspent_reason"] = "purchase_amount_constraints"
     diagnostics["constraint_residuals"] = {
         "accounting_error": accounting_error,
         "cash_reserve_shortfall": shortfall,
