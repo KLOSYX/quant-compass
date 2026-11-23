@@ -520,6 +520,7 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             }
         data_quality = fund_df.attrs.get("return_quality", {})
         daily_total_return_nav = fund_df.attrs.get("daily_total_return")
+        daily_total_return_observed = fund_df.attrs.get("daily_total_return_observed")
         had_risk_free_before = "RiskFree" in fund_df.columns
         fund_df, fund_names = ensure_risk_free_column(
             fund_df,
@@ -555,8 +556,19 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                     "未提供无风险利率，本月按已确认目标安排资金；由于缺失 RiskFree 收益序列，执行后账户风险无法完整估计。"
                 )
             else:
+                degraded_codes = sorted(
+                    code
+                    for code, item in data_quality.items()
+                    if item.status not in {"verified", "reconciled"}
+                    or not item.corporate_action_coverage_complete
+                )
+                degraded_suffix = (
+                    f"（涉及基金：{', '.join(degraded_codes)}）"
+                    if degraded_codes
+                    else ""
+                )
                 extra_warnings.append(
-                    "收益证据不足，本月沿用已确认目标，不依赖收益预测；补齐数据或下月更新时重算。"
+                    f"收益证据不足{degraded_suffix}，本月沿用已确认目标，不依赖收益预测；补齐数据或下月更新时重算。"
                 )
             quality_warnings = [*data_warnings, *extra_warnings]
         else:
@@ -1101,13 +1113,27 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             all(abs(value) <= 0.01 for value in group_target_deviations.values())
             and cash_reserve_shortfall <= 0.01
         )
+        held_after_codes = [
+            code for code, value in projected_assets.items() if value > 1e-9
+        ]
+        projected_risk_data_verified = (
+            (not data_unavailable)
+            and bool(held_after_codes)
+            and not (risk_free_return_missing and "RiskFree" in held_after_codes)
+            and all(_code_return_verified(code) for code in held_after_codes)
+        )
+        risk_total_return_source = (
+            daily_total_return_observed
+            if daily_total_return_observed is not None
+            else daily_total_return_nav
+        )
         projected_risk = estimate_account_risk(
-            daily_total_return_nav,
+            risk_total_return_source,
             projected_assets,
             projected_wealth,
             confidence=request.cvar_confidence,
             horizon=request.risk_horizon_days,
-            data_verified=not target_only_fallback,
+            data_verified=projected_risk_data_verified,
         )
         optimizer_info = {
             "policy": "fixed_weight",

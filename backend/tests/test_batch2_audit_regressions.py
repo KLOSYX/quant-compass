@@ -2164,3 +2164,207 @@ def test_100pct_risk_free_valuation_unaffected_by_exited_money_fund_weekend_date
         == full_body["fixed_target"]["unit_nav_history"]
     )
     assert short_body["walk_forward"]["status"] == "not_applicable"
+
+
+# ---------------------------------------------------------------------------
+# Post-Batch-2 account risk display regressions (2 P2)
+# ---------------------------------------------------------------------------
+
+
+def test_exited_money_fund_weekend_dates_do_not_distort_mixed_account_risk(
+    monkeypatch,
+):
+    """P2: Weekend rows on exited 0-holding money-fund X must not inject zero-return days into A + RiskFree account risk."""
+    bdays = pd.bdate_range(end="2026-10-30", periods=520)
+    rng = np.random.default_rng(505)
+    r_a = rng.normal(0.0004, 0.010, size=len(bdays) - 1)
+    s_a = pd.Series(np.concatenate([[1.0], np.cumprod(1.0 + r_a)]), index=bdays)
+
+    cal_dates = pd.date_range(end="2026-10-31", periods=780, freq="D")
+    fund_list = pd.DataFrame(
+        {
+            "基金代码": ["A", "X"],
+            "基金简称": ["Fund A", "Money X"],
+            "基金类型": ["股票型", "货币型"],
+        }
+    ).set_index("基金代码")
+
+    x_length = 780
+
+    def fake_fund_info(symbol, indicator):
+        if symbol == "A":
+            if indicator == "单位净值走势":
+                return pd.DataFrame(
+                    {
+                        "净值日期": s_a.index,
+                        "单位净值": s_a.map(lambda v: f"{v:.4f}").values,
+                    }
+                )
+            if indicator == "累计净值走势":
+                return pd.DataFrame(
+                    {
+                        "净值日期": s_a.index,
+                        "累计净值": s_a.map(lambda v: f"{v:.4f}").values,
+                    }
+                )
+        return pd.DataFrame()
+
+    def fake_money_history(symbol):
+        dates = cal_dates[-x_length:] if x_length < len(cal_dates) else cal_dates
+        return pd.DataFrame(
+            {
+                "净值日期": dates.strftime("%Y-%m-%d"),
+                "每万份收益": [0.5] * len(dates),
+                "7日年化收益率": [1.8] * len(dates),
+                "申购状态": ["开放申购"] * len(dates),
+                "赎回状态": ["开放赎回"] * len(dates),
+            }
+        )
+
+    monkeypatch.setattr("core.data._get_fund_list", lambda: fund_list)
+    monkeypatch.setattr("core.data.ak.fund_open_fund_info_em", fake_fund_info)
+    monkeypatch.setattr("core.data._fetch_money_fund_history", fake_money_history)
+    monkeypatch.setattr("core.data.MONEY_FUND_NAV_CACHE", {})
+
+    base_payload = {
+        "fund_codes": ["A"],
+        "weights": {"A": 0.5, "RiskFree": 0.5},
+        "current_holdings": {"A": 500.0, "RiskFree": 500.0},
+        "current_cash": 0.0,
+        "monthly_budget": 0.0,
+        "risk_free_rate": 0.02,
+    }
+    baseline_resp = client.post("/api/current_recommendation", json=base_payload)
+    assert baseline_resp.status_code == 200
+    baseline_risk = baseline_resp.json()["projected_account_risk"]
+    assert baseline_risk["status"] != "unavailable"
+    assert baseline_risk["annualized_volatility"] is not None
+
+    with_x_payload = {
+        "fund_codes": ["A", "X"],
+        "weights": {"A": 0.5, "X": 0.0, "RiskFree": 0.5},
+        "current_holdings": {"A": 500.0, "X": 0.0, "RiskFree": 500.0},
+        "current_cash": 0.0,
+        "monthly_budget": 0.0,
+        "risk_free_rate": 0.02,
+        "exit_fund_codes": ["X"],
+    }
+    monkeypatch.setattr("core.data.MONEY_FUND_NAV_CACHE", {})
+    x_length = 780
+    full_x_resp = client.post("/api/current_recommendation", json=with_x_payload)
+    assert full_x_resp.status_code == 200
+    full_x_risk = full_x_resp.json()["projected_account_risk"]
+
+    monkeypatch.setattr("core.data.MONEY_FUND_NAV_CACHE", {})
+    x_length = 42
+    short_x_resp = client.post("/api/current_recommendation", json=with_x_payload)
+    assert short_x_resp.status_code == 200
+    short_x_risk = short_x_resp.json()["projected_account_risk"]
+
+    for risk_out in (full_x_risk, short_x_risk):
+        assert risk_out["status"] == baseline_risk["status"]
+        assert risk_out["observations"] == baseline_risk["observations"]
+        assert risk_out["annualized_volatility"] == pytest.approx(
+            baseline_risk["annualized_volatility"], rel=0, abs=1e-12
+        )
+        assert risk_out["cvar_loss"] == pytest.approx(
+            baseline_risk["cvar_loss"], rel=0, abs=1e-12
+        )
+        assert risk_out["max_drawdown"] == pytest.approx(
+            baseline_risk["max_drawdown"], rel=0, abs=1e-12
+        )
+
+
+def test_zero_exposure_partial_exited_fund_does_not_disable_held_account_risk(
+    monkeypatch,
+):
+    """P2: Partial return quality on exited zero-exposure X must keep A + RiskFree account risk available while warning on X."""
+    bdays = pd.bdate_range(end="2026-10-30", periods=520)
+    rng = np.random.default_rng(606)
+    r_a = rng.normal(0.0004, 0.010, size=len(bdays) - 1)
+    s_a = pd.Series(np.concatenate([[1.0], np.cumprod(1.0 + r_a)]), index=bdays)
+    s_x = pd.Series(np.linspace(1.0, 1.02, 42), index=bdays[-42:])
+
+    fund_list = pd.DataFrame(
+        {
+            "基金代码": ["A", "X"],
+            "基金简称": ["Fund A", "Fund X"],
+            "基金类型": ["股票型", "股票型"],
+        }
+    ).set_index("基金代码")
+
+    x_partial = False
+
+    def fake_fund_info(symbol, indicator):
+        s = s_a if symbol == "A" else s_x
+        if indicator == "单位净值走势":
+            return pd.DataFrame(
+                {
+                    "净值日期": s.index,
+                    "单位净值": s.map(lambda v: f"{v:.4f}").values,
+                }
+            )
+        if indicator == "累计净值走势":
+            return pd.DataFrame(
+                {
+                    "净值日期": s.index,
+                    "累计净值": s.map(lambda v: f"{v:.4f}").values,
+                }
+            )
+        if indicator == "分红送配详情" and symbol == "X" and x_partial:
+            return pd.DataFrame(
+                [
+                    {
+                        "权益登记日": "",
+                        "除息日": s.index[-10].strftime("%Y-%m-%d"),
+                        "每份分红": "每份派现金0.0100元",
+                        "分红发放日": s.index[-8].strftime("%Y-%m-%d"),
+                    }
+                ]
+            )
+        return pd.DataFrame()
+
+    monkeypatch.setattr("core.data._get_fund_list", lambda: fund_list)
+    monkeypatch.setattr("core.data.ak.fund_open_fund_info_em", fake_fund_info)
+
+    payload = {
+        "fund_codes": ["A", "X"],
+        "weights": {"A": 0.5, "X": 0.0, "RiskFree": 0.5},
+        "current_holdings": {"A": 500.0, "X": 0.0, "RiskFree": 500.0},
+        "current_cash": 0.0,
+        "monthly_budget": 0.0,
+        "risk_free_rate": 0.02,
+        "exit_fund_codes": ["X"],
+    }
+
+    verified_resp = client.post("/api/current_recommendation", json=payload)
+    assert verified_resp.status_code == 200
+    verified_risk = verified_resp.json()["projected_account_risk"]
+    assert verified_risk["status"] != "unavailable"
+
+    x_partial = True
+    partial_resp = client.post("/api/current_recommendation", json=payload)
+    assert partial_resp.status_code == 200
+    partial_body = partial_resp.json()
+    partial_risk = partial_body["projected_account_risk"]
+    assert partial_risk["status"] == verified_risk["status"]
+    assert partial_risk["annualized_volatility"] == pytest.approx(
+        verified_risk["annualized_volatility"], rel=0, abs=1e-12
+    )
+    assert partial_risk["cvar_loss"] == pytest.approx(
+        verified_risk["cvar_loss"], rel=0, abs=1e-12
+    )
+    assert any("X" in w for w in partial_body["warnings"])
+
+    # If partial X is actually held after trade (positive exposure), account risk MUST remain unavailable.
+    held_x_resp = client.post(
+        "/api/current_recommendation",
+        json={
+            **payload,
+            "current_holdings": {"A": 500.0, "X": 200.0, "RiskFree": 500.0},
+            "exit_fund_codes": [],
+            "rebalance_enabled": False,
+        },
+    )
+    assert held_x_resp.status_code == 200
+    assert held_x_resp.json()["projected_account_risk"]["status"] == "unavailable"

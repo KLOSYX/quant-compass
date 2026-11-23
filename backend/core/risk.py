@@ -49,7 +49,8 @@ def estimate_account_risk(
         return missing
     if set(active) - set(total_return_nav.columns):
         return {**missing, "reason": "missing_held_asset_returns"}
-    returns = total_return_nav[list(active)].pct_change(fill_method=None).dropna()
+    active_nav = total_return_nav[list(active)].dropna(how="all").ffill().dropna()
+    returns = active_nav.pct_change(fill_method=None).dropna()
     if len(returns) < horizon + 1:
         return {**missing, "reason": "insufficient_observations"}
     account_returns = returns.mul(pd.Series(active) / total_wealth).sum(axis=1)

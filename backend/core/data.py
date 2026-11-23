@@ -878,13 +878,19 @@ def get_fund_data(
     df_filtered = df.loc[actual_start:actual_end]
     drop_subset = anchor_codes if align_codes is not None and anchor_codes else None
     df_processed = df_filtered.ffill().dropna(subset=drop_subset)
-    daily_processed = (
-        daily_df.loc[actual_start:actual_end].ffill().dropna(subset=drop_subset)
-    )
-    daily_total_return_processed = (
-        daily_total_return_df.loc[actual_start:actual_end]
-        .ffill()
-        .dropna(subset=drop_subset)
+    daily_window = daily_df.loc[actual_start:actual_end]
+    daily_total_return_window = daily_total_return_df.loc[actual_start:actual_end]
+    if align_codes is not None and anchor_codes:
+        anchor_daily_cols = [c for c in anchor_codes if c in daily_window.columns]
+        if anchor_daily_cols:
+            anchor_daily_index = daily_window[anchor_daily_cols].dropna(how="all").index
+            daily_window = daily_window.reindex(anchor_daily_index)
+            daily_total_return_window = daily_total_return_window.reindex(
+                anchor_daily_index
+            )
+    daily_processed = daily_window.ffill().dropna(subset=drop_subset)
+    daily_total_return_processed = daily_total_return_window.ffill().dropna(
+        subset=drop_subset
     )
 
     if df_processed.empty:
@@ -938,6 +944,7 @@ def get_fund_data(
         df_processed.attrs["alignment_codes"] = tuple(anchor_codes)
     df_processed.attrs["daily_nav"] = daily_processed
     df_processed.attrs["daily_total_return"] = daily_total_return_processed
+    df_processed.attrs["daily_total_return_observed"] = daily_total_return_window
     df_processed.attrs["monthly_total_return"] = daily_total_return_processed.resample(
         "ME"
     ).last()
