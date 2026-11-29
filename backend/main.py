@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from starlette.staticfiles import StaticFiles
 
-from api import routes
+from api import agent_routes, routes
 from api.error_handlers import get_fund_data_for_http, handle_domain_error
 from core.errors import DomainError
 
@@ -27,12 +27,7 @@ app.add_exception_handler(DomainError, handle_domain_error)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:8666",
-        "http://localhost:8666",
-        "http://127.0.0.1:3000",
-        "http://localhost:3000",
-    ],
+    allow_origins=agent_routes.LOCAL_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -41,6 +36,7 @@ app.add_middleware(
 # Supply the HTTP-facing data reader before the routes catch provider failures.
 routes.get_fund_data = get_fund_data_for_http
 app.include_router(routes.router, prefix="/api")
+app.include_router(agent_routes.router, prefix="/api")
 static_directory = Path(__file__).resolve().parent / "static"
 if static_directory.is_dir():
     app.mount("/", StaticFiles(directory=static_directory, html=True), name="static")

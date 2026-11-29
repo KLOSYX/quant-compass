@@ -1,0 +1,153 @@
+import React from 'react';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {TextDecoder, TextEncoder} from 'util';
+import {LanguageProvider} from '../../LanguageContext';
+import {agentTranslations} from '../../i18n/agentTranslations';
+import {bindRecommendation, buildAgentContext} from './AgentContextBuilder';
+import {readEvents, saveConversation} from './agentTransport';
+import AgentDrawer from './AgentDrawer';
+
+const request = 'a8c8b03c-279d-4a5c-a011-ccb1dd611114';
+const session = '19e0aa79-13f7-4eb5-b330-328ba209f381';
+const hash = 'a'.repeat(64);
+const workbench = {fundCodes: ['Z'], fundNames: {Z: 'Fund'}, monthlyInvestment: 3000};
+const asJson = (value, ok = true) => ({ok, json: async () => value});
+const status = () => asJson({enabled: true, configured: true});
+const view = props => <LanguageProvider><AgentDrawer workbench={props}/></LanguageProvider>;
+const button = name => screen.getByRole('button', {name});
+const content = (event, seq, fields) => 'event: ' + event + '\r\ndata: ' + JSON.stringify({
+    v: 1, session_id: session, request_id: request, seq, ...fields
+}) + '\r\n\r\n';
+const first = mode => content('session', 1, {mode, stage: 'recommendation', plan_status: 'current', decision_hash: hash});
+const text = (seq, op, value) => content('text_delta', seq, {part_id: 'part', output_index: 0, content_index: 0, op, text: value});
+const end = (seq, state = 'completed') => content('done', seq, {status: state});
+
+function stream(read) {
+    return {ok: true, headers: {get: () => 'text/event-stream; charset=utf-8'},
+        body: {getReader: () => ({read, cancel: async () => {}, releaseLock: () => {}})}};
+}
+function chunks(value) {
+    const bytes = new TextEncoder().encode(value);
+    let position = 0;
+    return stream(async () => position < bytes.length ? {done: false, value: bytes.slice(position, ++position)} : {done: true});
+}
+async function open(props = workbench) {
+    const ui = render(view(props));
+    fireEvent.click(button('Workbench assistant'));
+    await waitFor(() => expect(screen.queryByText('Connecting')).not.toBeInTheDocument());
+    return ui;
+}
+function submit(message) {
+    fireEvent.change(screen.getByRole('textbox'), {target: {value: message}});
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('Send'));
+}
+beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.setItem('appLanguage', 'en');
+    global.TextDecoder = TextDecoder;
+    global.crypto = {randomUUID: () => request};
+    global.fetch = jest.fn().mockResolvedValue(status());
+});
+afterEach(() => { delete global.fetch; });
+
+test('stage-aware prompts require consent and submission; Escape restores focus even offline', async () => {
+    global.fetch.mockResolvedValue(asJson({enabled: true, configured: false}));
+    await open();
+    expect(button('Close assistant')).toHaveFocus();
+    fireEvent.change(screen.getByRole('combobox'), {target: {value: 'frontier'}});
+    fireEvent.click(button(/Which weights/));
+    expect(screen.getByRole('textbox').value).toMatch(/Which weights/);
+    expect(button('Send')).toBeDisabled();
+    expect(screen.getByText(/not configured/)).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(screen.getByRole('textbox'), {key: 'Escape'});
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(button('Workbench assistant')).toHaveFocus();
+});
+
+test('snapshots bind a successful response to its submission and never send frontier or backtest curves', () => {
+    const result = {decision_hash: hash, asset_categories: {Z: 'equity', RiskFree: 'cash_equivalent'}};
+    const submission = {inputs: JSON.stringify({fund_codes: ['Z']}), names: {Z: 'Original'}};
+    const binding = bindRecommendation(submission, result);
+    const props = {...workbench, binding, submittedPlan: submission, planInputs: submission.inputs, isCurrentPlan: true,
+        confirmedPoint: {weights: {Z: 1}}, recommendationResult: result, analysisResult: {efficient_frontier: [{secret: 8}]},
+        strategyResult: {actual_fixed_target: {final_value: 10, curve: [99999]}}};
+    const snapshot = buildAgentContext(props);
+    expect(snapshot.plan.status).toBe('current');
+    expect(snapshot.plan.meta.assets[0].name).toBe('Original');
+    expect(snapshot.stage).toBe('backtest');
+    expect(JSON.stringify(snapshot)).not.toMatch(/secret|99999/);
+    expect(buildAgentContext({...props, submittedPlan: {...submission}}).plan.status).toBe('stale');
+    expect(buildAgentContext({...props, planInputs: 'edited'}).plan.status).toBe('stale');
+    expect(buildAgentContext({...workbench, targetPreview: {point: {weights: {Z: 1}}}}).confirmed_target_weights).toBeNull();
+});
+
+test('streamed simulation renders server-supplied differences, replaces text safely and retains a failed delete', async () => {
+    const projection = value => ({rows: [{code: 'Z', gross_buy: value}], cash: {}, fees: {}, settlement: {}, deviations: {}});
+    const card = content('tool_result', 3, {tool: 'simulate_what_if', tool_id: 'card', status: 'ok', error: null, data: {
+        kind: 'simulation', as_of: '2026-11-27', assumptions: {monthly_budget_delta: 2000}, baseline: projection(4),
+        scenario: projection(5), delta: {rows: [{code: 'Z', gross_buy: 17.35}]}
+    }});
+    global.fetch.mockResolvedValueOnce(status()).mockResolvedValueOnce(chunks(first('send') + ': heartbeat\r\n\r\n' +
+        text(2, 'append', '半') + card + text(4, 'replace', '<b>结果</b>') + end(5)))
+        .mockResolvedValueOnce(asJson({error: {code: 'UPSTREAM_ERROR'}}, false))
+        .mockResolvedValueOnce(asJson({session_id: session, deleted: true}));
+    await open();
+    submit('question');
+    await screen.findByText('Completed');
+    expect(screen.getByText('<b>结果</b>').querySelector('b')).toBeNull();
+    expect(screen.queryByText('半')).toBeNull();
+    expect(screen.getByText(/17\.35/)).toBeInTheDocument();
+    expect(screen.getByText('This turn used an earlier plan')).toBeVisible();
+    const payload = JSON.parse(fetch.mock.calls[1][1].body);
+    expect(payload.workbench_context.plan.status).toBe('missing');
+    expect(payload.cloud_consent).toBe(true);
+    expect(Object.keys(sessionStorage)).toEqual(['quantCompass.agent.session']);
+    fireEvent.click(button('Clear conversation'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('UPSTREAM_ERROR');
+    expect(screen.getByText('<b>结果</b>')).toBeInTheDocument();
+    fireEvent.click(button('Clear conversation'));
+    await waitFor(() => expect(sessionStorage.length).toBe(0));
+    expect(fetch.mock.calls[3][0]).toBe('/api/agent/sessions/' + session);
+    expect(fetch.mock.calls[3][1].method).toBe('DELETE');
+});
+
+test('stop targets the pending request and waits for confirmed cancellation', async () => {
+    let release, started = false;
+    const reader = stream(async () => {
+        if (!started) { started = true; return {done: false, value: new TextEncoder().encode(first('send'))}; }
+        return new Promise(resolve => { release = () => resolve({done: false, value: new TextEncoder().encode(end(2, 'cancelled'))}); });
+    });
+    global.fetch.mockResolvedValueOnce(status()).mockResolvedValueOnce(reader)
+        .mockResolvedValueOnce(asJson({session_id: session, request_id: request, status: 'cancelling'}));
+    await open(); submit('stop me');
+    await waitFor(() => expect(sessionStorage.getItem('quantCompass.agent.session')).toBe(session));
+    fireEvent.click(button('Stop'));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({request_id: request});
+    expect(fetch.mock.calls[2][0]).toBe('/api/agent/sessions/' + session + '/cancel');
+    expect(button('Clear conversation')).toBeDisabled();
+    await act(async () => release());
+    expect(await screen.findByText('Cancelled')).toBeVisible();
+    expect(sessionStorage.getItem('quantCompass.agent.pending')).toBeNull();
+});
+
+test('refresh recovers original request without sending a new message; invalid versions are rejected', async () => {
+    saveConversation(session, request);
+    global.fetch.mockResolvedValueOnce(status()).mockResolvedValueOnce(chunks(first('recover') + text(2, 'replace', 'saved') + end(3)));
+    await open();
+    fireEvent.click(button('Recover turn'));
+    expect(await screen.findByText('saved')).toBeVisible();
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({mode: 'recover', session_id: session, request_id: request});
+    await expect(readEvents(chunks(first('send').replace('"v":1','"v":2')), request, null, jest.fn())).rejects.toMatchObject({code: 'INVALID_STREAM'});
+});
+
+test('Chinese and English labels have the same keys and substitutions', () => {
+    const {zh, en} = agentTranslations;
+    expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort());
+    for (const key of Object.keys(en)) {
+        expect(zh[key]).toMatch(/\S/);
+        expect((en[key].match(/\{[^}]+\}/g) || []).sort()).toEqual((zh[key].match(/\{[^}]+\}/g) || []).sort());
+    }
+});

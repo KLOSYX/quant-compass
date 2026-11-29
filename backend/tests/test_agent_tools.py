@@ -7,99 +7,14 @@ from fastapi.testclient import TestClient
 
 from agent.simulation import SIMULATION_TOOL, simulate_what_if
 from agent.tools import execute_bounded
-from agent.workbench_context import WorkbenchContext
+from tests import agent_fixtures
+from tests.agent_fixtures import audit_tables
 from api import routes
 from core.audit_store import AuditStore
 from core.domain import ReturnQuality
 from main import app
 
-
-@pytest.fixture
-def common_recommendation(monkeypatch, tmp_path):
-    path = tmp_path / "audit.sqlite3"
-    monkeypatch.setenv("QUANT_COMPASS_AUDIT_DB", str(path))
-    nav = pd.DataFrame(
-        {"Z": [1.0, 1.01], "A": [1.0, 1.01], "RiskFree": [1.0, 1.01]},
-        index=pd.to_datetime(["2026-11-26", "2026-11-27"]),
-    )
-    nav.attrs["return_quality"] = {
-        code: ReturnQuality("verified", True) for code in nav.columns
-    }
-    clock = Mock(wraps=pd)
-    clock.Timestamp.now.return_value = pd.Timestamp("2026-11-29T12:00:00+08:00")
-    monkeypatch.setattr(routes, "pd", clock)
-    get_data = Mock(return_value=(nav, {"Z": "Fund Z", "A": "Fund A"}, []))
-    monkeypatch.setattr(routes, "get_fund_data", get_data)
-    payload = {
-        "fund_codes": ["Z", "A"],
-        "weights": {"Z": 0.45, "A": 0.35, "RiskFree": 0.20},
-        "current_holdings": {"Z": 600.0, "A": 400.0, "RiskFree": 300.0},
-        "current_cash": 500.0,
-        "available_existing_cash": 100.0,
-        "pending_sale_proceeds": 125.0,
-        "monthly_budget": 3000.0,
-        "minimum_cash_reserve": 300.0,
-        "buy_fee": {"Z": 0.01, "A": 0.02, "RiskFree": 0.005},
-        "fund_investment_limits": {
-            "Z": {
-                "daily_limit": 100.0,
-                "monthly_limit": 1250.0,
-                "daily_used": 10.0,
-                "monthly_used": 50.0,
-            }
-        },
-        "asset_categories": {"Z": "equity", "A": "bond", "RiskFree": "cash_equivalent"},
-    }
-    with TestClient(app) as client:
-        response = client.post("/api/current_recommendation", json=payload)
-    assert response.status_code == 200, response.text
-    result = response.json()
-    assets = [
-        {
-            "code": code,
-            "name": result["fund_names"].get(code),
-            "category": category,
-            "substitute_for": None,
-        }
-        for code, category in result["asset_categories"].items()
-    ]
-    context = WorkbenchContext.model_validate(
-        {
-            "version": 1,
-            "language": "zh",
-            "stage": "recommendation",
-            "assets": assets,
-            "confirmed_target_weights": payload["weights"],
-            "plan": {
-                "status": "current",
-                "decision_hash": result["decision_hash"],
-                "meta": {"assets": assets},
-            },
-            "analysis": None,
-            "budget": None,
-            "backtest": None,
-        }
-    )
-    with AuditStore(path) as store:
-        store.save_actual_fill(
-            result["decision_hash"], {"fills": {"Z": 10.0}}, clock.Timestamp.now()
-        )
-    return path, payload, result, context, get_data
-
-
-def audit_tables(path):
-    with sqlite3.connect(path) as conn:
-        return {
-            "market_snapshots": conn.execute(
-                "SELECT * FROM market_snapshots ORDER BY data_hash"
-            ).fetchall(),
-            "decisions": conn.execute(
-                "SELECT * FROM decisions ORDER BY decision_hash"
-            ).fetchall(),
-            "actual_fills": conn.execute(
-                "SELECT * FROM actual_fills ORDER BY id"
-            ).fetchall(),
-        }
+common_recommendation = agent_fixtures.common_recommendation
 
 
 def test_common_what_if_matches_actual_entrypoint_and_writes_nothing(
@@ -238,3 +153,343 @@ def test_missing_stale_and_unconfirmed_plan_errors(
     monkeypatch.setenv("QUANT_COMPASS_AUDIT_DB", str(missing))
     assert simulate_what_if(context, args).error["code"] == "REPLAY_UNAVAILABLE"
     assert not missing.exists()
+
+
+def test_readonly_sections_legacy_reconciliation_and_history(
+    common_recommendation, monkeypatch, tmp_path
+):
+    from agent.read_tools import SNAPSHOT_TOOL, RECONCILIATION_TOOL, HISTORY_TOOL
+
+    path, payload, result, context, _ = common_recommendation
+    with TestClient(app) as client:
+        second = client.post(
+            "/api/current_recommendation", json={**payload, "monthly_budget": 5000}
+        ).json()
+    with AuditStore(path) as store:
+        for day in range(1, 5):
+            date = f"2026-11-0{day}"
+            store.save_actual_fill(
+                result["decision_hash"],
+                {"filled_at": date, "fees": day, "fills": {"Z": day}},
+                date,
+            )
+    with sqlite3.connect(path) as sql:
+        sql.execute("UPDATE decisions SET replay_json=NULL")
+    original = audit_tables(path), path.read_bytes()
+    stale = context.model_copy(
+        update={"plan": context.plan.model_copy(update={"status": "stale"})}
+    )
+    for section in [
+        "current",
+        "assets",
+        "frontier",
+        "holdings_budget",
+        "recommendation",
+        "backtest",
+    ]:
+        outcome = SNAPSHOT_TOOL.execute(stale, {"section": section})
+        assert outcome.status == "ok", outcome.error
+        expected = {
+            "current": "stale",
+            "assets": "available",
+            "recommendation": "stale",
+        }
+        assert outcome.data["status"] == expected.get(section, "unavailable")
+    all_sections = RECONCILIATION_TOOL.execute(stale, {}).data
+    assert all_sections["plan_status"] == "stale"
+    summary = all_sections["summary"]
+    assert summary["cash"]["monthly_budget"] == 3000
+    assert summary["cash"]["cash_after"] == result["projected_cash"]
+    assert summary["fees"]["transaction_fees"] == result["transaction_fees"]
+    assert summary["settlement"]["pending_after"] == 125
+    assert {r["code"] for r in summary["deviations"]["rows"]} == {
+        "Z",
+        "A",
+        "RiskFree",
+        "Cash",
+        "PendingCash",
+    }
+    for scope in ("cash", "fees", "settlement", "deviations"):
+        assert (
+            RECONCILIATION_TOOL.execute(stale, {"scope": scope}).data["summary"][scope]
+            == summary[scope]
+        )
+    history = HISTORY_TOOL.execute(context, {})
+    assert history.status == "ok", history.error
+    records = history.data["records"]
+    assert len(records) == 2
+    original_plan = next(
+        r for r in records if r["decision_hash"] == result["decision_hash"]
+    )
+    assert original_plan["gross_buy"] == summary["cash"]["gross_buy"]
+    fills = original_plan["actual_fills"]
+    assert (
+        fills["count"] == 5
+        and fills["truncated"]
+        and [r["fees"] for r in fills["items"]] == [4, 3, 2]
+    )
+    assert "actual_fills" not in history.model_data["records"][0]
+    comparing = HISTORY_TOOL.execute(
+        stale, {"mode": "compare", "historical_decision_hash": second["decision_hash"]}
+    )
+    assert comparing.data["comparison"]["delta"]["monthly_budget"] == -2000
+    assert (
+        HISTORY_TOOL.execute(
+            context, {"mode": "compare", "historical_decision_hash": "f" * 64}
+        ).error["code"]
+        == "DECISION_NOT_FOUND"
+    )
+    for invalid in (
+        {"limit": 11},
+        {"limit": True},
+        {"mode": "compare", "limit": 1},
+        {"database": "ledger"},
+    ):
+        assert HISTORY_TOOL.execute(context, invalid).error["code"] == "INVALID_INPUT"
+    assert (audit_tables(path), path.read_bytes()) == original
+    missing = tmp_path / "absent" / "db"
+    monkeypatch.setenv("QUANT_COMPASS_AUDIT_DB", str(missing))
+    assert HISTORY_TOOL.execute(context, {}).data["records"] == []
+    assert not missing.parent.exists()
+
+
+def test_asset_cutoff_and_optional_public_status(common_recommendation, monkeypatch):
+    import numpy as np
+    from agent.asset_inspection import INSPECT_TOOL, ak
+
+    _, payload, _, context, get_data = common_recommendation
+    provider = Mock(side_effect=TimeoutError)
+    monkeypatch.setattr(ak, "fund_purchase_em", provider)
+    deficient = INSPECT_TOOL.execute(context, {"code": "Z"}).data
+    assert (
+        deficient["buy_fee_rate"] == 0.01
+        and deficient["investment_limit"]["daily_used"] == 10
+    )
+    assert all(m["value"] is None and m["reason"] for m in deficient["metrics"])
+    for code in ("Cash", "PendingCash", "UNKNOWN"):
+        assert (
+            INSPECT_TOOL.execute(context, {"code": code}).error["code"]
+            == "INVALID_INPUT"
+        )
+    for options in (
+        {"metrics": ["correlation"]},
+        {"compare_code": "A"},
+        {"windows_months": [True]},
+        {"metrics": ["correlation"], "compare_code": "Z"},
+    ):
+        assert (
+            INSPECT_TOOL.execute(context, {"code": "Z", **options}).error["code"]
+            == "INVALID_INPUT"
+        )
+    index = pd.bdate_range("2025-09-01", "2026-11-27")
+    rates = np.sin(np.arange(len(index))) * 0.006 + 0.0004
+    nav = pd.DataFrame(
+        {"Z": np.cumprod(1 + rates), "A": np.cumprod(1 - rates), "RiskFree": 1.0},
+        index=index,
+    )
+    nav.attrs["return_quality"] = {c: ReturnQuality("verified", True) for c in nav}
+    get_data.return_value = (nav, {"Z": "Z", "A": "A"}, [])
+    with TestClient(app) as client:
+        response = client.post("/api/current_recommendation", json=payload)
+    assert response.status_code == 200, response.text
+    current = context.model_copy(
+        update={
+            "plan": context.plan.model_copy(
+                update={"decision_hash": response.json()["decision_hash"]}
+            )
+        }
+    )
+    observed = INSPECT_TOOL.execute(
+        current,
+        {
+            "code": "Z",
+            "metrics": ["return", "drawdown", "volatility", "correlation"],
+            "compare_code": "A",
+        },
+    )
+    assert observed.status == "ok", observed.error
+    for m in observed.data["metrics"]:
+        start = index.asof(index[-1] - pd.DateOffset(months=m["window_months"]))
+        prices = nav["Z"].loc[start:]
+        expect = {
+            "return": prices.iloc[-1] / prices.iloc[0] - 1,
+            "drawdown": (1 - prices / prices.cummax()).max(),
+            "volatility": prices.pct_change().std() * np.sqrt(252),
+            "correlation": -1,
+        }
+        assert (
+            m["source"] and m["as_of"] == "2026-11-27" and m["status"] == "available"
+        ), m
+        assert m["value"] == pytest.approx(expect[m["metric"]], abs=1e-9)
+    provider.assert_not_called()
+    public = INSPECT_TOOL.execute(
+        current, {"code": "Z", "include_public_status": True}
+    ).data["public_status"]
+    assert public["status"] == "unavailable" and public["reason"] == "provider_timeout"
+    assert public["channel_status"] == "requires_channel_confirmation"
+    provider.side_effect = None
+    provider.return_value = pd.DataFrame(
+        [{"基金代码": "Z", "申购状态": "开放", "赎回状态": "开放"}]
+    )
+    public = INSPECT_TOOL.execute(
+        current, {"code": "Z", "include_public_status": True}
+    ).data["public_status"]
+    assert (
+        public["status"] == "available"
+        and public["purchase"] == "开放"
+        and public["as_of"]
+    )
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_sell_fee_and_receivables_reconcile_at_saved_cutoff(
+    common_recommendation, reuse
+):
+    from agent.read_tools import RECONCILIATION_TOOL
+
+    _, payload, _, context, _ = common_recommendation
+    changes = {
+        "exit_fund_codes": ["Z"],
+        "sell_fee": {"Z": 0.02},
+        "weights": {"A": 0.8, "RiskFree": 0.2},
+        "reuse_settled_sale_proceeds": reuse,
+    }
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/current_recommendation", json={**payload, **changes}
+        )
+    assert response.status_code == 200, response.text
+    decision = response.json()
+    plan = context.plan.model_copy(update={"decision_hash": decision["decision_hash"]})
+    report = RECONCILIATION_TOOL.execute(context.model_copy(update={"plan": plan}), {})
+    assert report.status == "ok", report.error
+    s = report.data["summary"]
+    net = 600 * (1 - 0.02)
+    assert s["fees"]["sell_fees"] == pytest.approx(12)
+    assert s["settlement"]["settled_sale_proceeds"] == pytest.approx(
+        net if reuse else 0
+    )
+    assert s["settlement"]["pending_after"] == pytest.approx(
+        125 + (0 if reuse else net)
+    )
+    assert s["cash"]["cash_after"] == pytest.approx(
+        3500 - s["cash"]["gross_buy"] + (net if reuse else 0)
+    )
+    assert sum(r["executable_holding"] for r in s["deviations"]["rows"]) + s["fees"][
+        "transaction_fees"
+    ] == pytest.approx(4925, abs=1e-6, rel=0)
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected_cash", "shortfall"),
+    [
+        ({"monthly_budget": 0, "available_existing_cash": 0}, 500, 0),
+        (
+            {
+                "current_cash": 100,
+                "monthly_budget": 0,
+                "available_existing_cash": 0,
+                "rebalance_enabled": False,
+            },
+            100,
+            200,
+        ),
+        (
+            {
+                "investment_limits": [
+                    {"code": c, "monthly_limit": 0} for c in ("A", "Z", "RiskFree")
+                ]
+            },
+            3500,
+            0,
+        ),
+    ],
+)
+def test_scenario_cash_destination_and_reserve(
+    common_recommendation, changes, expected_cash, shortfall
+):
+    path, _, _, context, _ = common_recommendation
+    before = audit_tables(path)
+    outcome = simulate_what_if(context, {"overrides": changes})
+    assert outcome.status == "ok", outcome.error
+    plan = outcome.data["scenario"]
+    assert plan["cash"]["cash_after"] == pytest.approx(expected_cash)
+    assert plan["cash"]["cash_reserve_shortfall"] == pytest.approx(shortfall)
+    assert (
+        plan["cash"]["gross_buy"] == 0 and plan["settlement"]["opening_pending"] == 125
+    )
+    assert plan["settlement"]["pending_after"] == pytest.approx(
+        200 if shortfall else 125
+    )
+    if changes.get("investment_limits"):
+        assert (
+            plan["cash"]["unspent_destination"] == "Cash"
+            and plan["cash"]["recheck_condition"]
+        )
+    assert audit_tables(path) == before
+
+
+@pytest.mark.parametrize("case", ["degraded", "pending", "solver"])
+def test_fallback_or_pending_replays_keep_cash_and_trades_auditable(
+    common_recommendation, monkeypatch, case
+):
+    from types import SimpleNamespace
+    from core import execution_optimizer
+
+    path, payload, _, context, get_data = common_recommendation
+    changed = dict(payload)
+    if case == "degraded":
+        get_data.side_effect = OSError("offline fixture")
+    elif case == "pending":
+        changed.update(
+            exit_fund_codes=["Z"],
+            pending_sell_amounts={"Z": 600},
+            weights={"A": 0.8, "RiskFree": 0.2},
+        )
+    else:
+        changed.update(substitute_for={"A": "Z"}, weights={"Z": 0.8, "RiskFree": 0.2})
+        failed = Mock(
+            return_value=SimpleNamespace(
+                success=False, message="fixture solver failure", x=None
+            )
+        )
+        covariance = pd.DataFrame(
+            [[0.02, 0.01], [0.01, 0.03]], index=["Z", "A"], columns=["Z", "A"]
+        )
+        monkeypatch.setattr(
+            routes, "build_execution_covariance", lambda *args, **kwargs: covariance
+        )
+        monkeypatch.setattr(execution_optimizer, "minimize", failed)
+    with TestClient(app) as client:
+        response = client.post("/api/current_recommendation", json=changed)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    saved = context.model_copy(
+        update={
+            "confirmed_target_weights": changed["weights"],
+            "plan": context.plan.model_copy(
+                update={"decision_hash": result["decision_hash"]}
+            ),
+        }
+    )
+    before = audit_tables(path)
+    trial = simulate_what_if(saved, {"overrides": {"monthly_budget_delta": 2000}})
+    assert trial.status == "ok", trial.error
+    assert audit_tables(path) == before
+    for s in (trial.data["baseline"], trial.data["scenario"]):
+        assert s["cash"]["cash_after"] >= s["cash"]["minimum_cash_reserve"]
+        assert abs(s["constraint_residuals"]["accounting_error"]) <= 1e-6
+        assert s["cash"]["opening_wealth_with_contribution"] == pytest.approx(
+            sum(row["executable_holding"] for row in s["rows"])
+            + s["fees"]["transaction_fees"],
+            abs=1e-6,
+            rel=0,
+        )
+        if case == "degraded":
+            assert s["decision_readiness"] == "research_only" and s["warnings"]
+        if case == "pending":
+            assert (
+                next(row for row in s["rows"] if row["code"] == "Z")["gross_sell"] == 0
+            )
+    if case == "solver":
+        assert failed.called

@@ -27,7 +27,13 @@ class ManagedTurn:
     context: WorkbenchContext
     upstream_id: str | None = None
     previous_roots: set[str] = field(default_factory=set)
+    resumed: bool = False
     submitted: bool = False
+    deadline: float = 0.0
+    cancel_requested: bool = False
+    cancel_sent: bool = False
+    pending_tools: dict = field(default_factory=dict, repr=False)
+    item_indices: dict[str, int] = field(default_factory=dict, repr=False)
     status: str = "starting"
     tool_calls: dict[tuple[str, str], ToolCall] = field(default_factory=dict)
     delivered_tools: set[tuple[str, str]] = field(default_factory=set)
@@ -39,6 +45,7 @@ class ManagedTurn:
     def emit(self, name: str, **data) -> None:
         self.events.append((name, data))
         self.changed.set()
+        self.changed = asyncio.Event()
 
     def publish_text(
         self, output_index: int, content_index: int, text: str, *, replace: bool
@@ -75,12 +82,21 @@ class ManagedTurn:
 @dataclass
 class ManagedSession:
     remote_id: str = field(repr=False)
+    creation_uncertain: bool = False
+    delete_attempted: bool = False
+    deleting: bool = False
     session_id: UUID = field(default_factory=uuid4)
     active: ManagedTurn | None = field(default=None, repr=False)
     turns: dict[UUID, ManagedTurn] = field(default_factory=dict, repr=False)
     control: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def reserve(self, request_id: UUID, context: WorkbenchContext) -> ManagedTurn:
+        if self.creation_uncertain and not self.remote_id and self.active is None:
+            raise BridgeError(
+                "UPSTREAM_ERROR", "Remote session creation could not be confirmed."
+            )
+        if self.deleting or self.delete_attempted:
+            raise BridgeError("TURN_ACTIVE", "Finish clearing this session first.")
         if request_id in self.turns:
             raise BridgeError(
                 "DUPLICATE_REQUEST", "Recover the existing submitted turn."
@@ -88,6 +104,7 @@ class ManagedSession:
         if self.active is not None:
             raise BridgeError("TURN_ACTIVE", "The previous turn is still active.")
         turn = ManagedTurn(request_id, context.model_copy(deep=True))
+        turn.deadline = asyncio.get_running_loop().time() + 90
         self.turns[request_id] = turn
         self.active = turn
         return turn

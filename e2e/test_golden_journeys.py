@@ -363,3 +363,40 @@ def test_e4_bilingual_report_export(page, tmp_path):
                 weight = row["executable_holding"] / result["projected_total_wealth"]
                 assert orders[row["name"]][index] == f"{weight:.2%}"
     assert not missing, "Required export fields missing:\n" + "\n".join(missing)
+
+
+def test_agent_drawer_global_access_stale_plan_and_keyboard(page):
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto("/")
+    trigger = page.get_by_role("button", name="工作台助手")
+    trigger.click()
+    drawer = page.get_by_role("dialog", name="工作台助手")
+    expect(drawer).to_be_visible()
+    assert drawer.bounding_box()["width"] <= 390
+    drawer.get_by_text("解释当前资产池和替代关系。").click()
+    expect(drawer.get_by_role("textbox")).to_have_value("解释当前资产池和替代关系。")
+    expect(drawer.get_by_role("button", name="发送")).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(trigger).to_be_focused()
+    page.set_viewport_size({"width": 1280, "height": 900})
+    _, weights = start_and_confirm(page)
+    fill_account(
+        page,
+        {code: round(v * 4000, 2) for code, v in weights.items() if code in FUND_NAMES},
+        cash=370,
+        contribution=2000,
+    )
+    _, result = recommend(page)
+    trigger.click()
+    expect(drawer.get_by_text("方案已过期。", exact=False)).to_have_count(0)
+    expect(drawer.get_by_role("option", name="跟随工作台 · 回测")).to_have_count(1)
+    page.keyboard.press("Escape")
+    page.locator(".holdings-input-grid input").nth(1).fill("4000")
+    trigger.click()
+    expect(drawer.get_by_text("方案已过期。", exact=False)).to_be_visible()
+    assert len(result["decision_hash"]) == 64
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="切换语言").click()
+    page.get_by_role("button", name="Workbench assistant").click()
+    expect(page.get_by_text("This plan is stale.", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name="Close assistant")).to_be_focused()

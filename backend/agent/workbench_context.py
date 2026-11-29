@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 Stage = Literal["assets", "frontier", "holdings_budget", "recommendation", "backtest"]
@@ -103,6 +103,13 @@ class WorkbenchContext(AssetSnapshot):
     analysis: Analysis | None
     budget: Budget | None
     backtest: Backtest | None
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def integer_version(cls, value):
+        if type(value) is not int:
+            raise ValueError("Version must be an integer")
+        return value
 
     @model_validator(mode="after")
     def validate_target_universe(self):

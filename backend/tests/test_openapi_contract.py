@@ -278,3 +278,25 @@ def test_fund_names_response_drift_fails_contract(
         verify_contract(contract_client)
     assert f"-        {removed}" in str(error.value)
     assert f"+        {added}" in str(error.value)
+
+
+def test_agent_openapi_surface_and_discriminated_stream():
+    paths = app.openapi()["paths"]
+    agent = {
+        path: set(methods)
+        for path, methods in paths.items()
+        if path.startswith("/api/agent/")
+    }
+    assert agent == {
+        "/api/agent/status": {"get"},
+        "/api/agent/chat": {"post"},
+        "/api/agent/sessions/{session_id}/cancel": {"post"},
+        "/api/agent/sessions/{session_id}": {"delete"},
+    }
+    chat = paths["/api/agent/chat"]["post"]
+    assert set(chat["responses"]["200"]["content"]) == {"text/event-stream"}
+    shape = chat["requestBody"]["content"]["application/json"]["schema"]
+    assert set(shape["discriminator"]["mapping"]) == {"send", "recover"}
+    assert (
+        "202" in paths["/api/agent/sessions/{session_id}/cancel"]["post"]["responses"]
+    )

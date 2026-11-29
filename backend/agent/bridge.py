@@ -13,7 +13,8 @@ from openai import (
 )
 
 from agent.instructions import INSTRUCTIONS, INSTRUCTIONS_VERSION
-from agent.simulation import SIMULATION_TOOL
+from agent.registry import WORKBENCH_TOOLS
+from agent.lifecycle import SessionLifecycle
 from agent.tools import LocalTool, ToolCall, execute_bounded, tool_failure
 from agent.turn import BridgeError, ManagedSession, ManagedTurn, TERMINAL_STATES
 from agent.workbench_context import WorkbenchContext
@@ -49,9 +50,9 @@ def upstream_error(error: Exception) -> BridgeError:
     )
 
 
-class AgentBridge:
+class AgentBridge(SessionLifecycle):
     def __init__(
-        self, client, model: str, tools: Iterable[LocalTool] = (SIMULATION_TOOL,)
+        self, client, model: str, tools: Iterable[LocalTool] = WORKBENCH_TOOLS
     ):
         self._sessions = client.beta.agents.sessions
         self._model = model
@@ -90,33 +91,77 @@ class AgentBridge:
         self, session: ManagedSession, turn: ManagedTurn, message: str
     ) -> None:
         try:
-            async with asyncio.timeout(TURN_TIMEOUT):
-                async with session.control:
-                    page = await self._sessions.turns.list(
-                        session.remote_id, order="desc", limit=32
-                    )
-                    turn.previous_roots = {
-                        item.id for item in page.data if item.subagent_id is None
-                    }
-                    stream = await self._sessions.events.stream(session.remote_id)
-                async with stream:
-                    await self._send_message(session, turn, message)
-                    async for event in stream:
-                        await self._handle_event(session, turn, event)
-                        if turn.status in TERMINAL_STATES:
-                            break
-                if turn.status not in TERMINAL_STATES:
-                    await self._check_terminal(session, turn)
+            async with asyncio.timeout_at(turn.deadline):
+                if message is None:
+                    await self._resume(session, turn)
+                else:
+                    await self._run_new(session, turn, message)
+                    if turn.status not in TERMINAL_STATES:
+                        await self._resume(session, turn)
                 if turn.status not in TERMINAL_STATES:
                     raise BridgeError(
                         "UPSTREAM_ERROR",
                         "The active turn could not be confirmed.",
                         retryable=True,
                     )
+        except asyncio.CancelledError:
+            if turn.status in TERMINAL_STATES:
+                return
+            raise
         except Exception as exc:
+            if turn.status in TERMINAL_STATES:
+                return
+            error = upstream_error(exc)
+            if not turn.upstream_id and isinstance(
+                exc, (AuthenticationError, PermissionDeniedError, RateLimitError)
+            ):
+                turn.submitted = False
+            try:
+                if turn.submitted and (
+                    error.code in {"TOOL_LIMIT", "RESULT_TOO_LARGE"}
+                    or asyncio.get_running_loop().time() >= turn.deadline
+                    or turn.cancel_requested
+                ):
+                    turn.emit("error", **error.details())
+                    turn.cancel_requested = True
+                    await self.cancel(session, turn.request_id)
+                elif turn.submitted and message is not None:
+                    async with asyncio.timeout_at(turn.deadline):
+                        await self._resume(session, turn)
+            except Exception:
+                pass
             if turn.status not in TERMINAL_STATES:
-                turn.emit("error", **upstream_error(exc).details())
+                if not turn.events or turn.events[-1][0] != "error":
+                    turn.emit("error", **error.details())
                 session.finish(turn, "unconfirmed" if turn.submitted else "failed")
+
+    async def _run_new(self, session, turn, message):
+        async with session.control:
+            if not session.remote_id:
+                session.creation_uncertain = True
+                try:
+                    remote = await self.open_session()
+                except BridgeError as exc:
+                    if exc.code in {"UPSTREAM_AUTH", "UPSTREAM_LIMIT"}:
+                        session.creation_uncertain = False
+                    raise
+                session.remote_id = remote.remote_id
+                session.creation_uncertain = False
+            page = await self._sessions.turns.list(
+                session.remote_id, order="desc", limit=32
+            )
+            turn.previous_roots = {
+                item.id for item in page.data if item.subagent_id is None
+            }
+            stream = await self._sessions.events.stream(session.remote_id)
+        async with stream:
+            await self._send_message(session, turn, message)
+            async for event in stream:
+                if turn.status in TERMINAL_STATES:
+                    break
+                await self._handle_event(session, turn, event)
+                if turn.status in TERMINAL_STATES:
+                    break
 
     async def _send_message(
         self, session: ManagedSession, turn: ManagedTurn, message: str
@@ -154,6 +199,9 @@ class AgentBridge:
             if event.session.id == session.remote_id:
                 if turn.upstream_id is None:
                     await self._bind_root(session, turn)
+                if turn.cancel_requested:
+                    await self._cancel_known(session, turn)
+                    return
                 await self._handle_actions(
                     session, turn, event.session.required_actions
                 )
@@ -169,6 +217,8 @@ class AgentBridge:
             and upstream_id == event.turn.id
         ):
             turn.upstream_id = upstream_id
+            if turn.cancel_requested:
+                await self._cancel_known(session, turn)
         if upstream_id is None or upstream_id != turn.upstream_id:
             return
         if (
@@ -176,8 +226,12 @@ class AgentBridge:
             and event.turn.id == upstream_id
             and event.turn.status == _TURN_FINISHED[kind]
         ):
+            if event.turn.status == "completed" and (turn.resumed or not turn.parts):
+                await self._restore_items(session, turn)
             self._set_terminal(session, turn, event.turn.status)
         elif kind in {_TEXT_DELTA, _TEXT_DONE}:
+            if getattr(event, "item_id", None):
+                turn.item_indices[event.item_id] = event.output_index
             replace = kind == _TEXT_DONE
             turn.publish_text(
                 event.output_index,
@@ -222,6 +276,12 @@ class AgentBridge:
                 ).details(),
             )
         session.finish(turn, status)
+        if (
+            turn.task
+            and turn.task is not asyncio.current_task()
+            and not turn.task.done()
+        ):
+            turn.task.cancel()
 
     async def _handle_actions(
         self, session: ManagedSession, turn: ManagedTurn, actions, *, reconcile=False
@@ -229,6 +289,8 @@ class AgentBridge:
         for action in actions:
             if action.type != "function_call" or action.turn_id != turn.upstream_id:
                 continue
+            if turn.cancel_requested or turn.status in TERMINAL_STATES:
+                return
             key = action.turn_id, action.call_id
             call = turn.tool_calls.get(key)
             if call is None:
@@ -236,11 +298,18 @@ class AgentBridge:
                     raise BridgeError(
                         "TOOL_LIMIT", "The turn exceeded its local tool limit."
                     )
-                call = await self._run_tool(turn, action)
+                if key not in turn.pending_tools:
+                    turn.pending_tools[key] = asyncio.create_task(
+                        self._run_tool(turn, action)
+                    )
+                call = await asyncio.shield(turn.pending_tools[key])
+                del turn.pending_tools[key]
                 turn.tool_calls[key] = call
             elif key in turn.delivered_tools and not reconcile:
                 continue
             async with session.control:
+                if turn.cancel_requested or session.active is not turn:
+                    return
                 await self._sessions.events.create(
                     session.remote_id,
                     events=[call.upstream_event()],
@@ -271,5 +340,6 @@ class AgentBridge:
                 "TOOL_TIMEOUT", "The local tool timed out.", retryable=True
             )
         call = ToolCall.from_action(action, outcome, tool_id=identifier)
-        turn.emit("tool_result", **call.browser_card())
+        if not turn.cancel_requested and turn.status not in TERMINAL_STATES:
+            turn.emit("tool_result", **call.browser_card())
         return call

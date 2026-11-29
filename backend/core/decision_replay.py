@@ -421,6 +421,44 @@ def replay_decision(
         ) from exc
 
 
+def recorded_decision(row) -> ReplayedDecision:
+    """Read a saved result for display, including ledgers predating replay metadata."""
+    from core.execution import ExecutionResult, FundExecution
+
+    try:
+        raw = _object(_load(row.input_json), DecisionInput)
+        result = dict(_object(_load(row.result_json), DecisionResult))
+        if canonical_hash({"input": raw, "result": result}) != row.decision_hash:
+            _invalid()
+        execution = dict(_object(result["execution_plan"], ExecutionResult))
+        funds = execution["funds"]
+        try:
+            metadata = _metadata(row.replay_json)
+        except ReplayError:
+            # Canonical display order suffices for reading already recorded trades.
+            codes = tuple(raw["market_snapshot"]["price_series"])
+            metadata = ReplayMetadata(
+                codes,
+                tuple(raw["portfolio_state"]["holdings"]),
+                tuple(funds),
+                "RiskFree" in codes,
+            )
+        saved_input = _decision_input(raw, metadata)
+        execution["funds"] = {
+            k: FundExecution(**_object(v, FundExecution)) for k, v in funds.items()
+        }
+        result["execution_plan"] = ExecutionResult(**execution)
+        result["signal_cutoff"] = _timestamp(result["signal_cutoff"])
+        result["warnings"] = _string_tuple(result["warnings"])
+        return ReplayedDecision(
+            row.decision_hash, saved_input, DecisionResult(**result), metadata
+        )
+    except (KeyError, TypeError, ArithmeticError, ValueError) as exc:
+        raise ReplayError(
+            "AUDIT_UNAVAILABLE", "The recorded result could not be read."
+        ) from exc
+
+
 def apply_overrides(base: DecisionInput, overrides: dict) -> DecisionInput:
     """Apply structurally validated scenario inputs to distinct account/context objects."""
     context = base.execution_context

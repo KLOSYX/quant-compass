@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -184,15 +184,27 @@ def default_audit_store() -> AuditStore:
     return AuditStore(audit_path())
 
 
+@contextmanager
+def _reader(path=None):
+    try:
+        ledger = (path if path is not None else audit_path()).resolve()
+        try:
+            ledger.stat()
+        except FileNotFoundError:
+            yield None
+            return
+        with closing(sqlite3.connect(f"{ledger.as_uri()}?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            yield conn
+    except (OSError, sqlite3.Error) as exc:
+        raise AuditUnavailable("Could not read the audit ledger") from exc
+
+
 def read_audit_decision(
     decision_hash: str, *, path: Path | None = None
 ) -> AuditDecision | None:
-    """Read an audit decision and its snapshot in a short read-only transaction."""
-    try:
-        ledger = (path if path is not None else audit_path()).resolve()
-        ledger.stat()
-        with closing(sqlite3.connect(f"{ledger.as_uri()}?mode=ro", uri=True)) as conn:
-            conn.execute("BEGIN")
+    with _reader(path) as conn:
+        if conn is not None:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(decisions)")}
             metadata = "d.replay_json" if "replay_json" in columns else "NULL"
             row = conn.execute(
@@ -208,7 +220,63 @@ def read_audit_decision(
                 (decision_hash,),
             ).fetchone()
             return AuditDecision(*row) if row is not None else None
-    except FileNotFoundError:
-        return None
-    except (OSError, sqlite3.Error) as exc:
-        raise AuditUnavailable("Could not read the audit ledger") from exc
+    return None
+
+
+def read_decision_history(limit=5, decision_hashes=()):
+    """Read only the recorded account fields and the last three fills per plan."""
+    with _reader() as conn:
+        if conn is None:
+            return []
+        conn.execute(
+            "SELECT id, decision_hash, payload_json, created_at FROM actual_fills LIMIT 0"
+        )
+        conn.row_factory = sqlite3.Row
+        where = ""
+        if decision_hashes:
+            where = (
+                "WHERE decision_hash IN ("
+                + ",".join("?" for _ in decision_hashes)
+                + ")"
+            )
+        rows = conn.execute(
+            f"""SELECT decision_hash, created_at, strategy_policy_id,
+               json_extract(input_json,'$.as_of') AS as_of,
+               json_extract(input_json,'$.strategy_spec.target_weights') AS target_weights,
+               json_extract(input_json,'$.execution_context.monthly_budget') AS monthly_budget,
+               json_extract(input_json,'$.portfolio_state.cash') AS opening_cash,
+               json_extract(result_json,'$.execution_plan.total_gross_buy') AS risky_buy,
+               json_extract(result_json,'$.execution_plan.risk_free_gross_buy') AS safe_buy,
+               json_extract(result_json,'$.execution_plan.total_gross_sell') AS gross_sell,
+               json_extract(result_json,'$.execution_plan.transaction_fees') AS transaction_fees,
+               json_extract(result_json,'$.execution_plan.cash_after') AS cash_after,
+               json_extract(result_json,'$.execution_plan.pending_sale_proceeds') AS pending_after
+               FROM decisions {where} ORDER BY created_at DESC, decision_hash DESC LIMIT ?""",
+            (*decision_hashes, limit),
+        )
+        output = []
+        for row in rows:
+            record = dict(row)
+            record["gross_buy"] = record.pop("risky_buy") + record.pop("safe_buy")
+            record["target_weights"] = json.loads(record["target_weights"])
+            fills = conn.execute(
+                """SELECT payload_json, COUNT(*) OVER () AS total FROM actual_fills
+                   WHERE decision_hash=? ORDER BY json_extract(payload_json,'$.filled_at') DESC,
+                   created_at DESC,id DESC LIMIT 3""",
+                (record["decision_hash"],),
+            ).fetchall()
+            items = []
+            for fill in fills:
+                parsed = json.loads(fill["payload_json"])
+                items.append(
+                    {key: parsed.get(key) for key in ("filled_at", "fills", "fees")}
+                )
+            count = fills[0]["total"] if fills else 0
+            record["actual_fills"] = {
+                "count": count,
+                "latest_filled_at": items[0]["filled_at"] if items else None,
+                "items": items,
+                "truncated": count > len(items),
+            }
+            output.append(record)
+        return output
