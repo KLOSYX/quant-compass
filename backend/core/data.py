@@ -9,9 +9,13 @@ import akshare as ak
 import numpy as np
 import pandas as pd
 import requests
-from fastapi import HTTPException
 
 from core.domain import CorporateAction, ReturnQuality
+from core.errors import (
+    FundListUnavailableError,
+    FundNavUnavailableError,
+    InvalidInputError,
+)
 from core.market_data import build_market_snapshot, reconstruct_total_return_index
 
 FUND_LIST_CACHE = None
@@ -42,9 +46,9 @@ def _get_fund_list() -> pd.DataFrame:
             FUND_LIST_CACHE.set_index("基金代码", inplace=True)
             print("Fund list cache initialized.")
         except Exception as e:
-            raise HTTPException(
-                status_code=500, detail=f"Failed to initialize fund list cache: {e}"
-            )
+            raise FundListUnavailableError(
+                f"Failed to initialize fund list cache: {e}"
+            ) from e
     return FUND_LIST_CACHE
 
 
@@ -749,9 +753,9 @@ def get_fund_data(
                 )
 
             except Exception as e:
-                raise HTTPException(
-                    status_code=400, detail=f"获取基金 {code} 的净值数据时发生错误: {e}"
-                )
+                raise FundNavUnavailableError(
+                    f"获取基金 {code} 的净值数据时发生错误: {e}"
+                ) from e
 
     df = pd.DataFrame(fund_data)
     df = df.sort_index()
@@ -795,9 +799,7 @@ def get_fund_data(
             actual_end = min(user_end, anchor_daily_end)
     else:
         if not start_date or not end_date:
-            raise HTTPException(
-                status_code=400, detail="当没有选择基金时，必须提供开始和结束日期。"
-            )
+            raise InvalidInputError("当没有选择基金时，必须提供开始和结束日期。")
         user_start = pd.to_datetime(start_date)
         user_end = pd.to_datetime(end_date)
         actual_start, actual_end = user_start, user_end
@@ -811,9 +813,7 @@ def get_fund_data(
 
     if risk_free_rate is not None:
         if risk_free_rate <= -1:
-            raise HTTPException(
-                status_code=400, detail="risk_free_rate must be greater than -1"
-            )
+            raise InvalidInputError("risk_free_rate must be greater than -1")
         # Single calendar-day compounding convention (actual days / 365.25),
         # sampled into monthly NAV from the exact same daily series so daily
         # and monthly valuations agree on every valuation date.
@@ -871,9 +871,7 @@ def get_fund_data(
         )
 
     if actual_start >= actual_end:
-        raise HTTPException(
-            status_code=400, detail="在指定的时间范围内，所选基金没有重叠的交易日。"
-        )
+        raise InvalidInputError("在指定的时间范围内，所选基金没有重叠的交易日。")
 
     df_filtered = df.loc[actual_start:actual_end]
     drop_subset = anchor_codes if align_codes is not None and anchor_codes else None
@@ -894,7 +892,7 @@ def get_fund_data(
     )
 
     if df_processed.empty:
-        raise HTTPException(status_code=400, detail="数据处理后为空，无法进行分析。")
+        raise InvalidInputError("数据处理后为空，无法进行分析。")
 
     if fund_codes and not daily_processed.empty:
         window_end = max(pd.Timestamp(actual_end), pd.Timestamp(df_processed.index[-1]))

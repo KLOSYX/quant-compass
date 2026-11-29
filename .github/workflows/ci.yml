@@ -1,0 +1,46 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Repository hygiene
+        run: python scripts/check_repo_hygiene.py
+      - name: Ruff lint and format
+        run: |
+          uv tool run --from ruff==0.14.10 ruff check --isolated --select E4,E7,E9,F backend/ scripts/
+          uv tool run --from ruff==0.14.10 ruff format --isolated --check backend/ scripts/
+      - name: Backend tests
+        working-directory: backend
+        run: uv run --locked --extra test python -m pytest tests
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test -- --watchAll=false
+        env:
+          CI: 'true'
+      - run: npm run build

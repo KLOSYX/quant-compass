@@ -52,7 +52,16 @@
 - 后续算法设计需明确长期投资期限、可接受的风险取舍与优化目标；未经确认不得默认“收益最大”“Sharpe 最大”或“当月必须花完预算”等同于用户目标。
 
 ## Project Structure & Module Organization
-`backend/` contains the FastAPI service. Main application logic lives in `backend/main.py`, and backend tests live in `backend/tests/`. `frontend/` is a React app; UI code lives in `frontend/src/`, and static public assets live in `frontend/public/`. Production frontend output is copied into `backend/static/` by `start.sh`, so treat that directory as generated build output.
+
+`backend/main.py` is the FastAPI entry point. `backend/api/` owns HTTP routes, request and response models, and presentation. `backend/core/` owns domain logic and trade planning. Backend tests live in `backend/tests/`. The React frontend lives in `frontend/src/`, with public assets in `frontend/public/`. `start.sh` places the production frontend build in `backend/static/`, a generated directory.
+
+## Agent Engineering Harness & Anti-Entropy Rules
+
+- 本文件是仓库级 Agent 指令的唯一来源。[Harness](docs/harness/README.md) 提供工作流、模板与验收证据格式。文档用稳定路径或符号名定位实现，禁止硬编码源码行号和会随实现漂移的常量表。
+- 依次执行规划、实现、独立验收。跨文件或涉及策略、资金、API、核心 UI 的变更，先在 [`docs/contracts/`](docs/contracts/README.md) 落盘 Sprint Contract，再编码，最后由独立上下文的 Evaluator 按契约验收。
+- `backend/core/` 禁止依赖 FastAPI/HTTP 层，`backend/api/` 禁止实现核心财务算术，前端禁止重新推导资金、费用或配置偏差。棘轮规则以基线提交和门禁脚本为准，现有超限热点文件只减不增。
+- 隐蔽 Bug 必须先提炼为通用不变量，再用属性测试、独立 Oracle 或 E2E 复现，最后在 [Evaluator Rubric](docs/harness/EVALUATOR_RUBRIC.md) 记录反例和证据入口。每 5–10 个迭代检查 Harness，删除过时规则和已由脚本覆盖的提示词。
+- 在仓库根目录用 Windows `scripts/verify.ps1` 或 Bash `scripts/verify.sh` 执行统一门禁，记录退出状态和证据。涉及运行态的验收按契约另行取证。
 
 ## Build, Test, and Development Commands
 Use `cd backend && uv sync` to install Python dependencies and `cd frontend && npm install` for the React app. Run `bash start.sh` from the repo root to build the frontend, move the build into `backend/static/`, upgrade `akshare`, and start the unified server on `http://localhost:8666`. Run backend tests with `bash test.sh` or `cd backend && uv run pytest`. Run frontend tests with `cd frontend && npm test`. Create a production frontend build with `cd frontend && npm run build`.

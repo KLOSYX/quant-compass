@@ -1,0 +1,1751 @@
+{
+  "components": {
+    "schemas": {
+      "ActualFillRequest": {
+        "properties": {
+          "decision_hash": {
+            "title": "Decision Hash",
+            "type": "string"
+          },
+          "fees": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Fees",
+            "type": "object"
+          },
+          "filled_at": {
+            "format": "date",
+            "title": "Filled At",
+            "type": "string"
+          },
+          "fills": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Fills",
+            "type": "object"
+          }
+        },
+        "required": [
+          "decision_hash",
+          "filled_at",
+          "fills"
+        ],
+        "title": "ActualFillRequest",
+        "type": "object"
+      },
+      "AnalysisRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_partial_return_data_for_research": {
+            "default": false,
+            "title": "Allow Partial Return Data For Research",
+            "type": "boolean"
+          },
+          "amount_step": {
+            "default": 0.01,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Step",
+            "type": "number"
+          },
+          "apply_fund_fees_to_history": {
+            "default": false,
+            "title": "Apply Fund Fees To History",
+            "type": "boolean"
+          },
+          "asset_categories": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Asset Categories",
+            "type": "object"
+          },
+          "available_existing_cash": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Available Existing Cash",
+            "type": "number"
+          },
+          "benchmark_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark Rate"
+          },
+          "buy_fee": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Buy Fee",
+            "type": "object"
+          },
+          "cvar_confidence": {
+            "default": 0.95,
+            "title": "Cvar Confidence",
+            "type": "number"
+          },
+          "cvar_limit": {
+            "default": 0.08,
+            "title": "Cvar Limit",
+            "type": "number"
+          },
+          "enable_cvar_constraint": {
+            "default": true,
+            "title": "Enable Cvar Constraint",
+            "type": "boolean"
+          },
+          "enable_drawdown_constraint": {
+            "default": true,
+            "title": "Enable Drawdown Constraint",
+            "type": "boolean"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          },
+          "estimation_window": {
+            "default": 36,
+            "title": "Estimation Window",
+            "type": "integer"
+          },
+          "fund_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fund Codes",
+            "type": "array"
+          },
+          "fund_fees": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Fund Fees",
+            "type": "object"
+          },
+          "fund_investment_limits": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FundInvestmentLimit"
+            },
+            "default": {},
+            "title": "Fund Investment Limits",
+            "type": "object"
+          },
+          "include_strategy_frontier": {
+            "default": false,
+            "title": "Include Strategy Frontier",
+            "type": "boolean"
+          },
+          "initial_lump_sum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 10000.0,
+            "title": "Initial Lump Sum"
+          },
+          "max_drawdown_limit": {
+            "default": 0.2,
+            "title": "Max Drawdown Limit",
+            "type": "number"
+          },
+          "min_purchase_amount": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Min Purchase Amount",
+            "type": "number"
+          },
+          "minimum_cash_reserve": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Minimum Cash Reserve",
+            "type": "number"
+          },
+          "monthly_investment": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 1000.0,
+            "title": "Monthly Investment"
+          },
+          "pending_sale_proceeds": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Pending Sale Proceeds",
+            "type": "number"
+          },
+          "pending_sell_amounts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Pending Sell Amounts",
+            "type": "object"
+          },
+          "planned_purchase_dates": {
+            "default": [],
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Planned Purchase Dates",
+            "type": "array"
+          },
+          "planned_purchase_days": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 21,
+            "title": "Planned Purchase Days"
+          },
+          "planning_period_days": {
+            "default": 30,
+            "minimum": 1.0,
+            "title": "Planning Period Days",
+            "type": "integer"
+          },
+          "rebalance_band": {
+            "default": 0.02,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rebalance Band",
+            "type": "number"
+          },
+          "rebalance_enabled": {
+            "default": true,
+            "title": "Rebalance Enabled",
+            "type": "boolean"
+          },
+          "redemption_limits": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Redemption Limits",
+            "type": "object"
+          },
+          "risk_free_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Risk Free Rate"
+          },
+          "risk_horizon_days": {
+            "default": 21,
+            "title": "Risk Horizon Days",
+            "type": "integer"
+          },
+          "sell_fee": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Sell Fee",
+            "type": "object"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Date"
+          },
+          "strategy_mode": {
+            "const": "fixed_weight",
+            "default": "fixed_weight",
+            "title": "Strategy Mode",
+            "type": "string"
+          },
+          "substitute_for": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Substitute For",
+            "type": "object"
+          },
+          "target_weights": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Weights"
+          }
+        },
+        "required": [
+          "fund_codes",
+          "fund_fees"
+        ],
+        "title": "AnalysisRequest",
+        "type": "object"
+      },
+      "CurrentRecommendationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_partial_return_data_for_research": {
+            "default": false,
+            "title": "Allow Partial Return Data For Research",
+            "type": "boolean"
+          },
+          "amount_step": {
+            "default": 0.01,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Step",
+            "type": "number"
+          },
+          "apply_fund_fees_to_history": {
+            "default": false,
+            "title": "Apply Fund Fees To History",
+            "type": "boolean"
+          },
+          "asset_categories": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Asset Categories",
+            "type": "object"
+          },
+          "available_existing_cash": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Available Existing Cash",
+            "type": "number"
+          },
+          "benchmark_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark Rate"
+          },
+          "buy_fee": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Buy Fee",
+            "type": "object"
+          },
+          "current_cash": {
+            "default": 0.0,
+            "title": "Current Cash",
+            "type": "number"
+          },
+          "current_holdings": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Current Holdings",
+            "type": "object"
+          },
+          "cvar_confidence": {
+            "default": 0.95,
+            "title": "Cvar Confidence",
+            "type": "number"
+          },
+          "cvar_limit": {
+            "default": 0.08,
+            "title": "Cvar Limit",
+            "type": "number"
+          },
+          "enable_cvar_constraint": {
+            "default": true,
+            "title": "Enable Cvar Constraint",
+            "type": "boolean"
+          },
+          "enable_drawdown_constraint": {
+            "default": true,
+            "title": "Enable Drawdown Constraint",
+            "type": "boolean"
+          },
+          "estimation_window": {
+            "default": 36,
+            "title": "Estimation Window",
+            "type": "integer"
+          },
+          "exit_fund_codes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Exit Fund Codes",
+            "type": "array"
+          },
+          "fund_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fund Codes",
+            "type": "array"
+          },
+          "fund_fees": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Fund Fees",
+            "type": "object"
+          },
+          "fund_investment_limits": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FundInvestmentLimit"
+            },
+            "default": {},
+            "title": "Fund Investment Limits",
+            "type": "object"
+          },
+          "max_drawdown_limit": {
+            "default": 0.2,
+            "title": "Max Drawdown Limit",
+            "type": "number"
+          },
+          "min_purchase_amount": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Min Purchase Amount",
+            "type": "number"
+          },
+          "minimum_cash_reserve": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Minimum Cash Reserve",
+            "type": "number"
+          },
+          "monthly_budget": {
+            "title": "Monthly Budget",
+            "type": "number"
+          },
+          "pending_sale_proceeds": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Pending Sale Proceeds",
+            "type": "number"
+          },
+          "pending_sell_amounts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Pending Sell Amounts",
+            "type": "object"
+          },
+          "planned_purchase_dates": {
+            "default": [],
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Planned Purchase Dates",
+            "type": "array"
+          },
+          "planned_purchase_days": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 21,
+            "title": "Planned Purchase Days"
+          },
+          "planning_period_days": {
+            "default": 30,
+            "minimum": 1.0,
+            "title": "Planning Period Days",
+            "type": "integer"
+          },
+          "rebalance_band": {
+            "default": 0.02,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rebalance Band",
+            "type": "number"
+          },
+          "rebalance_enabled": {
+            "default": true,
+            "title": "Rebalance Enabled",
+            "type": "boolean"
+          },
+          "redemption_limits": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Redemption Limits",
+            "type": "object"
+          },
+          "reuse_settled_sale_proceeds": {
+            "default": false,
+            "title": "Reuse Settled Sale Proceeds",
+            "type": "boolean"
+          },
+          "risk_free_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Risk Free Rate"
+          },
+          "risk_horizon_days": {
+            "default": 21,
+            "title": "Risk Horizon Days",
+            "type": "integer"
+          },
+          "sell_fee": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Sell Fee",
+            "type": "object"
+          },
+          "strategy_mode": {
+            "const": "fixed_weight",
+            "default": "fixed_weight",
+            "title": "Strategy Mode",
+            "type": "string"
+          },
+          "substitute_for": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Substitute For",
+            "type": "object"
+          },
+          "weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Weights",
+            "type": "object"
+          }
+        },
+        "required": [
+          "fund_codes",
+          "weights",
+          "monthly_budget"
+        ],
+        "title": "CurrentRecommendationRequest",
+        "type": "object"
+      },
+      "FundInvestmentLimit": {
+        "properties": {
+          "daily_limit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Limit"
+          },
+          "daily_used": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Daily Used",
+            "type": "number"
+          },
+          "limit_basis": {
+            "default": "gross_cash_out",
+            "enum": [
+              "gross_cash_out",
+              "net_asset_add"
+            ],
+            "title": "Limit Basis",
+            "type": "string"
+          },
+          "monthly_limit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Limit"
+          },
+          "monthly_used": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Monthly Used",
+            "type": "number"
+          }
+        },
+        "title": "FundInvestmentLimit",
+        "type": "object"
+      },
+      "FundNamesRequest": {
+        "properties": {
+          "fund_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fund Codes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "fund_codes"
+        ],
+        "title": "FundNamesRequest",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "StrategyBacktestRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "account_distribution_policy": {
+            "default": "cash",
+            "enum": [
+              "cash",
+              "reinvest"
+            ],
+            "title": "Account Distribution Policy",
+            "type": "string"
+          },
+          "allow_partial_return_data_for_research": {
+            "default": false,
+            "title": "Allow Partial Return Data For Research",
+            "type": "boolean"
+          },
+          "amount_step": {
+            "default": 0.01,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Step",
+            "type": "number"
+          },
+          "apply_fund_fees_to_history": {
+            "default": false,
+            "title": "Apply Fund Fees To History",
+            "type": "boolean"
+          },
+          "asset_categories": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Asset Categories",
+            "type": "object"
+          },
+          "available_existing_cash": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Available Existing Cash",
+            "type": "number"
+          },
+          "benchmark_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Benchmark Rate"
+          },
+          "buy_fee": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Buy Fee",
+            "type": "object"
+          },
+          "cvar_confidence": {
+            "default": 0.95,
+            "title": "Cvar Confidence",
+            "type": "number"
+          },
+          "cvar_limit": {
+            "default": 0.08,
+            "title": "Cvar Limit",
+            "type": "number"
+          },
+          "enable_cvar_constraint": {
+            "default": true,
+            "title": "Enable Cvar Constraint",
+            "type": "boolean"
+          },
+          "enable_drawdown_constraint": {
+            "default": true,
+            "title": "Enable Drawdown Constraint",
+            "type": "boolean"
+          },
+          "end_date": {
+            "format": "date",
+            "title": "End Date",
+            "type": "string"
+          },
+          "estimation_window": {
+            "default": 36,
+            "title": "Estimation Window",
+            "type": "integer"
+          },
+          "exit_fund_codes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Exit Fund Codes",
+            "type": "array"
+          },
+          "fund_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fund Codes",
+            "type": "array"
+          },
+          "fund_fees": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Fund Fees",
+            "type": "object"
+          },
+          "fund_investment_limits": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FundInvestmentLimit"
+            },
+            "default": {},
+            "title": "Fund Investment Limits",
+            "type": "object"
+          },
+          "include_walk_forward": {
+            "default": false,
+            "title": "Include Walk Forward",
+            "type": "boolean"
+          },
+          "initial_cash": {
+            "default": 0.0,
+            "title": "Initial Cash",
+            "type": "number"
+          },
+          "initial_holdings": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Initial Holdings",
+            "type": "object"
+          },
+          "max_drawdown_limit": {
+            "default": 0.2,
+            "title": "Max Drawdown Limit",
+            "type": "number"
+          },
+          "min_purchase_amount": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Min Purchase Amount",
+            "type": "number"
+          },
+          "minimum_cash_reserve": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Minimum Cash Reserve",
+            "type": "number"
+          },
+          "monthly_investment": {
+            "title": "Monthly Investment",
+            "type": "number"
+          },
+          "pending_sale_proceeds": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Pending Sale Proceeds",
+            "type": "number"
+          },
+          "pending_sell_amounts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Pending Sell Amounts",
+            "type": "object"
+          },
+          "planned_purchase_dates": {
+            "default": [],
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Planned Purchase Dates",
+            "type": "array"
+          },
+          "planned_purchase_days": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 21,
+            "title": "Planned Purchase Days"
+          },
+          "planning_period_days": {
+            "default": 30,
+            "minimum": 1.0,
+            "title": "Planning Period Days",
+            "type": "integer"
+          },
+          "rebalance_band": {
+            "default": 0.02,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rebalance Band",
+            "type": "number"
+          },
+          "rebalance_enabled": {
+            "default": true,
+            "title": "Rebalance Enabled",
+            "type": "boolean"
+          },
+          "redemption_limits": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Redemption Limits",
+            "type": "object"
+          },
+          "reuse_settled_sale_proceeds": {
+            "default": false,
+            "title": "Reuse Settled Sale Proceeds",
+            "type": "boolean"
+          },
+          "risk_free_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Risk Free Rate"
+          },
+          "risk_horizon_days": {
+            "default": 21,
+            "title": "Risk Horizon Days",
+            "type": "integer"
+          },
+          "sell_fee": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "default": {},
+            "title": "Sell Fee",
+            "type": "object"
+          },
+          "start_date": {
+            "format": "date",
+            "title": "Start Date",
+            "type": "string"
+          },
+          "strategy_mode": {
+            "const": "fixed_weight",
+            "default": "fixed_weight",
+            "title": "Strategy Mode",
+            "type": "string"
+          },
+          "substitute_for": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Substitute For",
+            "type": "object"
+          },
+          "weights": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Weights",
+            "type": "object"
+          }
+        },
+        "required": [
+          "fund_codes",
+          "weights",
+          "fund_fees",
+          "start_date",
+          "end_date",
+          "monthly_investment"
+        ],
+        "title": "StrategyBacktestRequest",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "observed_success_response_fields": {
+    "/api/actual_fills": {
+      "standard": {
+        "decision_hash": "string",
+        "status": "string"
+      }
+    },
+    "/api/analyze": {
+      "insufficient_history": {
+        "analysis_status": "string",
+        "asset_categories": "object",
+        "asset_categories.{fund_code}": "string",
+        "asset_diagnostics": "null",
+        "backtest_period": "object",
+        "backtest_period.end_date": "string",
+        "backtest_period.start_date": "string",
+        "blocked_fund_codes": "array",
+        "covariance_ablation": "null",
+        "efficient_frontier": "array",
+        "fallback_message": "string",
+        "fallback_target": "object",
+        "fallback_target.return": "null",
+        "fallback_target.risk": "null",
+        "fallback_target.target_source": "string",
+        "fallback_target.weights": "object",
+        "fallback_target.weights.{fund_code}": "number",
+        "fund_names": "object",
+        "fund_names.{fund_code}": "string",
+        "recommended_point_index": "null",
+        "recommended_point_selection": "null",
+        "return_quality": "object",
+        "strategy_frontier": "array",
+        "substitute_for": "object",
+        "warnings": "array",
+        "warnings[]": "string"
+      },
+      "standard": {
+        "asset_categories": "object",
+        "asset_categories.{fund_code}": "string",
+        "asset_diagnostics": "array",
+        "asset_diagnostics[]": "object",
+        "asset_diagnostics[].annualized_volatility": "number",
+        "asset_diagnostics[].avg_frontier_weight": "number",
+        "asset_diagnostics[].code": "string",
+        "asset_diagnostics[].frontier_point_count": "number",
+        "asset_diagnostics[].frontier_points_used": "number",
+        "asset_diagnostics[].max_drawdown": "number",
+        "asset_diagnostics[].max_frontier_weight": "number",
+        "asset_diagnostics[].name": "string",
+        "asset_diagnostics[].optimizer_expected_return": "number",
+        "asset_diagnostics[].sample_annualized_return": "number",
+        "asset_diagnostics[].sample_cagr": "number",
+        "asset_diagnostics[].sample_total_return": "number",
+        "asset_diagnostics[].sharpe_rank": "number",
+        "asset_diagnostics[].sharpe_vs_riskfree": "number",
+        "asset_diagnostics[].status": "string",
+        "backtest_period": "object",
+        "backtest_period.end_date": "string",
+        "backtest_period.start_date": "string",
+        "covariance_ablation": "object",
+        "covariance_ablation.auto_switched": "boolean",
+        "covariance_ablation.candidate_method": "string",
+        "covariance_ablation.default_method": "string",
+        "covariance_ablation.promotion_status": "string",
+        "covariance_ablation.segments": "object",
+        "covariance_ablation.segments.first_half": "object",
+        "covariance_ablation.segments.first_half.fixed_20": "object",
+        "covariance_ablation.segments.first_half.fixed_20.observations": "number",
+        "covariance_ablation.segments.first_half.fixed_20.status": "string",
+        "covariance_ablation.segments.first_half.ledoit_wolf": "object",
+        "covariance_ablation.segments.first_half.ledoit_wolf.observations": "number",
+        "covariance_ablation.segments.first_half.ledoit_wolf.status": "string",
+        "covariance_ablation.segments.full_sample": "object",
+        "covariance_ablation.segments.full_sample.fixed_20": "object",
+        "covariance_ablation.segments.full_sample.fixed_20.observations": "number",
+        "covariance_ablation.segments.full_sample.fixed_20.status": "string",
+        "covariance_ablation.segments.full_sample.ledoit_wolf": "object",
+        "covariance_ablation.segments.full_sample.ledoit_wolf.observations": "number",
+        "covariance_ablation.segments.full_sample.ledoit_wolf.status": "string",
+        "covariance_ablation.segments.second_half": "object",
+        "covariance_ablation.segments.second_half.fixed_20": "object",
+        "covariance_ablation.segments.second_half.fixed_20.observations": "number",
+        "covariance_ablation.segments.second_half.fixed_20.status": "string",
+        "covariance_ablation.segments.second_half.ledoit_wolf": "object",
+        "covariance_ablation.segments.second_half.ledoit_wolf.observations": "number",
+        "covariance_ablation.segments.second_half.ledoit_wolf.status": "string",
+        "covariance_ablation.selection_rule": "string",
+        "efficient_frontier": "array",
+        "efficient_frontier[]": "object",
+        "efficient_frontier[].category_weights": "object",
+        "efficient_frontier[].category_weights.other": "number",
+        "efficient_frontier[].effective_risky_weights": "object",
+        "efficient_frontier[].effective_risky_weights.{fund_code}": "number",
+        "efficient_frontier[].estimation_observations": "number",
+        "efficient_frontier[].forecast_available": "boolean",
+        "efficient_frontier[].frontier_fraction": "number",
+        "efficient_frontier[].frontier_recommendation_eligible": "boolean",
+        "efficient_frontier[].frontier_recommendation_rejection_reasons": "array",
+        "efficient_frontier[].frontier_walk_forward_annualized_excess_return": "null",
+        "efficient_frontier[].frontier_walk_forward_annualized_return": "null",
+        "efficient_frontier[].frontier_walk_forward_basis": "string",
+        "efficient_frontier[].frontier_walk_forward_cvar_loss": "null",
+        "efficient_frontier[].frontier_walk_forward_end_date": "null",
+        "efficient_frontier[].frontier_walk_forward_max_drawdown": "null",
+        "efficient_frontier[].frontier_walk_forward_observations": "number",
+        "efficient_frontier[].frontier_walk_forward_sharpe": "null",
+        "efficient_frontier[].frontier_walk_forward_start_date": "null",
+        "efficient_frontier[].frontier_walk_forward_volatility": "null",
+        "efficient_frontier[].frontier_walk_forward_weight_stability": "null",
+        "efficient_frontier[].max_asset_weight": "number",
+        "efficient_frontier[].return": "number",
+        "efficient_frontier[].return_basis": "string",
+        "efficient_frontier[].risk": "number",
+        "efficient_frontier[].solver_optimality_gap": "number",
+        "efficient_frontier[].weights": "object",
+        "efficient_frontier[].weights.{fund_code}": "number",
+        "fund_names": "object",
+        "fund_names.{fund_code}": "string",
+        "recommended_point_index": "number",
+        "recommended_point_selection": "object",
+        "recommended_point_selection.annual_risk_free_rate": "number",
+        "recommended_point_selection.candidate_diagnostics": "array",
+        "recommended_point_selection.candidate_diagnostics[]": "object",
+        "recommended_point_selection.candidate_diagnostics[].eligible": "boolean",
+        "recommended_point_selection.candidate_diagnostics[].index": "number",
+        "recommended_point_selection.candidate_diagnostics[].rejection_reasons": "array",
+        "recommended_point_selection.candidate_diagnostics[].risk_warnings": "array",
+        "recommended_point_selection.confidence": "string",
+        "recommended_point_selection.cvar_confidence": "number",
+        "recommended_point_selection.eligible_count": "number",
+        "recommended_point_selection.fallback_used": "boolean",
+        "recommended_point_selection.ranking": "array",
+        "recommended_point_selection.ranking[]": "string",
+        "recommended_point_selection.requires_target_confirmation": "boolean",
+        "recommended_point_selection.selected_index": "number",
+        "recommended_point_selection.selection_evidence": "string",
+        "recommended_point_selection.total_count": "number",
+        "strategy_frontier": "array",
+        "substitute_for": "object",
+        "warnings": "array",
+        "warnings[]": "string"
+      }
+    },
+    "/api/backtest_strategies": {
+      "standard": {
+        "asset_categories": "object",
+        "asset_categories.{fund_code}": "string",
+        "dca": "object",
+        "dca.allocation_signal": "string",
+        "dca.annualized_return": "number",
+        "dca.asset_categories": "object",
+        "dca.asset_categories.{fund_code}": "string",
+        "dca.attribution": "object",
+        "dca.attribution.{month}": "object",
+        "dca.attribution.{month}.Cash": "number",
+        "dca.attribution.{month}.PendingCash": "number",
+        "dca.attribution.{month}.{fund_code}": "number",
+        "dca.category_attribution": "object",
+        "dca.category_attribution.{month}": "object",
+        "dca.category_attribution.{month}.cash_exposure": "number",
+        "dca.category_attribution.{month}.cash_value": "number",
+        "dca.category_attribution.{month}.category_exposures": "object",
+        "dca.category_attribution.{month}.category_exposures.other": "number",
+        "dca.category_attribution.{month}.category_values": "object",
+        "dca.category_attribution.{month}.category_values.other": "number",
+        "dca.category_attribution.{month}.equity_exposure": "number",
+        "dca.category_attribution.{month}.risk_asset_exposure": "number",
+        "dca.drawdown_metric": "string",
+        "dca.effective_risky_weights": "object",
+        "dca.effective_risky_weights.{fund_code}": "number",
+        "dca.execution": "object",
+        "dca.execution.{month}": "object",
+        "dca.execution.{month}.accounting_error": "number",
+        "dca.execution.{month}.allocation_diagnostics": "object",
+        "dca.execution.{month}.allocation_diagnostics.account_unspent_budget": "number",
+        "dca.execution.{month}.allocation_diagnostics.binding_limits": "array",
+        "dca.execution.{month}.allocation_diagnostics.constraint_residuals": "object",
+        "dca.execution.{month}.allocation_diagnostics.constraint_residuals.accounting_error": "number",
+        "dca.execution.{month}.allocation_diagnostics.constraint_residuals.cash_reserve_shortfall": "number",
+        "dca.execution.{month}.allocation_diagnostics.constraint_residuals.feasible": "boolean",
+        "dca.execution.{month}.allocation_diagnostics.eligible_substitutes": "array",
+        "dca.execution.{month}.allocation_diagnostics.fallback_used": "boolean",
+        "dca.execution.{month}.allocation_diagnostics.message": "null",
+        "dca.execution.{month}.allocation_diagnostics.method": "string",
+        "dca.execution.{month}.allocation_diagnostics.planned_purchase_days": "number",
+        "dca.execution.{month}.allocation_diagnostics.planning_period_days": "number",
+        "dca.execution.{month}.allocation_diagnostics.purchase_dates": "array",
+        "dca.execution.{month}.allocation_diagnostics.rebalancing": "object",
+        "dca.execution.{month}.allocation_diagnostics.rebalancing.band": "number",
+        "dca.execution.{month}.allocation_diagnostics.rebalancing.status": "string",
+        "dca.execution.{month}.allocation_diagnostics.risky_allocator_unspent_budget": "number",
+        "dca.execution.{month}.allocation_diagnostics.schedule_status": "string",
+        "dca.execution.{month}.allocation_diagnostics.status": "string",
+        "dca.execution.{month}.allocation_diagnostics.substitute_purchases": "object",
+        "dca.execution.{month}.allocation_diagnostics.tracking_error_after": "null",
+        "dca.execution.{month}.allocation_diagnostics.tracking_error_before": "null",
+        "dca.execution.{month}.allocation_diagnostics.unspent_budget": "number",
+        "dca.execution.{month}.allocation_diagnostics.unspent_reason": "null",
+        "dca.execution.{month}.allocation_diagnostics.unspent_reasons": "object",
+        "dca.execution.{month}.cash_after": "number",
+        "dca.execution.{month}.funds": "object",
+        "dca.execution.{month}.funds.{fund_code}": "object",
+        "dca.execution.{month}.funds.{fund_code}.action": "string",
+        "dca.execution.{month}.funds.{fund_code}.allocation_state": "string",
+        "dca.execution.{month}.funds.{fund_code}.buy_source": "string",
+        "dca.execution.{month}.funds.{fund_code}.current_holding": "number",
+        "dca.execution.{month}.funds.{fund_code}.executable_holding": "number",
+        "dca.execution.{month}.funds.{fund_code}.execution_role": "string",
+        "dca.execution.{month}.funds.{fund_code}.gross_buy": "number",
+        "dca.execution.{month}.funds.{fund_code}.gross_sell": "number",
+        "dca.execution.{month}.funds.{fund_code}.net_sell_proceeds": "number",
+        "dca.execution.{month}.funds.{fund_code}.target_holding": "number",
+        "dca.execution.{month}.pending_distribution_receivables": "number",
+        "dca.execution.{month}.pending_sale_proceeds": "number",
+        "dca.execution.{month}.reusable_cash_after": "number",
+        "dca.execution.{month}.reused_sale_proceeds": "number",
+        "dca.execution.{month}.risk_free_after": "number",
+        "dca.execution.{month}.total_gross_buy": "number",
+        "dca.execution.{month}.total_gross_sell": "number",
+        "dca.execution.{month}.total_net_sell_proceeds": "number",
+        "dca.execution.{month}.total_receivables": "number",
+        "dca.fee_after_twr": "number",
+        "dca.final_unit_nav": "number",
+        "dca.final_value": "number",
+        "dca.history": "object",
+        "dca.history.{month}": "number",
+        "dca.market_signal": "string",
+        "dca.max_drawdown": "number",
+        "dca.max_drawdown_nav": "number",
+        "dca.max_drawdown_value": "number",
+        "dca.monthly_max_drawdown": "number",
+        "dca.observations": "number",
+        "dca.optimizer_info": "object",
+        "dca.optimizer_info.policy": "string",
+        "dca.return_frequency": "string",
+        "dca.strategy_mode": "string",
+        "dca.total_invested": "number",
+        "dca.unit_nav_history": "object",
+        "dca.unit_nav_history.{month}": "number",
+        "dca.xirr": "number",
+        "fixed_target": "object",
+        "fixed_target.allocation_signal": "string",
+        "fixed_target.annualized_return": "number",
+        "fixed_target.asset_categories": "object",
+        "fixed_target.asset_categories.{fund_code}": "string",
+        "fixed_target.attribution": "object",
+        "fixed_target.attribution.{month}": "object",
+        "fixed_target.attribution.{month}.Cash": "number",
+        "fixed_target.attribution.{month}.PendingCash": "number",
+        "fixed_target.attribution.{month}.{fund_code}": "number",
+        "fixed_target.category_attribution": "object",
+        "fixed_target.category_attribution.{month}": "object",
+        "fixed_target.category_attribution.{month}.cash_exposure": "number",
+        "fixed_target.category_attribution.{month}.cash_value": "number",
+        "fixed_target.category_attribution.{month}.category_exposures": "object",
+        "fixed_target.category_attribution.{month}.category_exposures.other": "number",
+        "fixed_target.category_attribution.{month}.category_values": "object",
+        "fixed_target.category_attribution.{month}.category_values.other": "number",
+        "fixed_target.category_attribution.{month}.equity_exposure": "number",
+        "fixed_target.category_attribution.{month}.risk_asset_exposure": "number",
+        "fixed_target.drawdown_metric": "string",
+        "fixed_target.effective_risky_weights": "object",
+        "fixed_target.effective_risky_weights.{fund_code}": "number",
+        "fixed_target.execution": "object",
+        "fixed_target.execution.{month}": "object",
+        "fixed_target.execution.{month}.accounting_error": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics": "object",
+        "fixed_target.execution.{month}.allocation_diagnostics.account_unspent_budget": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics.binding_limits": "array",
+        "fixed_target.execution.{month}.allocation_diagnostics.constraint_residuals": "object",
+        "fixed_target.execution.{month}.allocation_diagnostics.constraint_residuals.accounting_error": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics.constraint_residuals.cash_reserve_shortfall": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics.constraint_residuals.feasible": "boolean",
+        "fixed_target.execution.{month}.allocation_diagnostics.eligible_substitutes": "array",
+        "fixed_target.execution.{month}.allocation_diagnostics.fallback_used": "boolean",
+        "fixed_target.execution.{month}.allocation_diagnostics.message": "null",
+        "fixed_target.execution.{month}.allocation_diagnostics.method": "string",
+        "fixed_target.execution.{month}.allocation_diagnostics.planned_purchase_days": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics.planning_period_days": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics.purchase_dates": "array",
+        "fixed_target.execution.{month}.allocation_diagnostics.rebalancing": "object",
+        "fixed_target.execution.{month}.allocation_diagnostics.rebalancing.band": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics.rebalancing.max_deviation_after_new_money": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics.rebalancing.status": "string",
+        "fixed_target.execution.{month}.allocation_diagnostics.risky_allocator_unspent_budget": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics.schedule_status": "string",
+        "fixed_target.execution.{month}.allocation_diagnostics.status": "string",
+        "fixed_target.execution.{month}.allocation_diagnostics.substitute_purchases": "object",
+        "fixed_target.execution.{month}.allocation_diagnostics.tracking_error_after": "null",
+        "fixed_target.execution.{month}.allocation_diagnostics.tracking_error_before": "null",
+        "fixed_target.execution.{month}.allocation_diagnostics.unspent_budget": "number",
+        "fixed_target.execution.{month}.allocation_diagnostics.unspent_reason": "null",
+        "fixed_target.execution.{month}.allocation_diagnostics.unspent_reasons": "object",
+        "fixed_target.execution.{month}.cash_after": "number",
+        "fixed_target.execution.{month}.funds": "object",
+        "fixed_target.execution.{month}.funds.{fund_code}": "object",
+        "fixed_target.execution.{month}.funds.{fund_code}.action": "string",
+        "fixed_target.execution.{month}.funds.{fund_code}.allocation_state": "string",
+        "fixed_target.execution.{month}.funds.{fund_code}.buy_source": "string",
+        "fixed_target.execution.{month}.funds.{fund_code}.current_holding": "number",
+        "fixed_target.execution.{month}.funds.{fund_code}.executable_holding": "number",
+        "fixed_target.execution.{month}.funds.{fund_code}.execution_role": "string",
+        "fixed_target.execution.{month}.funds.{fund_code}.gross_buy": "number",
+        "fixed_target.execution.{month}.funds.{fund_code}.gross_sell": "number",
+        "fixed_target.execution.{month}.funds.{fund_code}.net_sell_proceeds": "number",
+        "fixed_target.execution.{month}.funds.{fund_code}.target_holding": "number",
+        "fixed_target.execution.{month}.pending_distribution_receivables": "number",
+        "fixed_target.execution.{month}.pending_sale_proceeds": "number",
+        "fixed_target.execution.{month}.reusable_cash_after": "number",
+        "fixed_target.execution.{month}.reused_sale_proceeds": "number",
+        "fixed_target.execution.{month}.risk_free_after": "number",
+        "fixed_target.execution.{month}.total_gross_buy": "number",
+        "fixed_target.execution.{month}.total_gross_sell": "number",
+        "fixed_target.execution.{month}.total_net_sell_proceeds": "number",
+        "fixed_target.execution.{month}.total_receivables": "number",
+        "fixed_target.fee_after_twr": "number",
+        "fixed_target.final_unit_nav": "number",
+        "fixed_target.final_value": "number",
+        "fixed_target.history": "object",
+        "fixed_target.history.{month}": "number",
+        "fixed_target.market_signal": "string",
+        "fixed_target.max_drawdown": "number",
+        "fixed_target.max_drawdown_nav": "number",
+        "fixed_target.max_drawdown_value": "number",
+        "fixed_target.monthly_max_drawdown": "number",
+        "fixed_target.observations": "number",
+        "fixed_target.optimizer_info": "object",
+        "fixed_target.optimizer_info.policy": "string",
+        "fixed_target.return_frequency": "string",
+        "fixed_target.strategy_mode": "string",
+        "fixed_target.total_invested": "number",
+        "fixed_target.unit_nav_history": "object",
+        "fixed_target.unit_nav_history.{month}": "number",
+        "fixed_target.xirr": "number",
+        "lump_sum": "object",
+        "lump_sum.allocation_signal": "string",
+        "lump_sum.annualized_return": "number",
+        "lump_sum.asset_categories": "object",
+        "lump_sum.asset_categories.{fund_code}": "string",
+        "lump_sum.attribution": "object",
+        "lump_sum.attribution.{month}": "object",
+        "lump_sum.attribution.{month}.Cash": "number",
+        "lump_sum.attribution.{month}.PendingCash": "number",
+        "lump_sum.attribution.{month}.{fund_code}": "number",
+        "lump_sum.category_attribution": "object",
+        "lump_sum.category_attribution.{month}": "object",
+        "lump_sum.category_attribution.{month}.cash_exposure": "number",
+        "lump_sum.category_attribution.{month}.cash_value": "number",
+        "lump_sum.category_attribution.{month}.category_exposures": "object",
+        "lump_sum.category_attribution.{month}.category_exposures.other": "number",
+        "lump_sum.category_attribution.{month}.category_values": "object",
+        "lump_sum.category_attribution.{month}.category_values.other": "number",
+        "lump_sum.category_attribution.{month}.equity_exposure": "number",
+        "lump_sum.category_attribution.{month}.risk_asset_exposure": "number",
+        "lump_sum.drawdown_metric": "string",
+        "lump_sum.effective_risky_weights": "object",
+        "lump_sum.effective_risky_weights.{fund_code}": "number",
+        "lump_sum.execution": "object",
+        "lump_sum.execution.{month}": "object",
+        "lump_sum.execution.{month}.accounting_error": "number",
+        "lump_sum.execution.{month}.allocation_diagnostics": "object",
+        "lump_sum.execution.{month}.allocation_diagnostics.account_unspent_budget": "number",
+        "lump_sum.execution.{month}.allocation_diagnostics.binding_limits": "array",
+        "lump_sum.execution.{month}.allocation_diagnostics.constraint_residuals": "object",
+        "lump_sum.execution.{month}.allocation_diagnostics.constraint_residuals.accounting_error": "number",
+        "lump_sum.execution.{month}.allocation_diagnostics.constraint_residuals.cash_reserve_shortfall": "number",
+        "lump_sum.execution.{month}.allocation_diagnostics.constraint_residuals.feasible": "boolean",
+        "lump_sum.execution.{month}.allocation_diagnostics.eligible_substitutes": "array",
+        "lump_sum.execution.{month}.allocation_diagnostics.fallback_used": "boolean",
+        "lump_sum.execution.{month}.allocation_diagnostics.message": "null",
+        "lump_sum.execution.{month}.allocation_diagnostics.method": "string",
+        "lump_sum.execution.{month}.allocation_diagnostics.planned_purchase_days": "number",
+        "lump_sum.execution.{month}.allocation_diagnostics.planning_period_days": "number",
+        "lump_sum.execution.{month}.allocation_diagnostics.purchase_dates": "array",
+        "lump_sum.execution.{month}.allocation_diagnostics.rebalancing": "object",
+        "lump_sum.execution.{month}.allocation_diagnostics.rebalancing.band": "number",
+        "lump_sum.execution.{month}.allocation_diagnostics.rebalancing.status": "string",
+        "lump_sum.execution.{month}.allocation_diagnostics.risky_allocator_unspent_budget": "number",
+        "lump_sum.execution.{month}.allocation_diagnostics.schedule_status": "string",
+        "lump_sum.execution.{month}.allocation_diagnostics.status": "string",
+        "lump_sum.execution.{month}.allocation_diagnostics.substitute_purchases": "object",
+        "lump_sum.execution.{month}.allocation_diagnostics.tracking_error_after": "null",
+        "lump_sum.execution.{month}.allocation_diagnostics.tracking_error_before": "null",
+        "lump_sum.execution.{month}.allocation_diagnostics.unspent_budget": "number",
+        "lump_sum.execution.{month}.allocation_diagnostics.unspent_reason": "null",
+        "lump_sum.execution.{month}.allocation_diagnostics.unspent_reasons": "object",
+        "lump_sum.execution.{month}.cash_after": "number",
+        "lump_sum.execution.{month}.funds": "object",
+        "lump_sum.execution.{month}.funds.{fund_code}": "object",
+        "lump_sum.execution.{month}.funds.{fund_code}.action": "string",
+        "lump_sum.execution.{month}.funds.{fund_code}.allocation_state": "string",
+        "lump_sum.execution.{month}.funds.{fund_code}.buy_source": "string",
+        "lump_sum.execution.{month}.funds.{fund_code}.current_holding": "number",
+        "lump_sum.execution.{month}.funds.{fund_code}.executable_holding": "number",
+        "lump_sum.execution.{month}.funds.{fund_code}.execution_role": "string",
+        "lump_sum.execution.{month}.funds.{fund_code}.gross_buy": "number",
+        "lump_sum.execution.{month}.funds.{fund_code}.gross_sell": "number",
+        "lump_sum.execution.{month}.funds.{fund_code}.net_sell_proceeds": "number",
+        "lump_sum.execution.{month}.funds.{fund_code}.target_holding": "number",
+        "lump_sum.execution.{month}.pending_distribution_receivables": "number",
+        "lump_sum.execution.{month}.pending_sale_proceeds": "number",
+        "lump_sum.execution.{month}.reusable_cash_after": "number",
+        "lump_sum.execution.{month}.reused_sale_proceeds": "number",
+        "lump_sum.execution.{month}.risk_free_after": "number",
+        "lump_sum.execution.{month}.total_gross_buy": "number",
+        "lump_sum.execution.{month}.total_gross_sell": "number",
+        "lump_sum.execution.{month}.total_net_sell_proceeds": "number",
+        "lump_sum.execution.{month}.total_receivables": "number",
+        "lump_sum.fee_after_twr": "number",
+        "lump_sum.final_unit_nav": "number",
+        "lump_sum.final_value": "number",
+        "lump_sum.history": "object",
+        "lump_sum.history.{month}": "number",
+        "lump_sum.market_signal": "string",
+        "lump_sum.max_drawdown": "number",
+        "lump_sum.max_drawdown_nav": "number",
+        "lump_sum.max_drawdown_value": "number",
+        "lump_sum.monthly_max_drawdown": "number",
+        "lump_sum.observations": "number",
+        "lump_sum.optimizer_info": "object",
+        "lump_sum.optimizer_info.policy": "string",
+        "lump_sum.return_frequency": "string",
+        "lump_sum.strategy_mode": "string",
+        "lump_sum.total_invested": "number",
+        "lump_sum.unit_nav_history": "object",
+        "lump_sum.unit_nav_history.{month}": "number",
+        "lump_sum.xirr": "number",
+        "walk_forward": "null",
+        "warnings": "array"
+      }
+    },
+    "/api/current_recommendation": {
+      "standard": {
+        "actual_risk_ratio": "number",
+        "allocation_signal": "string",
+        "asset_categories": "object",
+        "asset_categories.{fund_code}": "string",
+        "base_non_riskfree_fund_ratio": "number",
+        "base_safe_sleeve_ratio": "number",
+        "cash_reserve_shortfall": "number",
+        "constraint_residuals": "object",
+        "constraint_residuals.accounting_error": "number",
+        "constraint_residuals.aggregate_net_gap_respected": "boolean",
+        "constraint_residuals.cash_reserve_shortfall": "number",
+        "current_cash": "number",
+        "current_category_exposures": "object",
+        "current_category_values": "object",
+        "current_equity_exposure": "number",
+        "current_equity_value": "number",
+        "current_fund_ratio": "number",
+        "current_price": "number",
+        "current_risk_asset_exposure": "number",
+        "current_risk_free_value": "number",
+        "decision_engine_version": "string",
+        "decision_hash": "string",
+        "decision_readiness": "string",
+        "effective_risky_weights": "object",
+        "effective_risky_weights.{fund_code}": "number",
+        "execution_allocation": "object",
+        "execution_allocation.account_unspent_budget": "number",
+        "execution_allocation.binding_limits": "array",
+        "execution_allocation.constraint_residuals": "object",
+        "execution_allocation.constraint_residuals.accounting_error": "number",
+        "execution_allocation.constraint_residuals.cash_reserve_shortfall": "number",
+        "execution_allocation.constraint_residuals.feasible": "boolean",
+        "execution_allocation.eligible_substitutes": "array",
+        "execution_allocation.fallback_used": "boolean",
+        "execution_allocation.message": "null",
+        "execution_allocation.method": "string",
+        "execution_allocation.planned_purchase_days": "number",
+        "execution_allocation.planning_period_days": "number",
+        "execution_allocation.purchase_dates": "array",
+        "execution_allocation.rebalancing": "object",
+        "execution_allocation.rebalancing.band": "number",
+        "execution_allocation.rebalancing.max_deviation_after_new_money": "number",
+        "execution_allocation.rebalancing.status": "string",
+        "execution_allocation.risky_allocator_unspent_budget": "number",
+        "execution_allocation.schedule_status": "string",
+        "execution_allocation.status": "string",
+        "execution_allocation.substitute_purchases": "object",
+        "execution_allocation.tracking_error_after": "null",
+        "execution_allocation.tracking_error_before": "null",
+        "execution_allocation.unspent_budget": "number",
+        "execution_allocation.unspent_reason": "null",
+        "execution_allocation.unspent_reason_label": "null",
+        "execution_allocation.unspent_reason_labels": "object",
+        "execution_allocation.unspent_reasons": "object",
+        "fallback_used": "boolean",
+        "final_non_riskfree_fund_ratio": "number",
+        "fund_advice": "array",
+        "fund_advice[]": "object",
+        "fund_advice[].action": "string",
+        "fund_advice[].allocation_state": "string",
+        "fund_advice[].amount": "number",
+        "fund_advice[].buy_fee": "number",
+        "fund_advice[].buy_source": "string",
+        "fund_advice[].code": "string",
+        "fund_advice[].current_holding": "number",
+        "fund_advice[].executable_holding": "number",
+        "fund_advice[].execution_role": "string",
+        "fund_advice[].gap": "number",
+        "fund_advice[].ideal_holding": "number",
+        "fund_advice[].limit_applied": "boolean",
+        "fund_advice[].monthly_buy_limit": "null",
+        "fund_advice[].name": "string",
+        "fund_advice[].net_sale_proceeds": "number",
+        "fund_advice[].reason": "string",
+        "fund_advice[].sell_fee": "number",
+        "fund_advice[].target_holding": "number",
+        "fund_advice[].unspent_reason": "null",
+        "fund_advice[].unspent_reason_label": "null",
+        "fund_names": "object",
+        "fund_names.{fund_code}": "string",
+        "gap": "number",
+        "group_target_deviations": "object",
+        "group_target_deviations.{fund_code}": "number",
+        "group_target_reached": "boolean",
+        "latest_nav": "number",
+        "ma_value": "number",
+        "market_signal": "string",
+        "market_snapshot_hash": "string",
+        "monthly_budget": "number",
+        "optimizer_info": "object",
+        "optimizer_info.cvar_preference_exceeded": "boolean",
+        "optimizer_info.drawdown_preference_exceeded": "boolean",
+        "optimizer_info.policy": "string",
+        "optimizer_info.risk_estimate_basis": "string",
+        "pending_sale_proceeds": "number",
+        "portfolio_state_hash": "string",
+        "projected_account_risk": "object",
+        "projected_account_risk.annualized_volatility": "null",
+        "projected_account_risk.basis": "string",
+        "projected_account_risk.cvar_loss": "null",
+        "projected_account_risk.horizon_days": "number",
+        "projected_account_risk.max_drawdown": "null",
+        "projected_account_risk.status": "string",
+        "projected_cash": "number",
+        "projected_category_exposures": "object",
+        "projected_category_exposures.other": "number",
+        "projected_total_wealth": "number",
+        "rebalancing": "object",
+        "rebalancing.band": "number",
+        "rebalancing.max_deviation_after_new_money": "number",
+        "rebalancing.status": "string",
+        "recommended_monthly_investment": "number",
+        "residual_cash_ratio": "number",
+        "reused_sale_proceeds": "number",
+        "signal_cutoff": "string",
+        "solver_version": "string",
+        "strategy_mode": "string",
+        "strategy_policy_id": "string",
+        "strategy_spec_hash": "string",
+        "target_cash_value": "number",
+        "target_category_exposures": "object",
+        "target_category_exposures.other": "number",
+        "target_category_values": "object",
+        "target_category_values.other": "number",
+        "target_deviations": "object",
+        "target_deviations.{fund_code}": "number",
+        "target_equity_exposure": "number",
+        "target_equity_ratio": "number",
+        "target_equity_value": "number",
+        "target_fund_ratio": "number",
+        "target_reached": "boolean",
+        "target_risk_asset_exposure": "number",
+        "target_risk_free_value": "number",
+        "total_sell_net_proceeds": "number",
+        "transaction_fees": "number",
+        "warnings": "array"
+      }
+    },
+    "/api/fund_names": {
+      "standard": {
+        "fund_names": "object",
+        "fund_names.{fund_code}": "string"
+      }
+    }
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/actual_fills": {
+      "post": {
+        "operationId": "record_actual_fill_api_actual_fills_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActualFillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        }
+      }
+    },
+    "/api/analyze": {
+      "post": {
+        "operationId": "analyze_portfolio_api_analyze_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalysisRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        }
+      }
+    },
+    "/api/backtest_strategies": {
+      "post": {
+        "operationId": "run_strategy_backtests_api_backtest_strategies_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrategyBacktestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        }
+      }
+    },
+    "/api/current_recommendation": {
+      "post": {
+        "operationId": "get_current_recommendation_api_current_recommendation_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CurrentRecommendationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        }
+      }
+    },
+    "/api/fund_names": {
+      "post": {
+        "operationId": "resolve_fund_names_api_fund_names_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FundNamesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        }
+      }
+    }
+  }
+}

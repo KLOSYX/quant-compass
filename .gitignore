@@ -29,8 +29,14 @@ yarn-error.log
 backend/static/
 backend/data/*.sqlite3
 /quant-compass-investment-plan-*.html
-docs/
 .codex
+
+# Versioned engineering docs and local drafts
+/docs/*
+!/docs/harness/
+!/docs/adr/
+!/docs/contracts/
+/docs/superpowers/
 
 # IDEs
 .idea/

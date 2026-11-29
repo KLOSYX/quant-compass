@@ -2,8 +2,8 @@ from typing import Dict, List, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
-from fastapi import HTTPException
 
+from core.errors import InvalidInputError
 from core.validation import finite_number, non_negative_number
 
 
@@ -74,26 +74,21 @@ def validate_weight_universe(
     }
     unknown_positive_assets = sorted(set(parsed) - set(columns))
     if unknown_positive_assets:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "weights contain assets outside the current analysis universe: "
-                + ", ".join(unknown_positive_assets)
-            ),
+        raise InvalidInputError(
+            "weights contain assets outside the current analysis universe: "
+            + ", ".join(unknown_positive_assets)
         )
 
     if any(value < 0 for value in parsed.values()):
-        raise HTTPException(status_code=400, detail="weights must be non-negative")
+        raise InvalidInputError("weights must be non-negative")
     available_positive_weight = sum(parsed.values())
     if available_positive_weight <= 1e-12:
-        raise HTTPException(
-            status_code=400,
-            detail="weights must allocate positive weight to at least one available asset",
+        raise InvalidInputError(
+            "weights must allocate positive weight to at least one available asset"
         )
     if abs(available_positive_weight - 1.0) > 1e-6:
-        raise HTTPException(
-            status_code=400,
-            detail=f"weights must sum to 1 (received {available_positive_weight:.8f})",
+        raise InvalidInputError(
+            f"weights must sum to 1 (received {available_positive_weight:.8f})"
         )
 
 

@@ -5,10 +5,10 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import pytest
-from fastapi import HTTPException
 
 from core.backtest import backtest_fixed_target
 from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
+from core.errors import InvalidInputError
 from core.portfolio import decompose_selected_weights
 from core.risk import estimate_account_risk
 
@@ -172,16 +172,16 @@ def test_solver_failure_retains_buy_plan():
 
 
 @pytest.mark.parametrize(
-    "weights",
+    ("weights", "error"),
     [
-        {"A": 0.6, "B": 0.2},
-        {"A": 1.2, "B": -0.2},
-        {"A": 1, "outside": 0},
-        {"A": float("nan")},
+        ({"A": 0.6, "B": 0.2}, InvalidInputError),
+        ({"A": 1.2, "B": -0.2}, InvalidInputError),
+        ({"A": 1, "outside": 0}, InvalidInputError),
+        ({"A": float("nan")}, ValueError),
     ],
 )
-def test_invalid_complete_weights_are_rejected_without_normalization(weights):
-    with pytest.raises((HTTPException, ValueError)):
+def test_invalid_complete_weights_are_rejected_without_normalization(weights, error):
+    with pytest.raises(error):
         decompose_selected_weights(weights, ["A", "B"])
 
 

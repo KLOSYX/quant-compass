@@ -1,0 +1,14 @@
+{
+  "backend/api/routes.py": 1443,
+  "backend/core/backtest.py": 711,
+  "backend/core/data.py": 1081,
+  "backend/core/decision.py": 755,
+  "backend/core/execution.py": 658,
+  "backend/core/execution_optimizer.py": 794,
+  "backend/core/walk_forward.py": 993,
+  "backend/tests/test_batch1_audit_regressions.py": 1159,
+  "backend/tests/test_batch2_audit_regressions.py": 2370,
+  "frontend/src/App.css": 1542,
+  "frontend/src/PortfolioOptimizer.js": 1544,
+  "frontend/src/i18n/translations.js": 790
+}
