@@ -1,7 +1,8 @@
 # Sprint Contract — P2 财务不变量属性测试与离线浏览器 E2E 闭环
 
-- 状态：`Ready`
-- 基线提交：待前置依赖提交后锁定（基于 `5ceeaee`） · 负责人：`Planner (Coordinator)` / `Generator (property-engineer + e2e-engineer)` / `Evaluator (verifier)`
+- 状态：`Accepted`
+- 基线提交：`e5c1bd6` · 负责人：`Planner (Coordinator)` / `Generator (property-engineer + e2e-engineer)` / `Evaluator (verifier)`
+- 验收记录：主工作区零跳过 `pwsh -NoProfile -File scripts/verify.ps1 -WithE2E` 退出码 `0`（卫生 5/5、Ruff 68 文件、后端 338 项含 `hypothesis==6.170.24` 9 项属性测试、前端 Jest 38 项、生产构建、Chromium E2E 4/4 PASS）；过程中 E1/E4 真实暴露并经方案 A 补齐前端总交易费用展示、双语 HTML 总费用与 `fund_advice[].executable_weight` 权威权重字段。
 - 关联规范与量表：[AGENTS.md](../../AGENTS.md)、[ALGORITHM_DESIGN.md](../../ALGORITHM_DESIGN.md)、[Harness README](../harness/README.md)、[Evaluator Rubric](../harness/EVALUATOR_RUBRIC.md)
 
 ## 目标与范围

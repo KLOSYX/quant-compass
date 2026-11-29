@@ -3,6 +3,25 @@ import { render, screen } from '@testing-library/react';
 import MonthlyRecommendation from './MonthlyRecommendation';
 import { LanguageProvider } from './LanguageContext';
 
+afterEach(() => localStorage.removeItem('appLanguage'));
+
+test.each([
+    ['zh', 9.950199, '总交易费用: ¥9.95'],
+    ['en', 9.950199, 'Total Transaction Fees: ¥9.95'],
+    ['en', 0, 'Total Transaction Fees: ¥0.00'],
+    ['en', undefined, 'Total Transaction Fees: —']
+])('displays the API fee total in the %s monthly summary (%s)', (language, transactionFees, expected) => {
+    localStorage.setItem('appLanguage', language);
+    const result = {
+        monthly_budget: 100,
+        recommended_monthly_investment: 80,
+        transaction_fees: transactionFees,
+        fund_advice: [{ code: 'A', name: 'Planned fund', action: 'Buy', amount: 80, buy_fee: 2 }]
+    };
+    render(<LanguageProvider><MonthlyRecommendation recommendationResult={result} onExport={() => {}} /></LanguageProvider>);
+    expect(screen.getByText(expected)).toBeInTheDocument();
+});
+
 test('keeps pending proceeds and available cash as separate recommendation rows', () => {
     const result = {
         monthly_budget: 100, recommended_monthly_investment: 0,

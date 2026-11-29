@@ -142,3 +142,94 @@ def build_fund_advice(
         )
 
     return fund_advice
+
+
+def finalize_fund_advice(
+    fund_advice,
+    execution,
+    *,
+    include_risk_free,
+    current_cash,
+    opening_pending,
+    projected_wealth,
+):
+    """Add the account rows and express each holding as a share of projected wealth."""
+    rows = list(fund_advice)
+    if include_risk_free:
+        current = execution.current_risk_free
+        target = execution.target_risk_free
+        after = execution.risk_free_after
+        if after > current + 1e-9:
+            action, reason = "Buy", "剩余流动性转入货基"
+        elif after + 1e-9 < current:
+            action, reason = "Sell", "赎回货基补充调仓资金"
+        else:
+            action, reason = "Hold", "非风险仓位平衡"
+        rows.append(
+            {
+                "code": "RiskFree",
+                "name": "无风险资产 (货基)",
+                "current_holding": current,
+                "target_holding": target,
+                "executable_holding": after,
+                "ideal_holding": target,
+                "gap": target - current,
+                "action": action,
+                "amount": execution.risk_free_gross_sell
+                or execution.risk_free_gross_buy,
+                "reason": reason,
+            }
+        )
+
+    cash_after = execution.cash_after
+    if cash_after > current_cash + 1e-9:
+        action, reason = (
+            "存入",
+            "保留现金；额度恢复、卖出款到账或下月新增资金时重新计算",
+        )
+    elif cash_after + 1e-9 < current_cash:
+        action, reason = "取用", "调仓使用现金"
+    else:
+        action, reason = "持有", "现金余额平衡"
+    rows.append(
+        {
+            "code": "Cash",
+            "name": "现金",
+            "current_holding": current_cash,
+            "target_holding": execution.target_cash,
+            "executable_holding": cash_after,
+            "ideal_holding": execution.target_cash,
+            "gap": execution.target_cash - current_cash,
+            "action": action,
+            "amount": abs(cash_after - current_cash),
+            "reason": reason,
+        }
+    )
+
+    ending_pending = float(execution.pending_sale_proceeds)
+    if ending_pending > 0 or opening_pending > 0:
+        pending_change = ending_pending - opening_pending
+        rows.append(
+            {
+                "code": "PendingCash",
+                "name": "待到账卖出款",
+                "current_holding": float(opening_pending),
+                "target_holding": 0.0,
+                "executable_holding": ending_pending,
+                "ideal_holding": 0.0,
+                "gap": pending_change,
+                "action": "Hold",
+                "amount": pending_change,
+                "reason": "到账后更新现金余额并重新计算；不计入本次可用现金或现金底线",
+            }
+        )
+
+    return [
+        {
+            **row,
+            "executable_weight": float(row["executable_holding"]) / projected_wealth
+            if projected_wealth > 0
+            else 0.0,
+        }
+        for row in rows
+    ]

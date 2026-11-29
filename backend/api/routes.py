@@ -7,7 +7,11 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 
-from api.presentation import build_fund_advice, _unspent_reason_label
+from api.presentation import (
+    build_fund_advice,
+    finalize_fund_advice,
+    _unspent_reason_label,
+)
 from api.models import (
     ActualFillRequest,
     AnalysisRequest,
@@ -925,94 +929,6 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             allocation_diagnostics.get("unspent_reason")
         )
 
-        fund_advice = build_fund_advice(
-            execution,
-            unique_fund_codes,
-            fund_names,
-            fund_monthly_limits,
-            allocation_unspent_reasons,
-            allocation_diagnostics,
-        )
-
-        # 3. Simulate non-risky sleeve after risky-fund trades.
-        total_sell_net_proceeds = execution.total_net_sell_proceeds
-        reusable_sale_proceeds = execution.reused_sale_proceeds
-        cash_after_risky = execution.cash_after
-        risk_free_after_trades = execution.risk_free_after
-
-        if can_use_risk_free_asset:
-            risk_free_trade_amount = (
-                execution.risk_free_gross_sell or execution.risk_free_gross_buy
-            )
-            if risk_free_after_trades > risk_free_balance + 1e-9:
-                risk_free_action = "Buy"
-                risk_free_reason = "剩余流动性转入货基"
-            elif risk_free_after_trades + 1e-9 < risk_free_balance:
-                risk_free_action = "Sell"
-                risk_free_reason = "赎回货基补充调仓资金"
-            else:
-                risk_free_action = "Hold"
-                risk_free_reason = "非风险仓位平衡"
-
-            fund_advice.append(
-                {
-                    "code": "RiskFree",
-                    "name": "无风险资产 (货基)",
-                    "current_holding": risk_free_balance,
-                    "target_holding": target_risk_free_value,
-                    "executable_holding": risk_free_after_trades,
-                    "ideal_holding": target_risk_free_value,
-                    "gap": target_risk_free_value - risk_free_balance,
-                    "action": risk_free_action,
-                    "amount": risk_free_trade_amount,
-                    "reason": risk_free_reason,
-                }
-            )
-
-        cash_trade_amount = abs(cash_after_risky - current_cash)
-        if cash_after_risky > current_cash + 1e-9:
-            cash_action = "存入"
-            cash_reason = "保留现金；额度恢复、卖出款到账或下月新增资金时重新计算"
-        elif cash_after_risky + 1e-9 < current_cash:
-            cash_action = "取用"
-            cash_reason = "调仓使用现金"
-        else:
-            cash_action = "持有"
-            cash_reason = "现金余额平衡"
-
-        fund_advice.append(
-            {
-                "code": "Cash",
-                "name": "现金",
-                "current_holding": current_cash,
-                "target_holding": target_cash_value,
-                "executable_holding": cash_after_risky,
-                "ideal_holding": target_cash_value,
-                "gap": target_cash_value - current_cash,
-                "action": cash_action,
-                "amount": cash_trade_amount,
-                "reason": cash_reason,
-            }
-        )
-
-        if execution.pending_sale_proceeds > 0 or request.pending_sale_proceeds > 0:
-            opening_pending = float(request.pending_sale_proceeds)
-            ending_pending = float(execution.pending_sale_proceeds)
-            period_pending_change = ending_pending - opening_pending
-            fund_advice.append(
-                {
-                    "code": "PendingCash",
-                    "name": "待到账卖出款",
-                    "current_holding": opening_pending,
-                    "target_holding": 0.0,
-                    "executable_holding": ending_pending,
-                    "ideal_holding": 0.0,
-                    "gap": period_pending_change,
-                    "action": "Hold",
-                    "amount": period_pending_change,
-                    "reason": "到账后更新现金余额并重新计算；不计入本次可用现金或现金底线",
-                }
-            )
         current_asset_values = dict(equity_holdings)
         if can_use_risk_free_asset and risk_free_balance > 0:
             current_asset_values["RiskFree"] = risk_free_balance
@@ -1061,6 +977,21 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             sum(projected_assets.values())
             + execution.cash_after
             + execution.pending_sale_proceeds
+        )
+        fund_advice = finalize_fund_advice(
+            build_fund_advice(
+                execution,
+                unique_fund_codes,
+                fund_names,
+                fund_monthly_limits,
+                allocation_unspent_reasons,
+                allocation_diagnostics,
+            ),
+            execution,
+            include_risk_free=can_use_risk_free_asset,
+            current_cash=current_cash,
+            opening_pending=request.pending_sale_proceeds,
+            projected_wealth=projected_wealth,
         )
         projected_exposures = calculate_exposure_metrics(
             projected_assets,
@@ -1192,8 +1123,8 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             "gap": gap,
             "recommended_monthly_investment": recommended_monthly_investment,
             "execution_allocation": allocation_diagnostics,
-            "total_sell_net_proceeds": total_sell_net_proceeds,
-            "reused_sale_proceeds": reusable_sale_proceeds,
+            "total_sell_net_proceeds": execution.total_net_sell_proceeds,
+            "reused_sale_proceeds": execution.reused_sale_proceeds,
             "monthly_budget": request.monthly_budget,
             "latest_nav": None if data_unavailable else latest_nav,
             "fallback_used": target_only_fallback,

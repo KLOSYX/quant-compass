@@ -1,3 +1,5 @@
+param([switch]$WithE2E)
+
 $ErrorActionPreference = 'Stop'
 # Handle native failures explicitly in Windows PowerShell and PowerShell 7.
 $PSNativeCommandUseErrorActionPreference = $false
@@ -17,8 +19,8 @@ try {
     Invoke-Check python @('scripts/check_repo_hygiene.py')
 
     Write-Host '== Ruff lint and format =='
-    $ruffArgs = @('check', '--isolated', '--select', 'E4,E7,E9,F', 'backend/', 'scripts/')
-    $formatArgs = @('format', '--isolated', '--check', 'backend/', 'scripts/')
+    $ruffArgs = @('check', '--isolated', '--select', 'E4,E7,E9,F', 'backend/', 'scripts/', 'e2e/')
+    $formatArgs = @('format', '--isolated', '--check', 'backend/', 'scripts/', 'e2e/')
     if (Get-Command ruff -CommandType Application -ErrorAction SilentlyContinue) {
         Invoke-Check ruff $ruffArgs
         Invoke-Check ruff $formatArgs
@@ -53,6 +55,11 @@ try {
         Invoke-Check $npm @('run', 'build')
     } finally {
         Pop-Location
+    }
+
+    if ($WithE2E) {
+        Write-Host '== Chromium E2E =='
+        Invoke-Check uv @('run', '--project', 'backend', '--locked', '--extra', 'test', '--extra', 'e2e', 'python', '-m', 'pytest', 'e2e/test_golden_journeys.py')
     }
 } finally {
     Pop-Location

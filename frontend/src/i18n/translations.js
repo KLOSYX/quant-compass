@@ -351,6 +351,7 @@ export const translations = {
         target_risk_exposure: '目标风险资产暴露',
         suggested_monthly: '建议本月投入',
         suggested_buy_total: '建议买入总额',
+        total_transaction_fees: '总交易费用',
         monthly_budget_label: '月预算',
         table_fund: '基金',
         table_action: '动作',
@@ -365,7 +366,6 @@ export const translations = {
         action_hold: '持有',
         action_deposit: '存入',
         action_withdraw: '取用',
-
         // Value Investing
         vi_title: '价值投资筛选器',
         max_pe: '最大市盈率 (PE)',
@@ -744,6 +744,7 @@ export const translations = {
         target_risk_exposure: 'Target Risk-Asset Exposure',
         suggested_monthly: 'Suggested Monthly Inv.',
         suggested_buy_total: 'Suggested Buy Total',
+        total_transaction_fees: 'Total Transaction Fees',
         monthly_budget_label: 'Monthly Budget',
         table_fund: 'Fund',
         table_action: 'Action',
@@ -758,7 +759,6 @@ export const translations = {
         action_hold: 'Hold',
         action_deposit: 'Deposit',
         action_withdraw: 'Withdraw',
-
         // Value Investing
         vi_title: 'Value Investing Screener',
         max_pe: 'Max P/E Ratio',

@@ -1491,6 +1491,7 @@
         "fund_advice[].code": "string",
         "fund_advice[].current_holding": "number",
         "fund_advice[].executable_holding": "number",
+        "fund_advice[].executable_weight": "number",
         "fund_advice[].execution_role": "string",
         "fund_advice[].gap": "number",
         "fund_advice[].ideal_holding": "number",

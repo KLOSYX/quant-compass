@@ -6,6 +6,7 @@ import { formatPercentValue, getAllocationSignalLabel, getAdviceActionMeta } fro
 export default function MonthlyRecommendation({ recommendationResult, onExport }) {
     const { t } = useLanguage();
     if (!recommendationResult) return null;
+    const transactionFees = recommendationResult.transaction_fees;
     return (
         <section className="workspace-section recommendation-section">
     <div className="recommendation-card">
@@ -47,6 +48,9 @@ export default function MonthlyRecommendation({ recommendationResult, onExport }
             <div className="recommendation-stat">
                 <div className="recommendation-stat-label">{t('monthly_budget_label')}</div>
                 <div className="recommendation-stat-value text-slate-400">¥{recommendationResult.monthly_budget}</div>
+                <div className="text-xs text-slate-400 mt-1">
+                    {t('total_transaction_fees')}: {Number.isFinite(transactionFees) ? `¥${transactionFees.toFixed(2)}` : '—'}
+                </div>
             </div>
         </div>
 

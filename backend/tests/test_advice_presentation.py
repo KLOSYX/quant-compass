@@ -1,11 +1,17 @@
 """Advice rendering must preserve each fund's independent execution state."""
 
+from contextlib import nullcontext
 from dataclasses import replace
+from unittest.mock import Mock
 
+import pandas as pd
 import pytest
+from fastapi.testclient import TestClient
 
+from api import routes
 from api.presentation import build_fund_advice
 from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
+from main import app
 
 
 def reserve_repair_plan():
@@ -66,3 +72,55 @@ def test_reserve_repair_row_does_not_inherit_previous_funds_limit_flag():
     assert advice[0]["limit_applied"] is True
     assert advice[1]["action"] == "Sell"
     assert advice[1]["limit_applied"] is False
+
+
+@pytest.mark.parametrize("funded", [True, False], ids=["all-buckets", "zero-wealth"])
+def test_current_recommendation_reports_executable_weights(monkeypatch, funded):
+    nav = pd.DataFrame(
+        {"A": [1.0], "RiskFree": [1.0]}, index=[pd.Timestamp("2025-06-30")]
+    )
+    monkeypatch.setattr(
+        routes, "get_fund_data", lambda *args: (nav, {"A": "Fund A"}, [])
+    )
+    store = Mock()
+    store.save_decision.return_value = "offline-decision"
+    monkeypatch.setattr(routes, "default_audit_store", lambda: nullcontext(store))
+    request = {
+        "fund_codes": ["A"],
+        "weights": {"A": 0.5, "RiskFree": 0.5},
+        "monthly_budget": 0,
+        "rebalance_enabled": False,
+    }
+    if funded:
+        request.update(
+            current_holdings={"A": 300, "RiskFree": 400},
+            current_cash=150,
+            pending_sale_proceeds=100,
+            monthly_budget=200,
+            minimum_cash_reserve=50,
+            buy_fee={"A": 0.01},
+        )
+
+    with TestClient(app) as client:
+        response = client.post("/api/current_recommendation", json=request)
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    wealth = result["projected_total_wealth"]
+    rows = result["fund_advice"]
+    assert [row["code"] for row in rows] == ["A", "RiskFree", "Cash"] + (
+        ["PendingCash"] if funded else []
+    )
+    if funded:
+        assert result["transaction_fees"] > 0
+        assert wealth == pytest.approx(1150 - result["transaction_fees"])
+        assert all(row["executable_holding"] > 0 for row in rows)
+        assert sum(row["executable_weight"] for row in rows) == pytest.approx(
+            1.0, abs=1e-12, rel=0
+        )
+    else:
+        assert wealth == 0
+    for row in rows:
+        expected = row["executable_holding"] / wealth if funded else 0.0
+        assert type(row["executable_weight"]) is float
+        assert row["executable_weight"] == expected

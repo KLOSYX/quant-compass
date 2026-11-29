@@ -24,6 +24,49 @@ const options = {
     }
 };
 
+test.each([
+    ['zh', '总交易费用: ¥46.18', '执行后权重', '执行后类别占比'],
+    ['en', 'Total Transaction Fees: CN¥46.18', 'Post-trade Weight', 'Post-trade Category Share']
+])('exports the API fees and reported weights in %s', (language, fees, assetHeader, categoryHeader) => {
+    const html = createPortfolioReportHtml({
+        ...options,
+        language,
+        recommendationResult: {
+            ...options.recommendationResult,
+            transaction_fees: 46.18468,
+            projected_total_wealth: 20000,
+            projected_category_exposures: { equity: 0.5142 },
+            fund_advice: [
+                { ...options.recommendationResult.fund_advice[0], executable_weight: 0.5142 },
+                { code: 'Cash', name: 'Cash', action: 'Hold', amount: 0, executable_holding: 0, executable_weight: 0 },
+                { code: 'PendingCash', name: 'Pending proceeds', action: 'Hold', amount: 0, executable_holding: 200 }
+            ]
+        }
+    });
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    const summary = [...document.querySelectorAll('.summary .pill')].map(pill => pill.textContent);
+    expect(summary).toContain(fees);
+    const tables = [...document.querySelectorAll('table')];
+    const plan = tables.find(table => [...table.tHead.rows[0].cells].some(cell => cell.textContent === assetHeader));
+    const index = [...plan.tHead.rows[0].cells].findIndex(cell => cell.textContent === assetHeader);
+    expect([...plan.tBodies[0].rows].map(row => row.cells[index].textContent)).toEqual(['51.42%', '0.00%', '—']);
+    const categoryTable = tables.find(table => [...table.tHead.rows[0].cells].some(cell => cell.textContent === categoryHeader));
+    expect(categoryTable.tBodies[0].rows[0].lastElementChild.textContent).toBe('51.42%');
+});
+
+test('keeps the category exposure distinct when the response has no per-asset weight', () => {
+    const html = createPortfolioReportHtml({
+        ...options,
+        recommendationResult: {
+            ...options.recommendationResult,
+            projected_total_wealth: 20000,
+            projected_category_exposures: { equity: 0.54 }
+        }
+    });
+    expect(html).toContain('执行后类别占比');
+    expect(html).not.toContain('执行后权重');
+});
+
 test('creates self-contained escaped report with category exposures', () => {
     const html = createPortfolioReportHtml(options);
     expect(html).toContain('<!doctype html>');
