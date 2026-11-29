@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MessageSquare, X, Send, Square, Trash2 } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { buildAgentContext, stages } from './AgentContextBuilder';
@@ -20,7 +20,7 @@ export default function AgentDrawer({workbench}) {
     const context = buildAgentContext({...workbench, language});
     if (scope !== 'auto') context.stage = scope;
     const label = key => t('agent_' + key);
-    function close() { setOpen(false); trigger.current?.focus(); }
+    const close = useCallback(() => { setOpen(false); trigger.current?.focus(); }, []);
 
     useEffect(() => {
         if (!open) return undefined;
@@ -30,18 +30,26 @@ export default function AgentDrawer({workbench}) {
         agentRequest('/status', 'GET', undefined, controller.signal).then(response => response.json())
             .then(result => { if (!controller.signal.aborted) setStatus(result); })
             .catch(() => { if (!controller.signal.aborted) setStatus({error: true}); });
-        return () => controller.abort();
-    }, [open, attempt]);
-
-    function keyboard(event) {
-        if (event.key === 'Escape') { event.preventDefault(); close(); }
-        if (event.key !== 'Tab') return;
-        const focusable = [...dialog.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select,textarea,summary,[tabindex="0"]')]
-            .filter(element => !element.closest('details:not([open])') || element.tagName === 'SUMMARY');
-        const first = focusable[0], last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-        if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    }
+        function keyboard(event) {
+            if (event.key === 'Escape') { event.preventDefault(); close(); return; }
+            if (event.key !== 'Tab') return;
+            const focusable = [...dialog.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select,textarea,summary,[tabindex="0"]')]
+                .filter(element => !element.closest('details:not([open])') || element.tagName === 'SUMMARY');
+            const first = focusable[0], last = focusable[focusable.length - 1];
+            if (!dialog.current.contains(document.activeElement)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first)?.focus();
+                return;
+            }
+            if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+            if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+        }
+        document.addEventListener('keydown', keyboard);
+        return () => {
+            controller.abort();
+            document.removeEventListener('keydown', keyboard);
+        };
+    }, [open, attempt, close]);
 
     const enabled = Boolean(status?.enabled && status?.configured);
     const canSend = enabled && consent && text.trim() && [...text.trim()].length <= 4000
@@ -49,6 +57,7 @@ export default function AgentDrawer({workbench}) {
     function submit(event) {
         event.preventDefault();
         if (!canSend) return;
+        input.current?.focus();
         conversation.send(text, context, consent);
         setText('');
     }
@@ -59,7 +68,7 @@ export default function AgentDrawer({workbench}) {
         </button>
         {open && <div className="agent-overlay" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
             <section className="agent-drawer" id="workbench-agent" role="dialog" aria-modal="true"
-                aria-labelledby="agent-title" ref={dialog} onKeyDown={keyboard}>
+                aria-labelledby="agent-title" ref={dialog}>
                 <header className="agent-head"><div><MessageSquare size={20} aria-hidden="true"/><h2 id="agent-title">{label('title')}</h2></div>
                     <button ref={closeButton} type="button" aria-label={label('close')} onClick={close}><X size={21}/></button></header>
                 <div className="agent-body">

@@ -226,7 +226,8 @@ def test_readonly_sections_legacy_reconciliation_and_history(
     assert (
         fills["count"] == 5
         and fills["truncated"]
-        and [r["fees"] for r in fills["items"]] == [4, 3, 2]
+        and [r["fees"] for r in fills["items"]] == [None, 4, 3]
+        and fills["latest_filled_at"].startswith("2026-11-29")
     )
     assert "actual_fills" not in history.model_data["records"][0]
     comparing = HISTORY_TOOL.execute(
@@ -493,3 +494,7 @@ def test_fallback_or_pending_replays_keep_cash_and_trades_auditable(
             )
     if case == "solver":
         assert failed.called
+        for side in ("baseline", "scenario"):
+            for output in (trial.data, trial.model_data):
+                assert output[side]["fallback_used"] is True
+                assert output[side]["allocation_status"] == "fallback_solver_failure"

@@ -107,7 +107,25 @@ def _reconcile(context, args):
         if section in brief:
             value = dict(brief[section])
             rows = value["rows"]
-            value["rows"] = [row for row in rows if row["code"] in visible]
+            allowed = (
+                (
+                    "code",
+                    "bucket",
+                    "gross_buy",
+                    "net_buy",
+                    "buy_fee",
+                    "gross_sell",
+                    "net_sale_proceeds",
+                    "sell_fee",
+                )
+                if section == "fees"
+                else ("code", "bucket", "target_deviation")
+            )
+            value["rows"] = [
+                {key: row[key] for key in allowed}
+                for row in rows
+                if row["code"] in visible
+            ]
             value["row_count"] = len(rows)
             value["omitted_count"] = len(rows) - len(value["rows"])
             for field in ("target_deviations", "group_target_deviations"):

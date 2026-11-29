@@ -3,7 +3,9 @@
 import json
 import math
 from dataclasses import dataclass, fields, replace
+from functools import lru_cache
 from pathlib import Path
+from zoneinfo import ZoneInfo, available_timezones
 
 import pandas as pd
 
@@ -144,9 +146,33 @@ def _number_map(raw, *, maximum=None):
     }
 
 
+@lru_cache(maxsize=16)
+def _observed_zone(iso_stamps):
+    # V1 stores ISO offsets, not the zone name. A pandas DatetimeIndex needs a
+    # single zone. Accept it only if every original instant and local time agree.
+    stamps = tuple(_timestamp(value) for value in iso_stamps)
+    utc = pd.DatetimeIndex([stamp.tz_convert("UTC") for stamp in stamps])
+    local = pd.DatetimeIndex([stamp.tz_localize(None) for stamp in stamps])
+    for name in sorted(available_timezones()):
+        zone = ZoneInfo(name)
+        if (utc.tz_convert(zone).tz_localize(None) == local).all():
+            return zone
+    raise ReplayError(
+        "REPLAY_UNAVAILABLE", "The recorded time offsets could not be restored."
+    )
+
+
 def _series(raw):
     obj = _object(raw, {"index", "values", "name"})
-    index = pd.DatetimeIndex([_timestamp(item) for item in _list(obj["index"])])
+    stamps = tuple(_timestamp(item) for item in _list(obj["index"]))
+    offsets = {stamp.utcoffset() for stamp in stamps}
+    if len(offsets) > 1:
+        if None in offsets:
+            _invalid()
+        zone = _observed_zone(tuple(obj["index"]))
+        index = pd.DatetimeIndex([stamp.tz_convert(zone) for stamp in stamps])
+    else:
+        index = pd.DatetimeIndex(stamps)
     if index.has_duplicates or not index.is_monotonic_increasing:
         _invalid()
     values = [_number(item, minimum=0) for item in _list(obj["values"])]

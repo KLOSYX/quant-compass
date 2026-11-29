@@ -1,4 +1,5 @@
 const labels = {
+    allocationFallback: ['已使用备用分配方案', 'Fallback allocation used'],
     open: ['工作台助手', 'Workbench assistant'], close: ['关闭助手', 'Close assistant'],
     title: ['工作台助手', 'Workbench assistant'], topic: ['提问范围', 'Question context'],
     assets: ['资产配置', 'Assets'], frontier: ['有效前沿', 'Frontier'], holdings_budget: ['持仓与预算', 'Holdings and budget'],

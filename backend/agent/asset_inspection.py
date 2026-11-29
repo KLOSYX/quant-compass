@@ -133,6 +133,18 @@ def _observations(plan, code):
     return series, item.source, None
 
 
+def _daily_returns(series):
+    """Use adjacent observed days or Friday–Monday closes, skipping unknown gaps."""
+    starts, ends = series.index[:-1], series.index[1:]
+    days = (ends - starts).days
+    adjacent = (days == 1) | ((days == 3) & (starts.weekday == 4) & (ends.weekday == 0))
+    returns = pd.Series(
+        series.pct_change(fill_method=None).iloc[1:].to_numpy(),
+        index=pd.MultiIndex.from_arrays([starts, ends]),
+    )
+    return returns[adjacent]
+
+
 def _window_metric(metric, observations, peer, start, end):
     prior = observations.loc[:start]
     if prior.empty:
@@ -144,26 +156,15 @@ def _window_metric(metric, observations, peer, start, end):
         return float(values.iloc[-1] / values.iloc[0] - 1), None
     if metric == "drawdown":
         return float(calculate_nav_max_drawdown(values)), None
-    # A regular weekly or monthly observation is not a daily return.
-    if not (values.index.to_series().diff() == pd.Timedelta(days=1)).any():
-        return None, "daily_observations_unavailable"
-    returns = values.pct_change(fill_method=None).dropna()
+    returns = _daily_returns(values)
+    if len(returns) < 2:
+        return None, "insufficient_daily_observations"
     if metric == "volatility":
-        if len(returns) < 2:
-            return None, "insufficient_observations"
         return float(returns.std(ddof=1) * math.sqrt(252)), None
     if peer is None or peer.loc[:start].empty:
         return None, "insufficient_comparison_history"
-
-    # Use returns covering the same observation intervals in both assets.
-    def intervals(series):
-        return pd.Series(
-            series.pct_change().iloc[1:].to_numpy(),
-            index=pd.MultiIndex.from_arrays([series.index[:-1], series.index[1:]]),
-        )
-
     aligned = pd.concat(
-        [intervals(values), intervals(peer.loc[:end])], axis=1, join="inner"
+        [returns, _daily_returns(peer.loc[:end])], axis=1, join="inner"
     ).dropna()
     if len(aligned) < 2:
         return None, "insufficient_joint_observations"

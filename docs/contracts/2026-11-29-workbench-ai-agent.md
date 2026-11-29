@@ -9,7 +9,8 @@
 
 从资产配置、有效前沿、持仓预算、本月建议和回测打开同一抽屉，解释当前工作台、对账已生成方案、在确认目标下做同截点试算、查询池内标的、对比历史方案与实际成交。模型负责叙述，当月计划、对账和试算来自本地确定性逻辑。首版采用单进程、本机工作台、每浏览器工作台一个活动对话、`client.beta.agents` 托管编排和 `environment={"type":"none"}`。
 
-- P0 仅写本契约。P1/P2 允许修改 `backend/{pyproject.toml,uv.lock,main.py}`、`backend/api/{routes.py,agent_routes.py,agent_models.py,recommendation_summary.py,presentation.py}`、`backend/agent/`、`backend/core/{audit_store.py,decision_replay.py,recommendation_summary.py}`、`backend/tests/`、`frontend/src/PortfolioOptimizer.js`、`frontend/src/components/agent/`、`frontend/src/i18n/agentTranslations.js`、`frontend/src/styles/agent.css`、`e2e/`、部署文档及本契约。若 A3 固化隐蔽反例，允许在 Evaluator Rubric 追加证据入口。
+- P0 仅写本契约。P1/P2 允许修改 `backend/{pyproject.toml,uv.lock,main.py}`、`backend/api/{routes.py,agent_routes.py,agent_models.py,recommendation_summary.py,presentation.py}`、`backend/agent/`、`backend/core/{audit_store.py,decision_replay.py,recommendation_summary.py}`、`backend/tests/`、`frontend/package.json`、`frontend/src/LanguageContext.js`、`frontend/src/PortfolioOptimizer.js`、`frontend/src/components/agent/`、`frontend/src/i18n/agentTranslations.js`、`frontend/src/styles/agent.css`、`e2e/`、部署文档及本契约。若 A3 固化隐蔽反例，允许在 Evaluator Rubric 追加证据入口。
+- `frontend/package.json` 仅允许设置 `jest.testMatch`，复用两套统一门禁已有的 `**/src/**/__tests__/**/*.{js,jsx,ts,tsx}` 与 `**/src/**/*.{spec,test}.{js,jsx,ts,tsx}`。这样在含点目录的 Windows worktree 中，直接运行 `npm test` 也按门禁规则发现测试。可用 `--listTests --watchAll=false --runInBand` 分别对默认配置和显式门禁参数核对完整测试路径集合。前端依赖、npm scripts 和锁文件均在此次授权之外。
 - P1 依赖允许变更限定为新增 `openai==3.60.0`、将唯一冲突的现有直接固定项 `idna==3.10` 改为已验证的 `idna==3.18`，以及同步 SDK 新增的纯传递依赖和对应锁文件元数据。保持其余所有已锁定包的版本，特别是科学计算 `numpy`、`pandas`、`scipy`，行情与网络 `akshare`、`requests`、`aiohttp`、`yarl`、`anyio`，Web 框架 `fastapi`、`pydantic`、`starlette`、`uvicorn` 和现有测试传输 `httpx`。锁文件若出现上述范围外的版本变动，先核对依赖差异并更新契约。
 - Out-of-scope 包括修改策略、收益预测口径、交易规划规则、确认目标、改写主工作台或表单、下单、记成交、全市场选品、云端沙箱、任意文件/SQL/URL、远程 MCP、多厂商适配和 Responses API 回退。沿用既有本机部署，首版不扩展为远程账户服务。
 - 真实数据发送须在抽屉说明托管留存边界后由用户同意并主动发消息。每轮只发用户问题、语言/阶段/新鲜度的必要提示和按需选择的工具摘要。默认从合成数据联调。密钥、完整持仓、完整净值、原始审计载荷、浏览器会话令牌及数据库路径留在本地。日志只保留脱敏事件种类、耗时与错误码。模型输出及工具文本以数据安全渲染。`none` 禁用执行环境，OpenAI 仍保存会话，Agents API 当前为美国数据驻留且不支持 ZDR。 [官方留存说明](https://developers.openai.com/api/docs/guides/agents-api/overview)
@@ -225,7 +226,7 @@ HTTP 失败统一 `{error:{code:string,message:string,retryable:boolean},session
 
 ## 前端快照与过期计划
 
-`PortfolioOptimizer` 仅传已有状态及截止标识，独立 `AgentContextBuilder` 将其转换为下表的严格 `workbench_context`。该对象仅发给本机后端，发送前按 UTF-8 请求上限检查。组件从资产页起始即挂载，在建议或回测未生成时也能使用。页面默认阶段取已完成的最新状态（回测、建议、持仓预算、前沿、资产），抽屉允许选择当前上下文节，快捷问题只填问题框，发送仍由用户主动触发。独立 `agentTranslations.js` 提供 `zh`、`en`，不必修改全站语言上下文或全站翻译表。悬浮按钮、抽屉与样式集中在 Agent 模块。
+`PortfolioOptimizer` 仅传已有状态及截止标识，独立 `AgentContextBuilder` 将其转换为下表的严格 `workbench_context`。该对象仅发给本机后端，发送前按 UTF-8 请求上限检查。组件从资产页起始即挂载，在建议或回测未生成时也能使用。页面默认阶段取已完成的最新状态（回测、建议、持仓预算、前沿、资产），抽屉允许选择当前上下文节，快捷问题只填问题框，发送仍由用户主动触发。独立 `agentTranslations.js` 提供 `zh`、`en` 的 `agent_` 前缀键。`frontend/src/LanguageContext.js` 仅允许在现有 `t(key)` 中接入该词典，供抽屉和工具卡共用。Agent 键须与全站键互斥，原有译文及缺键回显、语言切换和持久化行为沿用现有约定。`translations.js` 维持零增长。悬浮按钮、抽屉与样式集中在 Agent 模块。
 
 | 必填字段 | 形状与来源 |
 | --- | --- |

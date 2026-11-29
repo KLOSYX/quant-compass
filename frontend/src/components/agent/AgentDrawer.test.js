@@ -151,3 +151,25 @@ test('Chinese and English labels have the same keys and substitutions', () => {
         expect((en[key].match(/\{[^}]+\}/g) || []).sort()).toEqual((zh[key].match(/\{[^}]+\}/g) || []).sort());
     }
 });
+
+test('a queued stop for a rejected request cannot cancel its successor', async () => {
+    const next = 'f0a57bf6-0c3d-4fc9-a664-aa9c6e891061';
+    global.crypto.randomUUID = jest.fn().mockReturnValueOnce(request).mockReturnValueOnce(next);
+    let rejectFirst;
+    const pendingFirst = new Promise(resolve => { rejectFirst = () => resolve(asJson({error: {code: 'AGENT_UNAVAILABLE'}}, false)); });
+    fetch.mockResolvedValueOnce(status()).mockReturnValueOnce(pendingFirst)
+        .mockResolvedValueOnce(chunks((first('send') + end(2)).replaceAll(request, next)));
+    await open();
+    submit('first');
+    fireEvent.click(button('Stop'));
+    await act(async () => rejectFirst());
+    expect(await screen.findByText('Failed')).toBeVisible();
+    fireEvent.change(screen.getByRole('textbox'), {target: {value: 'second'}});
+    fireEvent.click(button('Send'));
+    expect(await screen.findByText('Completed')).toBeVisible();
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/agent/status', '/api/agent/chat', '/api/agent/chat']);
+    expect(screen.getByRole('textbox')).toHaveFocus();
+    fireEvent.keyDown(document.body, {key: 'Escape'});
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(button('Workbench assistant')).toHaveFocus();
+});

@@ -96,7 +96,12 @@ class RecommendationSummary:
         }
 
     def scenario_projection(self) -> dict:
-        return {**self.reconciliation(), "rows": list(self.rows.values())}
+        return {
+            **self.reconciliation(),
+            "allocation_status": self.metrics["allocation_status"],
+            "fallback_used": self.metrics["fallback_used"],
+            "rows": list(self.rows.values()),
+        }
 
 
 def _target_deviations(target, projected, context, shortfall):
@@ -372,6 +377,8 @@ def summarize_recommendation(
         projected_assets=projected,
         rows=rows,
         metrics={
+            "allocation_status": diagnostics.get("status"),
+            "fallback_used": diagnostics.get("fallback_used"),
             "display_risk_free": display_risk_free,
             "current_equity_value": current_equity_value,
             "target_equity_value": target_equity_value,

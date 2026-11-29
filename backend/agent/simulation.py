@@ -137,6 +137,8 @@ def _model_totals(summary: dict) -> dict:
         "group_target_reached": summary["deviations"]["group_target_reached"],
         "constraint_residuals": summary["constraint_residuals"],
         "decision_readiness": summary["decision_readiness"],
+        "allocation_status": summary["allocation_status"],
+        "fallback_used": summary["fallback_used"],
     }
 
 

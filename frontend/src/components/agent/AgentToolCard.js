@@ -31,6 +31,9 @@ function Simulation({data, t, language}) {
     const line = (code, key, first, last, diff) => <tr key={code + '/' + key}><th scope="row">{code}</th>
         <td>{t('agent_' + key)}</td>{[first, last, diff].map((value, i) => <td key={i}>{render(key, value)}</td>)}</tr>;
     return <><p>{t('agent_as_of')} · {data.as_of}</p><DataView value={data.assumptions} t={t} />
+        {['baseline','scenario'].map((side, index) => data[side].fallback_used && <p key={side} className="agent-notice">
+            {t(index ? 'agent_after' : 'agent_before')} · {t('agent_allocationFallback')} ({data[side].allocation_status})
+        </p>)}
         <div className="agent-table-scroll" tabIndex={0}><table><thead><tr>
             {['asset', 'metric', 'before', 'after', 'delta'].map(key => <th key={key}>{t('agent_' + key)}</th>)}
         </tr></thead><tbody>

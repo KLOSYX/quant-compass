@@ -13,7 +13,7 @@ export default function useAgentConversation() {
     const [error, setError] = useState('');
     const [lost, setLost] = useState(false);
     const reader = useRef(null);
-    const queuedStop = useRef(false);
+    const queuedStop = useRef(null);
     const initial = useRef(null);
     const alive = useRef(true);
 
@@ -34,6 +34,7 @@ export default function useAgentConversation() {
         if (['cancelled', 'completed', 'failed'].includes(status) && current.current.pending === id) {
             remember(current.current.session, null);
             initial.current = null;
+            queuedStop.current = null;
             setStopping(false);
         }
     }
@@ -47,6 +48,7 @@ export default function useAgentConversation() {
             edit(id, turn => ({...turn, status: result.status}));
             finish(id, result.status);
         } catch (failure) {
+            if (current.current.pending !== id) return;
             setError(failure.code || 'UPSTREAM_ERROR');
             setStopping(false);
         }
@@ -55,7 +57,7 @@ export default function useAgentConversation() {
         const {session, pending} = current.current;
         if (!pending) return;
         if (session) void stopRequest(session, pending);
-        else { queuedStop.current = true; setStopping(true); }
+        else { queuedStop.current = pending; setStopping(true); }
     }
 
     async function exchange(payload) {
@@ -80,8 +82,8 @@ export default function useAgentConversation() {
                 if (name === 'session') {
                     remember(event.session_id, id);
                     initial.current = null;
-                    if (queuedStop.current) {
-                        queuedStop.current = false;
+                    if (queuedStop.current === id) {
+                        queuedStop.current = null;
                         void stopRequest(event.session_id, id);
                     }
                 }
@@ -130,7 +132,7 @@ export default function useAgentConversation() {
     function reset() {
         remember(null, null);
         setTurns([]); setLost(false); setError(''); setStopping(false);
-        initial.current = null; queuedStop.current = false;
+        initial.current = null; queuedStop.current = null;
     }
     async function clear() {
         const {session, pending} = current.current;

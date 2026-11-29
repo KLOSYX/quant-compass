@@ -260,16 +260,21 @@ def read_decision_history(limit=5, decision_hashes=()):
             record["gross_buy"] = record.pop("risky_buy") + record.pop("safe_buy")
             record["target_weights"] = json.loads(record["target_weights"])
             fills = conn.execute(
-                """SELECT payload_json, COUNT(*) OVER () AS total FROM actual_fills
-                   WHERE decision_hash=? ORDER BY json_extract(payload_json,'$.filled_at') DESC,
-                   created_at DESC,id DESC LIMIT 3""",
+                """SELECT payload_json, COUNT(*) OVER () AS total,
+                          COALESCE(json_extract(payload_json,'$.filled_at'), created_at) AS fill_time
+                   FROM actual_fills WHERE decision_hash=?
+                   ORDER BY julianday(fill_time) DESC, id DESC LIMIT 3""",
                 (record["decision_hash"],),
             ).fetchall()
             items = []
             for fill in fills:
                 parsed = json.loads(fill["payload_json"])
                 items.append(
-                    {key: parsed.get(key) for key in ("filled_at", "fills", "fees")}
+                    {
+                        "filled_at": fill["fill_time"],
+                        "fills": parsed.get("fills"),
+                        "fees": parsed.get("fees"),
+                    }
                 )
             count = fills[0]["total"] if fills else 0
             record["actual_fills"] = {
