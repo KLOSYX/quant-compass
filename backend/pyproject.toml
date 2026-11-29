@@ -72,4 +72,8 @@ test = [
     "pytest",
     "httpx",
     "pytest-mock",
+    "hypothesis",
+]
+e2e = [
+    "playwright",
 ]
