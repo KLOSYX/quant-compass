@@ -1,0 +1,111 @@
+.recommendation-card { border-top: 2px solid var(--accent-primary); }
+.recommendation-title { font-size: 1.15rem; }
+.state-notice.state-caution { background: var(--warning-soft); color: var(--warning); }
+
+.recommendation-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1.28fr) repeat(3, minmax(0, 1fr));
+    gap: 0.65rem;
+}
+
+.recommendation-stat {
+    display: grid;
+    align-content: start;
+    gap: 0.32rem;
+    padding: 0.85rem 0.95rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    overflow-wrap: anywhere;
+}
+
+.recommendation-stat-label { color: var(--text-secondary); font-size: 0.8125rem; }
+.recommendation-stat p { color: var(--text-secondary); font-size: 0.75rem; }
+.recommendation-stat-value { font-size: clamp(1.15rem, 2vw, 1.65rem); font-variant-numeric: tabular-nums; line-height: 1.2; }
+.decision-primary { background: var(--warning-soft); border-color: #67542d; }
+.decision-primary .recommendation-stat-value { color: var(--accent-secondary); font-size: clamp(1.45rem, 3vw, 2.25rem); }
+
+.decision-notes { display: grid; gap: 0.6rem; margin-block: 1rem; }
+.decision-alert { display: flex; gap: 0.6rem; align-items: start; padding: 0.8rem; color: var(--warning); background: var(--warning-soft); border-left: 2px solid var(--accent-primary); border-radius: var(--radius-sm); }
+.decision-alert svg { margin-top: 0.13rem; }
+.decision-alert p + p { margin-top: 0.2rem; }
+.execution-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 0.6rem; }
+
+.recommendation-diagnostic {
+    padding: 0.72rem 0.85rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    overflow-wrap: anywhere;
+}
+
+.diagnostic-warning { border-color: #67542d; background: var(--warning-soft); }
+.diagnostic-title { font-size: 0.84rem; font-weight: 650; }
+.diagnostic-copy { font-size: 0.8125rem; color: var(--text-secondary); margin-top: 0.2rem; }
+.diagnostic-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 0.55rem; }
+.diagnostic-metrics > div { padding: 0.65rem; background: var(--bg-surface); border-radius: var(--radius-sm); }
+.diagnostic-metrics dt { color: var(--text-secondary); font-size: 0.75rem; }
+.diagnostic-metrics dd { font-variant-numeric: tabular-nums; font-size: 0.96rem; font-weight: 650; }
+
+.category-exposure { margin: 1.2rem 0; }
+.category-exposure h4 { font-size: 0.95rem; margin-bottom: 0.45rem; }
+.exposure-table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; }
+.exposure-table thead th { font-size: 0.75rem; color: var(--text-secondary); vertical-align: bottom; }
+.exposure-table :is(td, th) { padding: 0.45rem 0.65rem; border-bottom: 1px solid var(--border-color); overflow-wrap: anywhere; }
+.exposure-table tbody th { font-size: 0.82rem; font-weight: 550; }
+.exposure-value { font-variant-numeric: tabular-nums; }
+.exposure-track { display: block; height: 0.27rem; background: var(--bg-elevated); border-radius: 1rem; overflow: hidden; margin-top: 0.28rem; }
+.exposure-track > span { display: block; height: 100%; background: var(--info); border-radius: inherit; }
+.exposure-projected .exposure-track > span { background: var(--success); }
+.exposure-target .exposure-track > span { background: var(--accent-primary); }
+
+.table-scroll-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
+.trade-scroll-hint { display: none; color: var(--text-secondary); font-size: 0.75rem; margin-bottom: 0.4rem; }
+.recommendation-table { min-width: 58rem; }
+.recommendation-table :is(th, td):nth-child(n+3):nth-child(-n+8) { text-align: right; }
+.recommendation-table td:nth-child(n+3):nth-child(-n+8) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.recommendation-table td:first-child { min-width: 9rem; font-weight: 600; }
+.recommendation-table td:last-child { min-width: 12rem; max-width: 23rem; color: var(--text-secondary); }
+.recommendation-table tr td:first-child { border-left: 3px solid transparent; }
+.recommendation-table .trade-buy td:first-child { border-left-color: var(--success); }
+.recommendation-table .trade-sell td:first-child { border-left-color: var(--danger); }
+.recommendation-table .trade-account td { border-top: 1px solid var(--border-strong); background: var(--bg-surface); }
+
+.action-badge { display: inline-block; padding: 0.15rem 0.42rem; border-radius: var(--radius-sm); font-size: 0.75rem; font-weight: 650; white-space: nowrap; }
+.action-badge.buy, .action-badge.deposit { color: var(--success); background: var(--success-soft); }
+.action-badge.sell, .action-badge.withdraw { color: var(--danger); background: var(--danger-soft); }
+.action-badge.hold { color: var(--text-secondary); background: var(--bg-elevated); }
+
+@media (max-width: 850px) {
+    .recommendation-header { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .trade-scroll-hint { display: block; }
+    .table-scroll-wrap .recommendation-table { border-collapse: separate; border-spacing: 0; }
+    .recommendation-table :is(th, td):first-child {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        width: 7rem;
+        min-width: 7rem;
+        max-width: 7rem;
+        background: var(--bg-card);
+        box-shadow: 1px 0 var(--border-strong);
+    }
+    .recommendation-table thead th:first-child { background: var(--bg-surface); }
+}
+@media (max-width: 520px) {
+    .recommendation-stat { padding: 0.6rem; }
+    .exposure-table :is(td, th) { padding-inline: 0.3rem; }
+    .recommendation-section .table-scroll-wrap { container-type: inline-size; }
+    .recommendation-table :is(th, td):nth-child(8) {
+        width: 4.5rem;
+        min-width: 4.5rem;
+        max-width: 4.5rem;
+        padding-inline: 0.35rem;
+    }
+    .recommendation-table :is(th, td):last-child {
+        --reason-width: clamp(4rem, calc(100cqi - 11.5rem), 12rem);
+        width: var(--reason-width);
+        min-width: var(--reason-width);
+        max-width: var(--reason-width);
+    }
+}

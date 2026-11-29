@@ -1,0 +1,164 @@
+.app-container {
+    width: min(100%, var(--content-max));
+    margin-inline: auto;
+    padding: 0 var(--page-gutter) 3.5rem;
+}
+
+.app-header, .brand-section, .language-button, .nav-tab, .card-title {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+}
+
+.app-header {
+    min-height: 4.15rem;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.brand-mark {
+    display: grid;
+    width: 2.2rem;
+    height: 2.2rem;
+    place-items: center;
+    background: var(--warning-soft);
+    color: var(--accent-secondary);
+    border-radius: var(--radius-sm);
+}
+
+.brand-title { font-size: 1.12rem; font-weight: 650; letter-spacing: -0.025em; }
+
+:is(.language-button, .nav-tab) {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    transition: background 150ms ease, border-color 150ms ease;
+}
+
+:is(.language-button, .nav-tab):hover {
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
+}
+
+.nav-tab { color: var(--accent-secondary); }
+
+.workbench-intro {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    justify-content: space-between;
+    gap: 0.75rem 1.25rem;
+    margin-block: clamp(1.25rem, 3vw, 2.4rem) 1.25rem;
+}
+
+.workbench-intro h2 {
+    font-size: clamp(1.6rem, 2.8vw, 2.5rem);
+    font-weight: 650;
+    letter-spacing: -0.035em;
+    line-height: 1.23;
+}
+
+.intro-copy {
+    color: var(--text-secondary);
+    max-width: 58ch;
+    margin-top: 0.4rem;
+}
+
+.workflow-rail { margin-bottom: 1.35rem; }
+
+.workflow-rail ol {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin: 0;
+    padding: 0.25rem;
+    gap: 0.3rem;
+    list-style: none;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+}
+
+.workflow-node {
+    width: 100%;
+    min-height: 3rem;
+    display: flex;
+    align-items: center;
+    gap: 0.62rem;
+    padding: 0.45rem 0.75rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    text-align: left;
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.workflow-node.active {
+    color: var(--accent-secondary);
+    background: var(--warning-soft);
+    border-color: #67542d;
+}
+
+.workflow-node.completed { color: var(--success); }
+.workflow-node:not(:disabled, .active):hover { background: var(--bg-elevated); }
+.workflow-node:disabled { opacity: 0.76; }
+
+.workflow-icon {
+    display: grid;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    flex: none;
+}
+
+.workflow-node.active .workflow-icon { background: var(--accent-secondary); color: var(--accent-ink); }
+.workflow-node.completed .workflow-icon { background: var(--success-soft); }
+
+.portfolio-optimizer, .strategy-stack, .asset-config-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.15rem;
+    min-width: 0;
+}
+
+.workspace-section { min-width: 0; scroll-margin-top: 1rem; }
+.workspace-section:focus { outline-offset: 4px; }
+
+.dashboard-card, .recommendation-card {
+    min-width: 0;
+    padding: clamp(1rem, 2vw, 1.55rem);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    background: var(--bg-card);
+}
+
+.card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.65rem 1rem;
+    margin-bottom: 1.15rem;
+}
+
+.card-title { font-size: 1.05rem; font-weight: 650; line-height: 1.4; }
+.card-title svg, .subsection-title svg { color: var(--accent-secondary); }
+.panel-copy { color: var(--text-secondary); font-size: 0.8125rem; margin-block: 0.55rem; overflow-wrap: anywhere; }
+
+:is(.skip-link, .sr-only) { position: absolute; }
+.sr-only { width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip-link { top: 0.75rem; transform: translateY(-200%); background: var(--accent-secondary); color: var(--accent-ink); padding: 0.5rem; z-index: 3; }
+.skip-link:focus { transform: none; }
+
+@media (max-width: 640px) {
+    .app-header { min-height: 3.45rem; }
+    .workbench-intro { margin-top: 1.1rem; }
+    .workflow-rail ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .workflow-node { min-height: 2.65rem; padding-inline: 0.5rem; font-size: 0.8rem; }
+    .workflow-icon { width: 1.5rem; height: 1.5rem; }
+}

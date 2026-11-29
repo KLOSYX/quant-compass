@@ -13,6 +13,7 @@ export const LanguageProvider = ({ children }) => {
 
     useEffect(() => {
         localStorage.setItem('appLanguage', language);
+        document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
     }, [language]);
 
     const t = (key) => {
