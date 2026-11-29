@@ -26,7 +26,11 @@ export default function TargetChangePreview({ current, candidate, fundNames, bus
                     <tbody>{rows.map(({ code, before, after }) => (
                         <tr key={code}><th scope="row">{fundNames[code] || code}<small>{code}</small></th>
                             <td>{current ? `${(before * 100).toFixed(2)}%` : '—'}</td><td>{(after * 100).toFixed(2)}%</td>
-                            <td>{current ? `${after > before ? '+' : ''}${((after - before) * 100).toFixed(2)}` : '—'}</td>
+                            <td>{current ? (
+                                <span className={`target-difference ${after > before ? 'increase' : after < before ? 'decrease' : ''}`}>
+                                    {after > before ? '+' : ''}{((after - before) * 100).toFixed(2)}
+                                </span>
+                            ) : '—'}</td>
                         </tr>
                     ))}</tbody>
                 </table>

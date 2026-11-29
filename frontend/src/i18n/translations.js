@@ -1,5 +1,30 @@
 export const translations = {
     zh: {
+        workbench_skip: "跳到资产配置",
+        workbench_step_complete: "已完成",
+        workbench_remove_fund: "移除 {fund}",
+        workbench_empty_assets: "添加你的第一只基金",
+        workbench_empty_assets_help: "输入股票、债券、黄金或货币基金的代码，再核对资产类别、费率和申购限额。",
+        workbench_cash_help: "账户已有、尚未投资的现金。",
+        workbench_budget_help: "本月新增资金，单独于已有现金记录。",
+        workbench_confirmed_target: "已确认固定目标",
+        workbench_research_details: "资产诊断与协方差研究",
+        workbench_research_count: "{count} 项记录",
+        workbench_risk_details: "风险样本与配置明细",
+        workbench_loading_analysis: "正在分析历史数据并生成前沿候选…",
+        workbench_loading_recommendation: "正在生成本月执行建议…",
+        workbench_loading_backtest: "正在运行历史回测与样本外审计…",
+        workbench_category_exposure: "资产类别敞口对比",
+        workbench_exposure_current: "当前",
+        workbench_exposure_projected: "执行后",
+        workbench_exposure_target: "目标",
+        workbench_projected_cash: "执行后现金",
+        workbench_pending_cash: "待到账款",
+        workbench_target_deviation: "距目标差额",
+        workbench_executable_weight: "执行后权重",
+        workbench_trade_table: "本月交易明细",
+        workbench_trade_scroll: "左右滑动查看金额、执行后权重和交易原因。",
+        workbench_plan_stale: "输入已更改，请重新生成本月建议后再导出。",
         settings_intro: "日常只需确认现金安排。其余按实际情况补充，收起后仍保留已填设置。",
         settings_transactions: "赎回与交易例外",
         settings_has_values: "已填写",
@@ -15,7 +40,6 @@ export const translations = {
         settings_single_purchase: "默认30个自然日 / 21个交易日",
         settings_model: "再平衡与风险参数",
         settings_model_summary: "通常无需每月调整",
-
         rebalance_band: "再平衡触发偏差（百分点）",
         rebalance_band_help: "默认 2 个百分点为执行容忍值，不是统计最优。先用新增资金，仍明显偏离时尽量恢复目标；未完成赎回期间不重复调仓。",
         available_cash: "本月允许投入的存量现金（元）",
@@ -56,13 +80,12 @@ export const translations = {
         execution_unspent_reason: '未投资原因',
         tracking_error: '预计跟踪误差',
         substitute_purchase_note: '本月包含因首选基金限购而产生的替代基金买入。',
-        // App
         brand: 'Quant Compass',
         workbench_kicker: 'RESEARCH WORKBENCH',
-        workbench_title: '把配置假设变成可执行的证据链',
-        workbench_subtitle: '从资产样本、有效前沿到预算约束，逐步审阅每一个会影响执行的判断。',
+        workbench_title: "月度投资工作台",
+        workbench_subtitle: "确认固定目标、核对持仓和现金，生成本月可执行的定投安排。",
         workbench_navigation: '研究工作台导航',
-        workflow_label: '研究流程',
+        workflow_label: "月度投资流程",
         workflow_assets: '资产配置',
         workflow_frontier: '证据与前沿',
         workflow_budget: '持仓与预算',
@@ -72,8 +95,6 @@ export const translations = {
         nav_portfolio: 'Portfolio Optimizer',
         nav_value: 'Value Investing',
         nav_dma: 'Dual MA Strategy',
-
-        // PortfolioOptimizer - Asset Config
         asset_config_title: '资产配置',
         add_fund_label: '添加基金（支持货币基金）',
         input_placeholder: '输入代码',
@@ -81,8 +102,6 @@ export const translations = {
         add_risk_free_btn: '+ 添加无风险资产',
         risk_free_asset: '无风险资产',
         annual_return: '年化回报率 (%)',
-
-        // PortfolioOptimizer - Asset List
         header_fund: '基金',
         fund_name_loading: '名称查询中…',
         header_asset_category: '资产类别',
@@ -100,8 +119,6 @@ export const translations = {
         header_monthly_limit: '月限额',
         limit_unlimited: '不限',
         manage_fee_note: '*默认不在历史回测中重复扣减管理费，避免对基金单位净值双重计费。',
-
-        // PortfolioOptimizer - Backtest Params
         backtest_title: '回测参数',
         start_date: '开始日期',
         end_date: '结束日期',
@@ -110,9 +127,6 @@ export const translations = {
         last_5_years: '近5年',
         analyze_btn: '1. 寻找最优策略',
         analyzing: '分析中...',
-
-
-        // PortfolioOptimizer - Efficient Frontier
         step_2_title: '2. 选择目标组合',
         frontier_title: '2. 选择目标组合 (Asset Allocation)',
         theoretical_frontier: '理论预期',
@@ -152,8 +166,6 @@ export const translations = {
         target_undo: '撤销最近一次目标切换',
         target_switch_done: '目标已更新并保存。请重新生成月度方案，查看实际买卖安排。',
         chart_hint: '点击前沿点预览比例变化：空心菱形为候选，金色圆点为当前目标（估计值可用时显示）。确认后才切换。',
-
-        // Tooltip translations
         tooltip_strategy_title: '固定目标定投 策略回测',
         tooltip_theory_title: '理论组合预期',
         tooltip_annual_return: '年化收益',
@@ -161,15 +173,10 @@ export const translations = {
         tooltip_max_dd: '最大回撤',
         tooltip_expected_return: '历史算术年化收益',
         tooltip_expected_risk: '模型年化波动',
-
-        // Strategy chart titles
         strat_lump_sum: 'Lump Sum 策略归因',
         strat_dca: 'DCA 策略归因',
-        strat_ideal_fixed_target: '固定目标定投（理论配置）策略归因',
+        strat_ideal_fixed_target: "固定目标定投（零起点参考）",
         strat_actual_fixed_target: '固定目标定投（实际持仓）策略归因',
-
-
-        // PortfolioOptimizer - Strategy Details
         strategy_title: '3. 当前持仓与预算',
         selected_metrics: '选定组合指标',
         recommended_point: '低波动参考点',
@@ -260,8 +267,6 @@ export const translations = {
         diag_reason_below_risk_free: '优化预期收益不高于 RiskFree',
         diag_reason_unused_in_sample: '当前样本协方差下未改善前沿',
         diag_sharpe_rank: 'Sharpe 排名',
-
-        // PortfolioOptimizer - Inputs
         current_holdings_monthly: '当前持仓与月预算',
         current_cash: '当前闲置现金',
         monthly_budget: '每月定投预算',
@@ -319,23 +324,19 @@ export const translations = {
         cvar_low_confidence_warning: '尾部有效样本不足，CVaR 仅作风险提示，不据此取消当月方案。',
         start_analysis_btn: '开始分析 & 获取建议',
         monthly_budget_required: '请输入每月定投预算后再进行分析',
-
-        // PortfolioOptimizer - Results
         backtest_compare: '回测数据对比',
         backtest_note_title: '口径说明',
         backtest_note_toggle: '查看口径说明',
-        backtest_note_lump_sum: 'Lump Sum：假设总投入在起始日一次性买入。',
-        backtest_note_dca: 'DCA：每月按固定金额投入，不做择时。',
-        backtest_note_fixed_target_theory: '固定目标定投（理论配置）：期初按目标权重建立理论持仓，之后新增资金优先，明显偏离时按同一执行规则再平衡。',
+        backtest_note_lump_sum: "一次性投入：从真实持仓和现金出发，将回测期内计划新增的资金一次性投入。",
+        backtest_note_dca: "普通定投：从真实持仓和现金出发，逐月投入，按目标配置新增资金。",
+        backtest_note_fixed_target_theory: "固定目标定投（零起点参考）：从空账户开始，按相同的预算和交易约束运行，仅供参考。",
         backtest_note_fixed_target_actual: '固定目标定投（实际持仓）：从真实持仓和现金出发，新增资金优先；偏离明显时按费用、额度及到账条件再平衡。',
         lump_sum_annual: 'Lump Sum 年化',
         dca_annual: 'DCA 年化',
-        fixed_target_theory: '固定目标定投（理论）',
+        fixed_target_theory: "固定目标定投（零起点参考）",
         fixed_target_actual: '固定目标定投（实际持仓）',
         max_drawdown: '最大回撤',
         strategy_chart_title: '策略归因',
-
-        // PortfolioOptimizer - Recommendation
         recommend_title: '智能投资建议',
         export_report: '导出 HTML 投资计划',
         market_signal: '执行方式',
@@ -366,7 +367,6 @@ export const translations = {
         action_hold: '持有',
         action_deposit: '存入',
         action_withdraw: '取用',
-        // Value Investing
         vi_title: '价值投资筛选器',
         max_pe: '最大市盈率 (PE)',
         max_pb: '最大市净率 (PB)',
@@ -379,8 +379,6 @@ export const translations = {
         col_price: '最新价',
         col_pe: '市盈率 (动态)',
         col_pb: '市净率',
-
-        // Dual MA
         dma_title: '双均线策略回测',
         stock_code: '股票代码',
         short_ma: '短期均线',
@@ -395,6 +393,31 @@ export const translations = {
         legend_sell: '卖出信号'
     },
     en: {
+        workbench_skip: "Skip to asset setup",
+        workbench_step_complete: "Completed",
+        workbench_remove_fund: "Remove {fund}",
+        workbench_empty_assets: "Add your first fund",
+        workbench_empty_assets_help: "Enter an equity, bond, gold, or money-market fund code, then check its category, fees, and purchase limits.",
+        workbench_cash_help: "Cash already in the account and available for planning.",
+        workbench_budget_help: "New contributions for this month, recorded separately from existing cash.",
+        workbench_confirmed_target: "Confirmed fixed target",
+        workbench_research_details: "Asset diagnostics and covariance research",
+        workbench_research_count: "{count} records",
+        workbench_risk_details: "Risk samples and allocation details",
+        workbench_loading_analysis: "Analyzing historical data and generating frontier candidates…",
+        workbench_loading_recommendation: "Preparing this month’s execution advice…",
+        workbench_loading_backtest: "Running historical backtests and the out-of-sample audit…",
+        workbench_category_exposure: "Asset category exposure",
+        workbench_exposure_current: "Current",
+        workbench_exposure_projected: "Post-trade",
+        workbench_exposure_target: "Target",
+        workbench_projected_cash: "Post-trade cash",
+        workbench_pending_cash: "Pending proceeds",
+        workbench_target_deviation: "Gap to target",
+        workbench_executable_weight: "Post-trade Weight",
+        workbench_trade_table: "Monthly trades",
+        workbench_trade_scroll: "Scroll sideways for amounts, post-trade weights, and reasons.",
+        workbench_plan_stale: "Inputs changed. Generate this month’s advice again before exporting.",
         settings_intro: "Confirm cash use for the month. Add other details only when relevant; collapsing sections keeps their values.",
         settings_transactions: "Redemptions and exceptions",
         settings_has_values: "Configured",
@@ -410,7 +433,6 @@ export const translations = {
         settings_single_purchase: "30 calendar days / 21 trading days",
         settings_model: "Rebalancing and risk parameters",
         settings_model_summary: "Usually unchanged month to month",
-
         rebalance_band: "Rebalance trigger (percentage points)",
         rebalance_band_help: "2 pp is an execution tolerance, not a statistically optimal value. Apply contributions first; restore material deviations without duplicating pending sales.",
         available_cash: "Existing cash authorized for investment",
@@ -451,13 +473,12 @@ export const translations = {
         execution_unspent_reason: 'Unspent Reason',
         tracking_error: 'Estimated Tracking Error',
         substitute_purchase_note: 'This plan includes substitute purchases caused by a binding cap.',
-        // App
         brand: 'Quant Compass',
         workbench_kicker: 'RESEARCH WORKBENCH',
-        workbench_title: 'Turn allocation assumptions into an executable evidence trail',
-        workbench_subtitle: 'Review the data sample, efficient frontier, budget constraints, and execution trade-offs in one focused workspace.',
+        workbench_title: "Monthly investment workbench",
+        workbench_subtitle: "Confirm your target, review holdings and cash, and plan this month’s trades.",
         workbench_navigation: 'Research workbench navigation',
-        workflow_label: 'Research workflow',
+        workflow_label: "Monthly investment workflow",
         workflow_assets: 'Asset setup',
         workflow_frontier: 'Evidence & frontier',
         workflow_budget: 'Holdings & budget',
@@ -467,8 +488,6 @@ export const translations = {
         nav_portfolio: 'Portfolio Optimizer',
         nav_value: 'Value Investing',
         nav_dma: 'Dual MA Strategy',
-
-        // PortfolioOptimizer - Asset Config
         asset_config_title: 'Asset Allocation',
         add_fund_label: 'Add Fund (Money Funds Supported)',
         input_placeholder: 'Enter Code',
@@ -476,8 +495,6 @@ export const translations = {
         add_risk_free_btn: '+ Add Risk-Free Asset',
         risk_free_asset: 'Risk-Free Asset',
         annual_return: 'Annual Return (%)',
-
-        // PortfolioOptimizer - Asset List
         header_fund: 'Fund',
         fund_name_loading: 'Resolving name…',
         header_asset_category: 'Asset Category',
@@ -495,8 +512,6 @@ export const translations = {
         header_monthly_limit: 'Monthly Cap',
         limit_unlimited: 'No cap',
         manage_fee_note: '*Management fees are not deducted again from historical fund NAV by default.',
-
-        // PortfolioOptimizer - Backtest Params
         backtest_title: 'Backtest Parameters',
         start_date: 'Start Date',
         end_date: 'End Date',
@@ -505,8 +520,6 @@ export const translations = {
         last_5_years: '5 Years',
         analyze_btn: '1. Find Optimal Strategy',
         analyzing: 'Analyzing...',
-
-        // PortfolioOptimizer - Efficient Frontier
         step_2_title: '2. Select Target Allocation',
         frontier_title: '2. Select Target Allocation',
         theoretical_frontier: 'Theoretical',
@@ -546,8 +559,6 @@ export const translations = {
         target_undo: 'Undo last target switch',
         target_switch_done: 'Target updated and saved. Regenerate the monthly plan to see actual trades.',
         chart_hint: 'Click to preview: outlined diamond = candidate; gold dot = current target when estimates are available. Confirm to switch.',
-
-        // Tooltip translations
         tooltip_strategy_title: 'Fixed-target DCA Backtest',
         tooltip_theory_title: 'Theoretical Expectation',
         tooltip_annual_return: 'Annualized Return',
@@ -555,14 +566,10 @@ export const translations = {
         tooltip_max_dd: 'Max Drawdown',
         tooltip_expected_return: 'Historical Arithmetic Annual Return',
         tooltip_expected_risk: 'Model Annualized Volatility',
-
-        // Strategy chart titles
         strat_lump_sum: 'Lump Sum Attribution',
         strat_dca: 'DCA Attribution',
-        strat_ideal_fixed_target: 'Fixed-target DCA (Theoretical) Attribution',
+        strat_ideal_fixed_target: "Fixed-target DCA (zero-start reference)",
         strat_actual_fixed_target: 'Fixed-target DCA (Actual) Attribution',
-
-        // PortfolioOptimizer - Strategy Details
         strategy_title: '3. Current Holdings & Budget',
         selected_metrics: 'Selected Portfolio Metrics',
         recommended_point: 'Minimum-Risk Reference',
@@ -653,8 +660,6 @@ export const translations = {
         diag_reason_below_risk_free: 'Optimizer return is not above RiskFree',
         diag_reason_unused_in_sample: 'Did not improve the frontier under the current sample covariance',
         diag_sharpe_rank: 'Sharpe rank',
-
-        // PortfolioOptimizer - Inputs
         current_holdings_monthly: 'Current Holdings & Monthly Budget',
         current_cash: 'Current Idle Cash',
         monthly_budget: 'Monthly Investment Budget',
@@ -712,23 +717,19 @@ export const translations = {
         cvar_low_confidence_warning: 'The effective tail sample is too small. CVaR is a warning and does not cancel the monthly plan.',
         start_analysis_btn: 'Start Analysis & Get Advice',
         monthly_budget_required: 'Please enter monthly investment budget before analysis',
-
-        // PortfolioOptimizer - Results
         backtest_compare: 'Backtest Comparison',
         backtest_note_title: 'Method Notes',
         backtest_note_toggle: 'Show method notes',
-        backtest_note_lump_sum: 'Lump Sum: assumes all planned capital is invested on day one.',
-        backtest_note_dca: 'DCA: invests a fixed amount monthly without timing.',
-        backtest_note_fixed_target_theory: 'Fixed-target DCA (Theoretical): starts at target weights, then uses new money first and rebalances material deviations under the same execution rules.',
+        backtest_note_lump_sum: "Lump sum starts from actual holdings and cash and makes the scheduled contributions at the start.",
+        backtest_note_dca: "DCA starts from actual holdings and cash and allocates new contributions monthly.",
+        backtest_note_fixed_target_theory: "Fixed-target DCA (zero-start reference) starts with an empty account using the same contribution budget and trading constraints.",
         backtest_note_fixed_target_actual: 'Fixed-target DCA (Actual): starts from real holdings and cash, uses a fixed monthly budget, and rebalances material deviations after applying new contributions.',
         lump_sum_annual: 'Lump Sum Annualized',
         dca_annual: 'DCA Annualized',
-        fixed_target_theory: 'Fixed-target DCA (Theoretical)',
+        fixed_target_theory: "Fixed-target DCA (zero-start reference)",
         fixed_target_actual: 'Fixed-target DCA (Actual)',
         max_drawdown: 'Max Drawdown',
         strategy_chart_title: 'Strategy Attribution',
-
-        // PortfolioOptimizer - Recommendation
         recommend_title: 'Smart Investment Advice',
         export_report: 'Export HTML Plan',
         market_signal: 'Execution Policy',
@@ -759,7 +760,6 @@ export const translations = {
         action_hold: 'Hold',
         action_deposit: 'Deposit',
         action_withdraw: 'Withdraw',
-        // Value Investing
         vi_title: 'Value Investing Screener',
         max_pe: 'Max P/E Ratio',
         max_pb: 'Max P/B Ratio',
@@ -772,8 +772,6 @@ export const translations = {
         col_price: 'Price',
         col_pe: 'P/E (Dynamic)',
         col_pb: 'P/B',
-
-        // Dual MA
         dma_title: 'Dual Moving Average Backtest',
         stock_code: 'Stock Code',
         short_ma: 'Short MA Window',
