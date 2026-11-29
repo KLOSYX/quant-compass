@@ -7,11 +7,7 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 
-from api.presentation import (
-    build_fund_advice,
-    finalize_fund_advice,
-    _unspent_reason_label,
-)
+from api.recommendation_summary import recommendation_response_fields
 from api.models import (
     ActualFillRequest,
     AnalysisRequest,
@@ -60,7 +56,6 @@ from core.frontier import (
     calculate_frontier_walk_forward_metrics,
     evaluate_covariance_shrinkage_ablation,
 )
-from core.limits import get_monthly_investment_limits
 from core.market_data import build_market_snapshot
 from core.portfolio import (
     append_fee_warnings,
@@ -69,6 +64,7 @@ from core.portfolio import (
     validate_initial_holdings,
 )
 from core.risk import calculate_asset_diagnostics, estimate_account_risk
+from core.recommendation_summary import summarize_recommendation
 from core.reference import build_reference_basket
 from core.strategy import (
     validate_strategy_params,
@@ -634,39 +630,14 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
         equity_holdings = {
             k: v for k, v in request.current_holdings.items() if k != "RiskFree"
         }
-        current_equity_value = sum(equity_holdings.values())
         risk_free_balance = request.current_holdings.get("RiskFree", 0.0)
         current_cash = request.current_cash
         base_risk_free_ratio = float(selected["base_risk_free_ratio"])
-        can_use_risk_free_asset = "RiskFree" in fund_df.columns and (
-            base_risk_free_ratio > 0 or risk_free_balance > 0
-        )
-        target_has_risk_free_asset = (
-            "RiskFree" in fund_df.columns and base_risk_free_ratio > 0
-        )
-
-        # Calculate total wealth projected (Equity + RiskFree + Current Cash + New Budget)
-        total_wealth_projected = (
-            current_equity_value
-            + risk_free_balance
-            + current_cash
-            + request.monthly_budget
-            + request.pending_sale_proceeds
-        )
-
         decision_as_of = pd.Timestamp.now(tz="UTC")
         business_date_obj = decision_as_of.tz_convert(_shanghai_timezone()).date()
         market_signal = "neutral"
         allocation_signal = "neutral"
-        optimizer_info = {"policy": "fixed_weight"}
         unique_fund_codes = list(dict.fromkeys(request.fund_codes))
-        fund_monthly_limits = get_monthly_investment_limits(
-            unique_fund_codes,
-            request.fund_investment_limits,
-            business_date_obj,
-            planned_purchase_days=len(request.planned_purchase_dates)
-            or request.planned_purchase_days,
-        )
         decision_snapshot = fund_df.attrs.get("market_snapshot")
         if decision_snapshot is None:
             synthetic_quality = {
@@ -891,159 +862,25 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             ),
         )
         decision_result = decide(decision_input)
+        project_risk_free = "RiskFree" in fund_df.columns
+        summary = summarize_recommendation(
+            decision_input,
+            decision_result,
+            unique_fund_codes,
+            project_risk_free=project_risk_free,
+            asset_categories=asset_categories,
+        )
         with default_audit_store() as store:
             store.save_snapshot(decision_snapshot, decision_as_of)
             decision_hash = store.save_decision(
-                decision_input, decision_result, decision_as_of
+                decision_input,
+                decision_result,
+                decision_as_of,
+                unique_fund_codes=unique_fund_codes,
+                project_risk_free=project_risk_free,
             )
-        execution = decision_result.execution_plan
-        target_holdings = dict(decision_result.target_allocation)
-        target_equity_value = sum(target_holdings.values())
-        target_equity_ratio = (
-            target_equity_value / total_wealth_projected
-            if total_wealth_projected > 0
-            else 0.0
-        )
-        target_risk_free_value = execution.target_risk_free
-        target_cash_value = execution.target_cash
-        gap = target_equity_value - current_equity_value
-        recommended_monthly_investment = (
-            execution.total_gross_buy + execution.risk_free_gross_buy
-        )
-        allocation_diagnostics = dict(execution.allocation_diagnostics)
-        # The optimizer reports a portfolio-level reason as well as precise
-        # per-fund reasons.  Keep both machine-readable fields in the API and
-        # provide labels for the existing diagnostic panel.
-        allocation_unspent_reasons = {
-            str(code): str(reason)
-            for code, reason in (
-                allocation_diagnostics.get("unspent_reasons", {}) or {}
-            ).items()
-            if reason
-        }
-        allocation_diagnostics["unspent_reason_labels"] = {
-            code: _unspent_reason_label(reason)
-            for code, reason in allocation_unspent_reasons.items()
-        }
-        allocation_diagnostics["unspent_reason_label"] = _unspent_reason_label(
-            allocation_diagnostics.get("unspent_reason")
-        )
-
-        current_asset_values = dict(equity_holdings)
-        if can_use_risk_free_asset and risk_free_balance > 0:
-            current_asset_values["RiskFree"] = risk_free_balance
-        current_total_wealth = (
-            current_equity_value
-            + risk_free_balance
-            + current_cash
-            + request.pending_sale_proceeds
-        )
-        current_exposures = calculate_exposure_metrics(
-            current_asset_values,
-            total_wealth=current_total_wealth,
-            asset_categories=asset_categories,
-        )
-
-        target_asset_values = dict(target_holdings)
-        if target_has_risk_free_asset and target_risk_free_value > 0:
-            target_asset_values["RiskFree"] = target_risk_free_value
-        target_exposures = calculate_exposure_metrics(
-            target_asset_values,
-            total_wealth=total_wealth_projected,
-            asset_categories=asset_categories,
-        )
-        target_fund_ratio = (
-            (target_equity_value + target_risk_free_value) / total_wealth_projected
-            if total_wealth_projected > 0
-            else 0.0
-        )
-        current_fund_ratio = (
-            (current_equity_value + risk_free_balance) / current_total_wealth
-            if current_total_wealth > 0
-            else 0.0
-        )
-        actual_non_riskfree_fund_ratio = (
-            current_equity_value / current_total_wealth
-            if current_total_wealth > 0
-            else 0.0
-        )
-        cash_reserve_shortfall = execution.cash_reserve_shortfall
-        projected_assets = {
-            code: item.executable_holding for code, item in execution.funds.items()
-        }
-        if "RiskFree" in fund_df.columns:
-            projected_assets["RiskFree"] = execution.risk_free_after
-        projected_wealth = (
-            sum(projected_assets.values())
-            + execution.cash_after
-            + execution.pending_sale_proceeds
-        )
-        fund_advice = finalize_fund_advice(
-            build_fund_advice(
-                execution,
-                unique_fund_codes,
-                fund_names,
-                fund_monthly_limits,
-                allocation_unspent_reasons,
-                allocation_diagnostics,
-            ),
-            execution,
-            include_risk_free=can_use_risk_free_asset,
-            current_cash=current_cash,
-            opening_pending=request.pending_sale_proceeds,
-            projected_wealth=projected_wealth,
-        )
-        projected_exposures = calculate_exposure_metrics(
-            projected_assets,
-            total_wealth=projected_wealth,
-            asset_categories=asset_categories,
-        )
-        # Target attainment is an execution fact, never a future-risk guarantee.
-        deviation_codes = list(
-            dict.fromkeys(
-                [
-                    *target_asset_values.keys(),
-                    *(
-                        code
-                        for code, value in projected_assets.items()
-                        if abs(value) > 1e-9
-                    ),
-                ]
-            )
-        )
-        target_deviations = {
-            code: projected_assets.get(code, 0.0) - target_asset_values.get(code, 0.0)
-            for code in deviation_codes
-        }
-        target_reached = (
-            all(abs(value) <= 0.01 for value in target_deviations.values())
-            and cash_reserve_shortfall <= 0.01
-        )
-        sub_map = {
-            str(sub): str(primary)
-            for sub, primary in request.substitute_for.items()
-            if str(sub) in deviation_codes
-            and str(primary) in deviation_codes
-            and str(sub) != str(primary)
-        }
-        subs_by_primary: dict[str, list[str]] = {}
-        for sub, primary in sub_map.items():
-            subs_by_primary.setdefault(primary, []).append(sub)
-        group_target_deviations = {
-            code: (
-                sum(
-                    projected_assets.get(member, 0.0)
-                    for member in (code, *subs_by_primary.get(code, ()))
-                )
-                - target_asset_values.get(code, 0.0)
-            )
-            for code in deviation_codes
-            if code not in sub_map
-        }
-        group_target_reached = (
-            all(abs(value) <= 0.01 for value in group_target_deviations.values())
-            and cash_reserve_shortfall <= 0.01
-        )
+        projected_assets = summary.projected_assets
+        projected_wealth = summary.cash["projected_total_wealth"]
         held_after_codes = [
             code for code, value in projected_assets.items() if value > 1e-9
         ]
@@ -1080,52 +917,14 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 and projected_risk["max_drawdown"] > request.max_drawdown_limit
             ),
         }
-        residual_cash_ratio = (
-            execution.cash_after / projected_wealth if projected_wealth else 0.0
-        )
-
         return {
+            **recommendation_response_fields(decision_result, summary, fund_names),
             "projected_account_risk": projected_risk,
-            "projected_category_exposures": projected_exposures["category_exposures"],
-            "projected_total_wealth": projected_wealth,
-            "projected_cash": execution.cash_after,
-            "rebalancing": execution.allocation_diagnostics.get("rebalancing"),
             "market_signal": market_signal,
             "allocation_signal": allocation_signal,
-            "target_fund_ratio": target_fund_ratio,
-            "target_equity_ratio": target_equity_ratio,
             "base_non_riskfree_fund_ratio": base_risky_ratio,
-            "final_non_riskfree_fund_ratio": target_equity_ratio,
             "base_safe_sleeve_ratio": base_risk_free_ratio,
-            "residual_cash_ratio": residual_cash_ratio,
-            "actual_risk_ratio": actual_non_riskfree_fund_ratio,
-            "cash_reserve_shortfall": cash_reserve_shortfall,
-            "target_reached": target_reached,
-            "target_deviations": target_deviations,
-            "group_target_reached": group_target_reached,
-            "group_target_deviations": group_target_deviations,
-            "target_equity_exposure": target_exposures["equity_exposure"],
-            "target_risk_asset_exposure": target_exposures["risk_asset_exposure"],
-            "target_category_values": target_exposures["category_values"],
-            "target_category_exposures": target_exposures["category_exposures"],
-            "current_fund_ratio": current_fund_ratio,
-            "current_equity_exposure": current_exposures["equity_exposure"],
-            "current_risk_asset_exposure": current_exposures["risk_asset_exposure"],
-            "current_category_values": current_exposures["category_values"],
-            "current_category_exposures": current_exposures["category_exposures"],
             "asset_categories": asset_categories,
-            "current_equity_value": current_equity_value,
-            "current_risk_free_value": risk_free_balance,
-            "current_cash": current_cash,
-            "target_equity_value": target_equity_value,
-            "target_risk_free_value": target_risk_free_value,
-            "target_cash_value": target_cash_value,
-            "gap": gap,
-            "recommended_monthly_investment": recommended_monthly_investment,
-            "execution_allocation": allocation_diagnostics,
-            "total_sell_net_proceeds": execution.total_net_sell_proceeds,
-            "reused_sale_proceeds": execution.reused_sale_proceeds,
-            "monthly_budget": request.monthly_budget,
             "latest_nav": None if data_unavailable else latest_nav,
             "fallback_used": target_only_fallback,
             "ma_value": None if data_unavailable else float(current_ma),
@@ -1141,8 +940,6 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             "signal_cutoff": str(decision_result.signal_cutoff),
             "constraint_residuals": decision_result.constraint_residuals,
             "decision_readiness": decision_result.decision_readiness,
-            "pending_sale_proceeds": execution.pending_sale_proceeds,
-            "transaction_fees": execution.transaction_fees,
             "optimizer_info": optimizer_info,
             "effective_risky_weights": risky_weights.to_dict(),
             "warnings": quality_warnings
@@ -1158,7 +955,6 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 else []
             ),
             "fund_names": fund_names,
-            "fund_advice": fund_advice,
         }
     except HTTPException:
         raise

@@ -5,45 +5,81 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from core.domain import _canonicalize, canonical_hash
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+_AMBIGUOUS_REPLAY = '{"status": "ambiguous"}'
+
+
+class AuditUnavailable(RuntimeError):
+    """The existing ledger could not be read."""
+
+
+@dataclass(frozen=True)
+class ReplayMetadata:
+    market_asset_order: tuple[str, ...]
+    holding_order: tuple[str, ...]
+    unique_fund_codes: tuple[str, ...]
+    project_risk_free: bool
+    version: int = 1
+
+
+@dataclass(frozen=True)
+class AuditDecision:
+    decision_hash: str
+    strategy_policy_id: str
+    input_json: str
+    result_json: str
+    created_at: str
+    replay_json: str | None
+    snapshot_json: str | None
 
 
 def migrate(connection: sqlite3.Connection) -> None:
-    connection.execute(
-        "CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL)"
-    )
-    row = connection.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
-    current = int(row[0]) if row else 0
-    if current < 1:
-        connection.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS market_snapshots (
-                data_hash TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS decisions (
-                decision_hash TEXT PRIMARY KEY, strategy_policy_id TEXT NOT NULL,
-                input_json TEXT NOT NULL, result_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS actual_fills (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, decision_hash TEXT NOT NULL,
-                payload_json TEXT NOT NULL, created_at TEXT NOT NULL,
-                FOREIGN KEY(decision_hash) REFERENCES decisions(decision_hash)
-            );
-            """
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL)"
         )
-        if row:
-            connection.execute("UPDATE schema_meta SET version = 1")
-        else:
-            connection.execute("INSERT INTO schema_meta(version) VALUES (1)")
-    connection.commit()
+        row = connection.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
+        current = int(row[0]) if row else 0
+        if current < 1:
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS market_snapshots (
+                    data_hash TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )"""
+            )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS decisions (
+                    decision_hash TEXT PRIMARY KEY, strategy_policy_id TEXT NOT NULL,
+                    input_json TEXT NOT NULL, result_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )"""
+            )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS actual_fills (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, decision_hash TEXT NOT NULL,
+                    payload_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                    FOREIGN KEY(decision_hash) REFERENCES decisions(decision_hash)
+                )"""
+            )
+        if current < 2:
+            connection.execute("ALTER TABLE decisions ADD COLUMN replay_json TEXT")
+            if row:
+                connection.execute(
+                    "UPDATE schema_meta SET version = ?", (SCHEMA_VERSION,)
+                )
+            else:
+                connection.execute(
+                    "INSERT INTO schema_meta(version) VALUES (?)", (SCHEMA_VERSION,)
+                )
 
 
 class AuditStore:
@@ -68,22 +104,54 @@ class AuditStore:
         return snapshot_hash
 
     def save_decision(
-        self, decision_input: Any, decision_result: Any, created_at: Any
+        self,
+        decision_input: Any,
+        decision_result: Any,
+        created_at: Any,
+        *,
+        unique_fund_codes: list[str] | tuple[str, ...] | None = None,
+        project_risk_free: bool = False,
     ) -> str:
         decision_hash = canonical_hash(
             {"input": decision_input, "result": decision_result}
         )
-        self.connection.execute(
-            "INSERT OR REPLACE INTO decisions VALUES (?, ?, ?, ?, ?)",
-            (
-                decision_hash,
-                decision_result.strategy_policy_id,
-                self._json(decision_input),
-                self._json(decision_result),
-                str(created_at),
-            ),
+        metadata = (
+            self._json(
+                ReplayMetadata(
+                    tuple(decision_input.market_snapshot.price_series),
+                    tuple(decision_input.portfolio_state.holdings),
+                    tuple(unique_fund_codes),
+                    project_risk_free,
+                )
+            )
+            if unique_fund_codes is not None
+            else None
         )
-        self.connection.commit()
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO decisions
+                    (decision_hash, strategy_policy_id, input_json, result_json,
+                     created_at, replay_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(decision_hash) DO UPDATE SET
+                    created_at = excluded.created_at,
+                    replay_json = CASE
+                        WHEN decisions.replay_json IS excluded.replay_json
+                            THEN decisions.replay_json
+                        ELSE ?
+                    END
+                """,
+                (
+                    decision_hash,
+                    decision_result.strategy_policy_id,
+                    self._json(decision_input),
+                    self._json(decision_result),
+                    str(created_at),
+                    metadata,
+                    _AMBIGUOUS_REPLAY,
+                ),
+            )
         return decision_hash
 
     def save_actual_fill(self, decision_hash: str, fill: Any, created_at: Any) -> None:
@@ -103,11 +171,44 @@ class AuditStore:
         self.close()
 
 
-def default_audit_store() -> AuditStore:
+def audit_path() -> Path:
     configured = os.environ.get("QUANT_COMPASS_AUDIT_DB")
-    path = (
+    return (
         Path(configured)
         if configured
         else Path(__file__).resolve().parents[1] / "data" / "audit.sqlite3"
     )
-    return AuditStore(path)
+
+
+def default_audit_store() -> AuditStore:
+    return AuditStore(audit_path())
+
+
+def read_audit_decision(
+    decision_hash: str, *, path: Path | None = None
+) -> AuditDecision | None:
+    """Read an audit decision and its snapshot in a short read-only transaction."""
+    try:
+        ledger = (path if path is not None else audit_path()).resolve()
+        ledger.stat()
+        with closing(sqlite3.connect(f"{ledger.as_uri()}?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(decisions)")}
+            metadata = "d.replay_json" if "replay_json" in columns else "NULL"
+            row = conn.execute(
+                f"""
+                SELECT d.decision_hash, d.strategy_policy_id, d.input_json,
+                       d.result_json, d.created_at, {metadata}, m.payload_json
+                FROM decisions AS d
+                LEFT JOIN market_snapshots AS m
+                    ON m.data_hash = CASE WHEN json_valid(d.result_json)
+                        THEN json_extract(d.result_json, '$.market_snapshot_hash') END
+                WHERE d.decision_hash = ?
+                """,
+                (decision_hash,),
+            ).fetchone()
+            return AuditDecision(*row) if row is not None else None
+    except FileNotFoundError:
+        return None
+    except (OSError, sqlite3.Error) as exc:
+        raise AuditUnavailable("Could not read the audit ledger") from exc

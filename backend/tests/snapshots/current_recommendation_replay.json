@@ -1,0 +1,274 @@
+{
+  "projected_account_risk": {
+    "basis": "projected_account_frozen_exposures",
+    "status": "unavailable",
+    "cvar_loss": null,
+    "max_drawdown": null,
+    "annualized_volatility": null,
+    "horizon_days": 21
+  },
+  "projected_category_exposures": {
+    "bond": 0.28090101239865173,
+    "other": 0.0034937936865503945,
+    "equity": 0.3041655680055637,
+    "cash_equivalent": 0.18726734159910116
+  },
+  "projected_total_wealth": 2862.2182352941177,
+  "projected_cash": 541.6300000000001,
+  "rebalancing": {
+    "status": "disabled",
+    "band": 0.02
+  },
+  "market_signal": "neutral",
+  "allocation_signal": "neutral",
+  "target_fund_ratio": 0.9305555555555556,
+  "target_equity_ratio": 0.7444444444444445,
+  "base_non_riskfree_fund_ratio": 0.8,
+  "final_non_riskfree_fund_ratio": 0.7444444444444445,
+  "base_safe_sleeve_ratio": 0.2,
+  "residual_cash_ratio": 0.18923434744462905,
+  "actual_risk_ratio": 0.5648148148148148,
+  "cash_reserve_shortfall": 0.0,
+  "target_reached": false,
+  "target_deviations": {
+    "Z": 1.1368683772161603e-13,
+    "B": 10.0,
+    "A": -469.41176470588243,
+    "RiskFree": 0.0
+  },
+  "group_target_reached": false,
+  "group_target_deviations": {
+    "Z": 1.1368683772161603e-13,
+    "A": -459.41176470588243,
+    "RiskFree": 0.0
+  },
+  "target_equity_exposure": 0.4652777777777778,
+  "target_risk_asset_exposure": 0.7444444444444445,
+  "target_category_values": {
+    "bond": 803.9999999999999,
+    "equity": 1340.0,
+    "cash_equivalent": 536.0
+  },
+  "target_category_exposures": {
+    "bond": 0.2791666666666666,
+    "equity": 0.4652777777777778,
+    "cash_equivalent": 0.18611111111111112
+  },
+  "current_fund_ratio": 0.6296296296296297,
+  "current_equity_exposure": 0.37037037037037035,
+  "current_risk_asset_exposure": 0.5648148148148148,
+  "current_category_values": {
+    "other": 10.0,
+    "bond": 200.0,
+    "equity": 400.0,
+    "cash_equivalent": 70.0
+  },
+  "current_category_exposures": {
+    "other": 0.009259259259259259,
+    "bond": 0.18518518518518517,
+    "equity": 0.37037037037037035,
+    "cash_equivalent": 0.06481481481481481
+  },
+  "asset_categories": {
+    "Z": "bond",
+    "B": "other",
+    "A": "equity",
+    "RiskFree": "cash_equivalent"
+  },
+  "current_equity_value": 610.0,
+  "current_risk_free_value": 70.0,
+  "current_cash": 300.0,
+  "target_equity_value": 2144.0,
+  "target_risk_free_value": 536.0,
+  "target_cash_value": 200.0,
+  "gap": 1534.0,
+  "recommended_monthly_investment": 1558.37,
+  "execution_allocation": {
+    "method": "constrained_tracking",
+    "status": "fallback_missing_covariance",
+    "fallback_used": true,
+    "message": "insufficient overlapping history for constrained tracking",
+    "tracking_error_before": null,
+    "tracking_error_after": null,
+    "binding_limits": [
+      "A"
+    ],
+    "substitute_purchases": {},
+    "eligible_substitutes": [
+      "B"
+    ],
+    "unspent_budget": 341.63000000000005,
+    "unspent_reason": "investment_limits_blocked",
+    "unspent_reasons": {
+      "A": "monthly_limit_reached"
+    },
+    "risky_allocator_unspent_budget": 809.96,
+    "account_unspent_budget": 341.63000000000005,
+    "constraint_residuals": {
+      "accounting_error": 0.0,
+      "cash_reserve_shortfall": 0.0,
+      "feasible": true
+    },
+    "rebalancing": {
+      "status": "disabled",
+      "band": 0.02
+    },
+    "purchase_dates": [],
+    "planned_purchase_days": 4,
+    "planning_period_days": 30,
+    "schedule_status": "estimated_trading_days_no_calendar",
+    "unspent_reason_labels": {
+      "A": "已达到本月申购限额"
+    },
+    "unspent_reason_label": "所有正向目标缺口均受申购限额约束"
+  },
+  "total_sell_net_proceeds": 0.0,
+  "reused_sale_proceeds": 0.0,
+  "monthly_budget": 1800.0,
+  "latest_nav": 1.0,
+  "fallback_used": false,
+  "ma_value": 1.0,
+  "current_price": 1.0,
+  "strategy_mode": "fixed_weight",
+  "strategy_policy_id": "fixed-weight:fixed_weight:v2",
+  "strategy_spec_hash": "8e557e438f37e04b66af0c7334773616767f4947dfbf35d5ec99d7f5c8fdcd9e",
+  "market_snapshot_hash": "8a3de5f99a9c94f8044c3e59ae3bf097e7163bec9e5287dba3ab4451b20ea771",
+  "portfolio_state_hash": "350547b5b90cb6dd718f2cd2f5e27f5b8cbf17ac4e6941f7fc7ed136adfc3ee9",
+  "decision_engine_version": "4.2",
+  "decision_hash": "ec36078e972d89c1226e040a249f12ac085df7d224a0d62c026cda2b727c633f",
+  "solver_version": "deterministic-waterfill-v2",
+  "signal_cutoff": "2026-11-29 09:15:00+00:00",
+  "constraint_residuals": {
+    "cash_reserve_shortfall": 0.0,
+    "accounting_error": 0.0,
+    "aggregate_net_gap_respected": true
+  },
+  "decision_readiness": "manual_review_required",
+  "pending_sale_proceeds": 100.0,
+  "transaction_fees": 17.781764705882267,
+  "optimizer_info": {
+    "policy": "fixed_weight",
+    "risk_estimate_basis": "projected_account_frozen_exposures",
+    "cvar_preference_exceeded": false,
+    "drawdown_preference_exceeded": false
+  },
+  "effective_risky_weights": {
+    "Z": 0.37499999999999994,
+    "B": 0.0,
+    "A": 0.625
+  },
+  "warnings": [],
+  "fund_names": {
+    "Z": "Fund Z"
+  },
+  "fund_advice": [
+    {
+      "code": "Z",
+      "name": "Fund Z",
+      "current_holding": 200.0,
+      "target_holding": 803.9999999999999,
+      "executable_holding": 804.0,
+      "ideal_holding": 803.9999999999999,
+      "gap": 603.9999999999999,
+      "action": "Buy",
+      "amount": 610.04,
+      "monthly_buy_limit": null,
+      "limit_applied": false,
+      "allocation_state": "ACTIVE",
+      "execution_role": "strategic",
+      "buy_source": "target_gap",
+      "buy_fee": 6.039999999999964,
+      "sell_fee": 0.0,
+      "net_sale_proceeds": 0.0,
+      "unspent_reason": null,
+      "unspent_reason_label": null,
+      "reason": "按 DCA 预算向低配资产投入 (Gap: 604.0)",
+      "executable_weight": 0.28090101239865173
+    },
+    {
+      "code": "B",
+      "name": "B",
+      "current_holding": 10.0,
+      "target_holding": 0.0,
+      "executable_holding": 10.0,
+      "ideal_holding": 0.0,
+      "gap": -10.0,
+      "action": "Hold",
+      "amount": 0.0,
+      "monthly_buy_limit": null,
+      "limit_applied": false,
+      "allocation_state": "NO_NEW_BUY",
+      "execution_role": "substitute",
+      "buy_source": "none",
+      "buy_fee": 0.0,
+      "sell_fee": 0.0,
+      "net_sale_proceeds": 0.0,
+      "unspent_reason": null,
+      "unspent_reason_label": null,
+      "reason": "目标权重为数值零，暂停新增买入但不自动卖出",
+      "executable_weight": 0.0034937936865503945
+    },
+    {
+      "code": "A",
+      "name": "A",
+      "current_holding": 400.0,
+      "target_holding": 1340.0,
+      "executable_holding": 870.5882352941176,
+      "ideal_holding": 1340.0,
+      "gap": 940.0,
+      "action": "Buy",
+      "amount": 480.0,
+      "monthly_buy_limit": 480.0,
+      "limit_applied": true,
+      "allocation_state": "ACTIVE",
+      "execution_role": "strategic",
+      "buy_source": "target_gap",
+      "buy_fee": 9.411764705882376,
+      "sell_fee": 0.0,
+      "net_sale_proceeds": 0.0,
+      "unspent_reason": "monthly_limit_reached",
+      "unspent_reason_label": "已达到本月申购限额",
+      "reason": "受申购限额约束，先买入可执行额度；未完全执行：已达到本月申购限额",
+      "executable_weight": 0.3041655680055637
+    },
+    {
+      "code": "RiskFree",
+      "name": "无风险资产 (货基)",
+      "current_holding": 70.0,
+      "target_holding": 536.0,
+      "executable_holding": 536.0,
+      "ideal_holding": 536.0,
+      "gap": 466.0,
+      "action": "Buy",
+      "amount": 468.33,
+      "reason": "剩余流动性转入货基",
+      "executable_weight": 0.18726734159910116
+    },
+    {
+      "code": "Cash",
+      "name": "现金",
+      "current_holding": 300.0,
+      "target_holding": 200.0,
+      "executable_holding": 541.6300000000001,
+      "ideal_holding": 200.0,
+      "gap": -100.0,
+      "action": "存入",
+      "amount": 241.6300000000001,
+      "reason": "保留现金；额度恢复、卖出款到账或下月新增资金时重新计算",
+      "executable_weight": 0.18923434744462905
+    },
+    {
+      "code": "PendingCash",
+      "name": "待到账卖出款",
+      "current_holding": 100.0,
+      "target_holding": 0.0,
+      "executable_holding": 100.0,
+      "ideal_holding": 0.0,
+      "gap": 0.0,
+      "action": "Hold",
+      "amount": 0.0,
+      "reason": "到账后更新现金余额并重新计算；不计入本次可用现金或现金底线",
+      "executable_weight": 0.03493793686550394
+    }
+  ]
+}
