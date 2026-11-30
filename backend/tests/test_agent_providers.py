@@ -257,6 +257,9 @@ def test_http_shared_tools_followup_ownership_and_partial_deletion(
         denied = False
         assert client.delete(address).json() == {"session_id": session, "deleted": True}
         assert deletes == ["i3", "i2", "i2", "i1"] and len(posts) == 3
+        repeated = client.post(url, json=msg)
+        assert repeated.status_code == 409 and "session_id" not in repeated.json()
+        assert client.post(url, json=recover).status_code == 404 and len(posts) == 3
         original = dict(
             mode="recover",
             session_id=openai_events[0][1]["session_id"],

@@ -234,5 +234,5 @@ async def delete(session_id: UUID, request: Request):
     identity = owner(request)
     session = SERVICE.session(identity, session_id)
     await SERVICE.get_bridge(session.provider).delete(session)
-    del SERVICE.by_owner[identity, session.provider]
+    SERVICE.forget(identity, session)
     return DeleteStatus(session_id=session_id, deleted=True)

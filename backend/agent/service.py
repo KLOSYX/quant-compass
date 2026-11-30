@@ -85,6 +85,12 @@ class AgentService:
                 return session
         raise BridgeError("SESSION_NOT_FOUND", "This workspace session is unavailable.")
 
+    def forget(self, owner, session):
+        del self.by_owner[owner, session.provider]
+        # Keep duplicate-request protection without a pointer to the deleted session.
+        for request_id in session.turns:
+            self._requests[owner, request_id] = (session.provider, None)
+
     def send(self, owner, payload):
         if owner is None:
             raise BridgeError(
