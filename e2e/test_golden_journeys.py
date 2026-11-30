@@ -27,8 +27,11 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
 
     requests = []
     release = Event()
+    server_loop = None
 
     async def google(request):
+        nonlocal server_loop
+        server_loop = asyncio.get_running_loop()
         requests.append(request.method)
         if request.method == "DELETE":
             return httpx.Response(204)
@@ -132,7 +135,7 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
     expect(page.locator("#fundCodeInput")).to_have_value("900001")
     assert requests == ["POST", "GET", "DELETE"]
     # Close only our fake client's transports. Its ASGI lifespan belongs to the shared fixture.
-    asyncio.run(isolated.close())
+    asyncio.run_coroutine_threadsafe(isolated.close(), server_loop).result(timeout=10)
 
 
 ANALYZE_BUTTON = "1. 寻找最优策略"
