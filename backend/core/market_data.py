@@ -67,6 +67,7 @@ def build_market_snapshot(
     source: str,
     fetched_at,
     available_at: Mapping[str, object] | None = None,
+    observed_nav_dates: bool = False,
 ) -> MarketSnapshot:
     actions = tuple(corporate_actions)
     prices = {
@@ -100,5 +101,5 @@ def build_market_snapshot(
         return_quality=return_quality,
         fetched_at=pd.Timestamp(fetched_at),
         available_at=availability,
-        source=source,
+        source=f"{source}:observed-nav-v1" if observed_nav_dates else source,
     )

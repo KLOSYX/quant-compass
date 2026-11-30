@@ -1,4 +1,6 @@
 const labels = {
+    observation_dates_unverified: ['旧快照缺少逐标的报价日期，请重新生成本月建议。', 'This archive lacks verified quote dates for each asset. Generate a new monthly plan.'],
+    insufficient_daily_observations: ['可核实的单日收益样本不足', 'Too few observed daily returns'],
     allocationFallback: ['已使用备用分配方案', 'Fallback allocation used'],
     open: ['工作台助手', 'Workbench assistant'], close: ['关闭助手', 'Close assistant'],
     title: ['工作台助手', 'Workbench assistant'], topic: ['提问范围', 'Question context'],

@@ -49,3 +49,4 @@
 - 同截点回放逐观察保留时间与 UTC 偏移，并通过原快照和决策哈希核验。覆盖纽约一小时和豪勋爵岛半小时的夏令时切换。见 `backend/tests/test_agent_review_regressions.py`。
 - 对账的云端行只投影任务所需字段，完整持仓在本地工具卡核对。波动率及相关性只使用已观测的单日区间。历史成交按实际成交时间排序，兼容日期在旧载荷或审计列中的记录。见同一测试文件。
 - 备用分配的原因随基线和试算同时返回。排队停止绑定触发时的请求，提交、失败和后续轮次中 Esc 均可关闭抽屉并返回焦点。见 `backend/tests/test_agent_tools.py` 和 `frontend/src/components/agent/AgentDrawer.test.js`。
+- 固定一只基金的原始净值，仅改变同伴报价频率，正常推荐归档及回放须保留该基金的原始日期、指标和最后观察日。历史 Eastmoney 快照缺少原始日期证据时，指标标为不可用。见 `test_archived_quotes_are_independent_of_peer_quote_dates` 和 `test_unversioned_eastmoney_archive_cannot_establish_observation_dates`。

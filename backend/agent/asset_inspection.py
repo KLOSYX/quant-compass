@@ -106,6 +106,9 @@ def _observations(plan, code):
     item = snapshot.total_return_series.get(code)
     if item is None:
         return None, snapshot.source, "no_saved_series"
+    if snapshot.source == item.source == "akshare:eastmoney":
+        # Earlier production archives include carried-forward values on peer quote dates.
+        return None, item.source, "observation_dates_unverified"
     quality = snapshot.return_quality[code]
     if (
         quality.status not in {"verified", "reconciled"}
@@ -192,7 +195,11 @@ def _inspect(context, args):
         else (None, None, None)
     )
     metrics = []
-    cutoff = plan.decision_input.as_of.date().isoformat() if plan else None
+    cutoff = (
+        plan.decision_input.as_of.date().isoformat()
+        if plan and reason != "observation_dates_unverified"
+        else None
+    )
     for months in args.windows_months:
         for metric in args.metrics:
             error = reason or (peer_reason if metric == "correlation" else None)
