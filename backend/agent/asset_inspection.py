@@ -13,6 +13,7 @@ from pydantic import Field, field_validator, model_validator
 from agent.read_tools import checked_tool, saved_plan
 from agent.tools import ToolOutcome, tool_failure
 from agent.workbench_context import Code, StrictModel
+from core.domain import NO_OBSERVATIONS_AT_CUTOFF
 from core.risk import calculate_nav_max_drawdown
 
 
@@ -110,6 +111,8 @@ def _observations(plan, code):
         # Earlier production archives include carried-forward values on peer quote dates.
         return None, item.source, "observation_dates_unverified"
     quality = snapshot.return_quality[code]
+    if NO_OBSERVATIONS_AT_CUTOFF in quality.warnings:
+        return None, item.source, NO_OBSERVATIONS_AT_CUTOFF
     if (
         quality.status not in {"verified", "reconciled"}
         or not quality.corporate_action_coverage_complete
@@ -197,7 +200,8 @@ def _inspect(context, args):
     metrics = []
     cutoff = (
         plan.decision_input.as_of.date().isoformat()
-        if plan and reason != "observation_dates_unverified"
+        if plan
+        and reason not in {"observation_dates_unverified", NO_OBSERVATIONS_AT_CUTOFF}
         else None
     )
     for months in args.windows_months:

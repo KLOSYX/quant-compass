@@ -44,6 +44,8 @@ from core.domain import (
     MarketSnapshot,
     ReturnQuality,
     SubstitutionGroup,
+    asset_return_verified,
+    required_return_quality,
 )
 from core.execution_optimizer import (
     build_execution_covariance,
@@ -519,6 +521,9 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 for code in universe
             }
         data_quality = fund_df.attrs.get("return_quality", {})
+        required_quality = required_return_quality(
+            data_quality, exit_codes_set, request.current_holdings, request.weights
+        )
         daily_total_return_nav = fund_df.attrs.get("daily_total_return")
         daily_total_return_observed = fund_df.attrs.get("daily_total_return_observed")
         had_risk_free_before = "RiskFree" in fund_df.columns
@@ -537,9 +542,8 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             data_unavailable
             or risk_free_return_missing
             or any(
-                item.status not in {"verified", "reconciled"}
-                or not item.corporate_action_coverage_complete
-                for item in data_quality.values()
+                not asset_return_verified(required_quality, code)
+                for code in required_quality
             )
         )
         asset_categories = normalize_asset_categories(
@@ -558,9 +562,8 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             else:
                 degraded_codes = sorted(
                     code
-                    for code, item in data_quality.items()
-                    if item.status not in {"verified", "reconciled"}
-                    or not item.corporate_action_coverage_complete
+                    for code in required_quality
+                    if not asset_return_verified(required_quality, code)
                 )
                 degraded_suffix = (
                     f"（涉及基金：{', '.join(degraded_codes)}）"
@@ -574,6 +577,7 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
         else:
             estimation_nav, quality_warnings = estimation_total_return_nav(
                 fund_df,
+                required_codes=list(required_quality),
                 allow_degraded_research=request.allow_partial_return_data_for_research,
             )
         adjusted_fund_df = prepare_nav_for_analysis(
@@ -734,20 +738,11 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 grouped_substitutes.setdefault(primary, []).append(substitute)
 
         def _code_return_verified(code: str) -> bool:
-            candidates = [
-                q
-                for q in (
-                    decision_snapshot.return_quality.get(code),
-                    data_quality.get(code),
-                )
-                if q is not None
+            sources = [
+                q for q in (decision_snapshot.return_quality, data_quality) if code in q
             ]
-            if not candidates:
-                return False
-            return all(
-                q.status in {"verified", "reconciled"}
-                and bool(q.corporate_action_coverage_complete)
-                for q in candidates
+            return bool(sources) and all(
+                asset_return_verified(q, code) for q in sources
             )
 
         exit_set = {str(code) for code in request.exit_fund_codes}

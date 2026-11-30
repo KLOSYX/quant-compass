@@ -9,7 +9,13 @@ from typing import Mapping
 
 import pandas as pd
 
-from core.domain import MarketSnapshot, SubstitutionGroup, canonical_hash
+from core.domain import (
+    MarketSnapshot,
+    SubstitutionGroup,
+    asset_return_verified,
+    canonical_hash,
+    required_return_quality,
+)
 from core.execution import EXECUTION_EPSILON, ExecutionResult, execute_monthly_plan
 from core.portfolio import decompose_selected_weights
 from core.rebalancing import plan_rebalance_sales
@@ -125,15 +131,6 @@ class DecisionResult:
     constraint_residuals: Mapping[str, float | bool]
     warnings: tuple[str, ...]
     decision_readiness: str
-
-
-def _asset_return_verified(return_quality: Mapping[str, object], code: str) -> bool:
-    item = return_quality.get(code)
-    return (
-        item is not None
-        and getattr(item, "status", None) in {"verified", "reconciled"}
-        and bool(getattr(item, "corporate_action_coverage_complete", False))
-    )
 
 
 def _remaining_stage2_limits(
@@ -622,9 +619,9 @@ def decide(decision_input: DecisionInput) -> DecisionResult:
     weights_map = decision_input.strategy_spec.target_weights
     unverified_substitutes: set[str] = set()
     for group in effective_context.substitution_groups:
-        primary_ok = _asset_return_verified(snapshot.return_quality, group.primary_fund)
+        primary_ok = asset_return_verified(snapshot.return_quality, group.primary_fund)
         for sub in group.substitutes:
-            if not primary_ok or not _asset_return_verified(
+            if not primary_ok or not asset_return_verified(
                 snapshot.return_quality, sub
             ):
                 unverified_substitutes.add(sub)
@@ -665,7 +662,7 @@ def decide(decision_input: DecisionInput) -> DecisionResult:
             if str(code) != "RiskFree" and not _is_inert_asset(str(code))
         ]
         if any(
-            not _asset_return_verified(snapshot.return_quality, code)
+            not asset_return_verified(snapshot.return_quality, code)
             for code in active_risky_codes
         ):
             effective_context = replace(effective_context, execution_covariance=None)
@@ -683,7 +680,7 @@ def decide(decision_input: DecisionInput) -> DecisionResult:
             unverified_cov = [
                 code
                 for code in cov_codes
-                if not _asset_return_verified(snapshot.return_quality, code)
+                if not asset_return_verified(snapshot.return_quality, code)
             ]
             if any(not _is_inert_asset(code) for code in unverified_cov):
                 effective_context = replace(
@@ -718,9 +715,10 @@ def decide(decision_input: DecisionInput) -> DecisionResult:
         as_of=decision_input.as_of,
     )
     quality_ok = all(
-        item.status in {"verified", "reconciled"}
-        and item.corporate_action_coverage_complete
-        for item in snapshot.return_quality.values()
+        asset_return_verified(snapshot.return_quality, code)
+        for code in required_return_quality(
+            snapshot.return_quality, exit_set, holdings_map, weights_map
+        )
     )
     warnings = (
         *(() if quality_ok else ("return_data_quality_requires_research_mode",)),

@@ -16,7 +16,11 @@ from core.errors import (
     FundNavUnavailableError,
     InvalidInputError,
 )
-from core.market_data import build_market_snapshot, reconstruct_total_return_index
+from core.market_data import (
+    build_market_snapshot,
+    cutoff_histories,
+    reconstruct_total_return_index,
+)
 
 FUND_LIST_CACHE = None
 MONEY_FUND_NAV_CACHE = {}
@@ -947,13 +951,11 @@ def get_fund_data(
         "ME"
     ).last()
     df_processed.attrs["corporate_actions"] = tuple(corporate_actions)
+    snapshot_price_series, return_quality = cutoff_histories(
+        daily_fund_data, return_quality, actual_start, actual_end
+    )
     df_processed.attrs["return_quality"] = return_quality
     df_processed.attrs["corporate_action_source_responses"] = raw_action_responses
-    snapshot_price_series = {}
-    for code, quotes in daily_fund_data.items():
-        history = quotes.loc[:actual_end].dropna()
-        observed = history.loc[actual_start:]
-        snapshot_price_series[code] = observed if not observed.empty else history
     df_processed.attrs["market_snapshot"] = build_market_snapshot(
         price_series=snapshot_price_series,
         observed_nav_dates=True,
@@ -961,9 +963,6 @@ def get_fund_data(
         return_quality=return_quality,
         source="akshare:eastmoney",
         fetched_at=datetime.now(timezone.utc),
-        available_at={
-            code: datetime.now(timezone.utc) for code in daily_processed.columns
-        },
     )
     return df_processed, fund_names, warnings
 

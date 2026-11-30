@@ -8,12 +8,29 @@ import numpy as np
 import pandas as pd
 
 from core.domain import (
+    NO_OBSERVATIONS_AT_CUTOFF,
     AssetPriceSeries,
     AssetTotalReturnSeries,
     CorporateAction,
     MarketSnapshot,
     ReturnQuality,
 )
+
+
+def cutoff_histories(daily_quotes, quality, start, end):
+    """Clip each asset independently and keep an explicit empty history if unquoted."""
+    prices, cutoff_quality = {}, dict(quality)
+    for code, quotes in daily_quotes.items():
+        history = quotes.loc[:end].dropna()
+        observed = history.loc[start:]
+        prices[code] = observed if not observed.empty else history
+        if history.empty:
+            cutoff_quality[code] = ReturnQuality(
+                status="unsupported",
+                corporate_action_coverage_complete=False,
+                warnings=(NO_OBSERVATIONS_AT_CUTOFF,),
+            )
+    return prices, cutoff_quality
 
 
 def reconstruct_total_return_index(
@@ -83,8 +100,13 @@ def build_market_snapshot(
     total_returns = {
         code: AssetTotalReturnSeries(
             asset_code=code,
-            values=reconstruct_total_return_index(
-                series, [action for action in actions if action.asset_code == code]
+            values=(
+                series.rename("total_return_index")
+                if series.empty
+                and NO_OBSERVATIONS_AT_CUTOFF in return_quality[code].warnings
+                else reconstruct_total_return_index(
+                    series, [action for action in actions if action.asset_code == code]
+                )
             ),
             source=source,
         )

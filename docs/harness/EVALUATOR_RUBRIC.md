@@ -50,3 +50,4 @@
 - 对账的云端行只投影任务所需字段，完整持仓在本地工具卡核对。波动率及相关性只使用已观测的单日区间。历史成交按实际成交时间排序，兼容日期在旧载荷或审计列中的记录。见同一测试文件。
 - 备用分配的原因随基线和试算同时返回。排队停止绑定触发时的请求，提交、失败和后续轮次中 Esc 均可关闭抽屉并返回焦点。见 `backend/tests/test_agent_tools.py` 和 `frontend/src/components/agent/AgentDrawer.test.js`。
 - 固定一只基金的原始净值，仅改变同伴报价频率，正常推荐归档及回放须保留该基金的原始日期、指标和最后观察日。历史 Eastmoney 快照缺少原始日期证据时，指标标为不可用。见 `test_archived_quotes_are_independent_of_peer_quote_dates` 和 `test_unversioned_eastmoney_archive_cannot_establish_observation_dates`。
+- 仅把已退出且零暴露基金的首个报价移到行情截点之后，核对逐期回测、推荐就绪状态、账户风险及活跃基金波动率保持一致。回放中的退出基金须保留代码、空行情及缺失原因。见 [截点回归测试](../../backend/tests/test_unquoted_exit.py)。
