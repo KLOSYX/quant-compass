@@ -1,6 +1,12 @@
 """Layer C acceptance through the production React bundle and real HTTP routes."""
 
 import re
+import json
+import asyncio
+from threading import Event
+from uuid import uuid4
+import httpx
+import pytest
 from decimal import Decimal
 
 from bs4 import BeautifulSoup
@@ -10,6 +16,125 @@ from server_fixture import FUND_NAMES, HISTORY_END, ROOT
 
 
 FUND_CATEGORIES = dict(zip(FUND_NAMES, ("equity", "bond", "money_market")))
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
+    """Production drawer, same-origin HTTP, and a synthetic Developer API transport."""
+    from agent import service
+    from agent.gemini_bridge import GeminiBridge
+    from api import agent_routes
+
+    requests = []
+    release = Event()
+
+    async def google(request):
+        requests.append(request.method)
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        if request.method == "POST":
+            assert "synthetic question" in json.loads(request.content)["input"]
+            if language == "en":
+                assert await asyncio.to_thread(release.wait, 30)
+        return httpx.Response(
+            200,
+            json={
+                "id": "browser-node",
+                "status": "completed",
+                "created": "2026-11-30T00:00:00Z",
+                "updated": "2026-11-30T00:00:00Z",
+                "steps": [
+                    {
+                        "type": "model_output",
+                        "content": [{"type": "text", "text": "Synthetic Google reply"}],
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(
+        service,
+        "GeminiBridge",
+        lambda config, **kw: GeminiBridge(
+            config, transport=httpx.MockTransport(google), **kw
+        ),
+    )
+    # Each test deployment has its own in-memory bindings and synthetic credentials.
+    isolated = service.AgentService()
+    monkeypatch.setattr(agent_routes, "SERVICE", isolated)
+    monkeypatch.setattr(agent_routes, "LOCAL_ORIGINS", [server_url])
+    for key in (
+        "GEMINI_API_KEY",
+        "QUANT_COMPASS_GEMINI_MODEL",
+        "OPENAI_API_KEY",
+        "QUANT_COMPASS_AGENT_MODEL",
+    ):
+        monkeypatch.setenv(key, "synthetic")
+    monkeypatch.setenv("QUANT_COMPASS_AGENT_DEFAULT_PROVIDER", "gemini")
+    page.set_viewport_size({"width": 420, "height": 800})
+    page.add_init_script(f"localStorage.setItem('appLanguage', '{language}')")
+    page.goto("/")
+    page.locator("#fundCodeInput").fill("900001")
+    page.locator(".agent-fab").click()
+    dialog = page.get_by_role("dialog")
+    provider = dialog.get_by_role("combobox").first
+    expect(provider).to_have_value("gemini")
+    checkbox = dialog.get_by_role("checkbox")
+    checkbox.check()
+    dialog.get_by_role("textbox").fill("synthetic question")
+    with page.expect_request(lambda req: req.url.endswith("/api/agent/chat")) as posted:
+        dialog.locator("button[type=submit]").click()
+    if language == "en":
+        page.wait_for_function(
+            "() => !!sessionStorage.getItem('quantCompass.agent.gemini.session')"
+        )
+        expect(provider).to_be_disabled()
+        other = page.context.new_page()
+        try:
+            other.goto(server_url)
+            other.locator(".agent-fab").click()
+            expect(other.get_by_role("checkbox")).not_to_be_checked()
+            second = {
+                **posted.value.post_data_json,
+                "provider": "openai",
+                "request_id": str(uuid4()),
+            }
+            rejected = other.request.post(server_url + "/api/agent/chat", data=second)
+            assert (
+                rejected.status == 409
+                and rejected.json()["error"]["code"] == "TURN_ACTIVE"
+            )
+            page.reload()
+            page.locator("#fundCodeInput").fill("900001")
+            page.locator(".agent-fab").click()
+            expect(checkbox).not_to_be_checked()
+            with page.expect_request(
+                lambda req: req.url.endswith("/api/agent/chat")
+            ) as recovery:
+                dialog.get_by_role("button", name="Recover turn").click()
+            assert recovery.value.post_data_json["mode"] == "recover"
+        finally:
+            release.set()
+            other.close()
+    expect(dialog.get_by_text("Synthetic Google reply")).to_be_visible()
+    provider.select_option("openai")
+    expect(checkbox).not_to_be_checked()
+    expect(dialog.get_by_text("Synthetic Google reply")).to_have_count(0)
+    provider.select_option("gemini")
+    expect(dialog.get_by_text("Synthetic Google reply")).to_be_visible()
+    expect(checkbox).not_to_be_checked()
+    dialog.get_by_role(
+        "button", name="清空对话" if language == "zh" else "Clear conversation"
+    ).click()
+    expect(dialog.get_by_text("Synthetic Google reply")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(page.locator(".agent-fab")).to_be_focused()
+    expect(page.locator("#fundCodeInput")).to_have_value("900001")
+    assert requests == ["POST", "GET", "DELETE"]
+    # Close only our fake client's transports. Its ASGI lifespan belongs to the shared fixture.
+    asyncio.run(isolated.close())
+
+
 ANALYZE_BUTTON = "1. 寻找最优策略"
 RECOMMEND_BUTTON = "开始分析 & 获取建议"
 FEE_LABELS = {

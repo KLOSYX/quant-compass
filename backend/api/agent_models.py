@@ -19,6 +19,7 @@ LocalID = Annotated[UUID, BeforeValidator(_uuid)]
 
 class SendMessage(StrictModel):
     mode: Literal["send"]
+    provider: Literal["openai", "gemini"] = "openai"
     session_id: LocalID | None
     message: Annotated[str, Field(min_length=1, max_length=4000)]
     request_id: LocalID
@@ -41,7 +42,20 @@ class CancelRequest(StrictModel):
     request_id: LocalID
 
 
+class ProviderStatus(StrictModel):
+    configured: bool
+    model: str | None
+    retention: Literal["openai_hosted_session", "gemini_stored_interactions"]
+
+
+class Providers(StrictModel):
+    openai: ProviderStatus
+    gemini: ProviderStatus
+
+
 class AgentStatus(StrictModel):
+    providers: Providers
+    default_provider: Literal["openai", "gemini"] | None
     enabled: bool
     configured: bool
     model: str | None

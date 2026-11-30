@@ -50,14 +50,88 @@ def upstream_error(error: Exception) -> BridgeError:
     )
 
 
-class AgentBridge(SessionLifecycle):
-    def __init__(
-        self, client, model: str, tools: Iterable[LocalTool] = WORKBENCH_TOOLS
-    ):
-        self._sessions = client.beta.agents.sessions
+class ToolBridge:
+    def __init__(self, model, tools, worker_slots=None):
         self._model = model
         self._tools = {tool.name: tool for tool in tools}
-        self._worker_slots = asyncio.Semaphore(2)
+        self._worker_slots = worker_slots or asyncio.Semaphore(2)
+
+    async def local_call(self, turn, action):
+        key = action.turn_id, action.call_id
+        if key not in turn.tool_calls:
+            if len(turn.tool_calls) >= MAX_TOOLS:
+                raise BridgeError(
+                    "TOOL_LIMIT", "The turn exceeded its local tool limit."
+                )
+            if key not in turn.pending_tools:
+                turn.pending_tools[key] = asyncio.create_task(
+                    self._run_tool(turn, action)
+                )
+            turn.tool_calls[key] = await asyncio.shield(turn.pending_tools[key])
+            del turn.pending_tools[key]
+        return turn.tool_calls[key]
+
+    def start(
+        self,
+        session: ManagedSession,
+        request_id: UUID,
+        context: WorkbenchContext,
+        message: str,
+    ) -> ManagedTurn:
+        turn = session.reserve(request_id, context)
+        turn.task = asyncio.create_task(self._drive(session, turn, message))
+        return turn
+
+    async def _run_tool(self, turn: ManagedTurn, action) -> ToolCall:
+        tool = self._tools.get(action.name)
+        if tool is None:
+            return ToolCall.from_action(
+                action, tool_failure("TOOL_NOT_ALLOWED", "This tool is unavailable.")
+            )
+        identifier = uuid4().hex
+        turn.emit("tool_start", tool=tool.name, tool_id=identifier)
+        try:
+            async with asyncio.timeout(TOOL_TIMEOUT):
+                await self._worker_slots.acquire()
+                if turn.cancel_requested or turn.status in TERMINAL_STATES:
+                    self._worker_slots.release()
+                    return ToolCall.from_action(
+                        action,
+                        tool_failure("TURN_STOPPED", "The turn has stopped."),
+                        tool_id=identifier,
+                    )
+                worker = asyncio.create_task(
+                    asyncio.to_thread(
+                        execute_bounded, tool, turn.context, action.arguments
+                    )
+                )
+                worker.add_done_callback(lambda _: self._worker_slots.release())
+                outcome = await asyncio.shield(worker)
+        except TimeoutError:
+            outcome = tool_failure(
+                "TOOL_TIMEOUT", "The local tool timed out.", retryable=True
+            )
+        call = ToolCall.from_action(action, outcome, tool_id=identifier)
+        if not turn.cancel_requested and turn.status not in TERMINAL_STATES:
+            turn.emit("tool_result", **call.browser_card())
+        return call
+
+
+class AgentBridge(ToolBridge, SessionLifecycle):
+    def __init__(
+        self,
+        client,
+        model: str,
+        tools: Iterable[LocalTool] = WORKBENCH_TOOLS,
+        *,
+        worker_slots=None,
+    ):
+        self._sessions = client.beta.agents.sessions
+        super().__init__(model, tools, worker_slots)
+        self._client = client
+
+    async def close(self):
+        await self._client.close()
 
     async def open_session(self) -> ManagedSession:
         try:
@@ -75,17 +149,6 @@ class AgentBridge(SessionLifecycle):
             return ManagedSession(remote_id=session.id)
         except Exception as exc:
             raise upstream_error(exc) from exc
-
-    def start(
-        self,
-        session: ManagedSession,
-        request_id: UUID,
-        context: WorkbenchContext,
-        message: str,
-    ) -> ManagedTurn:
-        turn = session.reserve(request_id, context)
-        turn.task = asyncio.create_task(self._drive(session, turn, message))
-        return turn
 
     async def _drive(
         self, session: ManagedSession, turn: ManagedTurn, message: str
@@ -292,21 +355,9 @@ class AgentBridge(SessionLifecycle):
             if turn.cancel_requested or turn.status in TERMINAL_STATES:
                 return
             key = action.turn_id, action.call_id
-            call = turn.tool_calls.get(key)
-            if call is None:
-                if len(turn.tool_calls) >= MAX_TOOLS:
-                    raise BridgeError(
-                        "TOOL_LIMIT", "The turn exceeded its local tool limit."
-                    )
-                if key not in turn.pending_tools:
-                    turn.pending_tools[key] = asyncio.create_task(
-                        self._run_tool(turn, action)
-                    )
-                call = await asyncio.shield(turn.pending_tools[key])
-                del turn.pending_tools[key]
-                turn.tool_calls[key] = call
-            elif key in turn.delivered_tools and not reconcile:
+            if key in turn.delivered_tools and not reconcile:
                 continue
+            call = await self.local_call(turn, action)
             async with session.control:
                 if turn.cancel_requested or session.active is not turn:
                     return
@@ -316,30 +367,3 @@ class AgentBridge(SessionLifecycle):
                     idempotency_key=call.tool_id,
                 )
                 turn.delivered_tools.add(key)
-
-    async def _run_tool(self, turn: ManagedTurn, action) -> ToolCall:
-        tool = self._tools.get(action.name)
-        if tool is None:
-            return ToolCall.from_action(
-                action, tool_failure("TOOL_NOT_ALLOWED", "This tool is unavailable.")
-            )
-        identifier = uuid4().hex
-        turn.emit("tool_start", tool=tool.name, tool_id=identifier)
-        try:
-            async with asyncio.timeout(TOOL_TIMEOUT):
-                await self._worker_slots.acquire()
-                worker = asyncio.create_task(
-                    asyncio.to_thread(
-                        execute_bounded, tool, turn.context, action.arguments
-                    )
-                )
-                worker.add_done_callback(lambda _: self._worker_slots.release())
-                outcome = await asyncio.shield(worker)
-        except TimeoutError:
-            outcome = tool_failure(
-                "TOOL_TIMEOUT", "The local tool timed out.", retryable=True
-            )
-        call = ToolCall.from_action(action, outcome, tool_id=identifier)
-        if not turn.cancel_requested and turn.status not in TERMINAL_STATES:
-            turn.emit("tool_result", **call.browser_card())
-        return call

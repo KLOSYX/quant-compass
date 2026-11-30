@@ -4,7 +4,7 @@ import {TextDecoder, TextEncoder} from 'util';
 import {LanguageProvider} from '../../LanguageContext';
 import {agentTranslations} from '../../i18n/agentTranslations';
 import {bindRecommendation, buildAgentContext} from './AgentContextBuilder';
-import {readEvents, saveConversation} from './agentTransport';
+import {readEvents, savedConversation, saveConversation} from './agentTransport';
 import AgentDrawer from './AgentDrawer';
 
 const request = 'a8c8b03c-279d-4a5c-a011-ccb1dd611114';
@@ -103,12 +103,12 @@ test('streamed simulation renders server-supplied differences, replaces text saf
     const payload = JSON.parse(fetch.mock.calls[1][1].body);
     expect(payload.workbench_context.plan.status).toBe('missing');
     expect(payload.cloud_consent).toBe(true);
-    expect(Object.keys(sessionStorage)).toEqual(['quantCompass.agent.session']);
+    expect(Object.keys(sessionStorage).sort()).toEqual(['quantCompass.agent.openai.session', 'quantCompass.agent.provider']);
     fireEvent.click(button('Clear conversation'));
     expect(await screen.findByRole('alert')).toHaveTextContent('UPSTREAM_ERROR');
     expect(screen.getByText('<b>结果</b>')).toBeInTheDocument();
     fireEvent.click(button('Clear conversation'));
-    await waitFor(() => expect(sessionStorage.length).toBe(0));
+    await waitFor(() => expect(Object.keys(sessionStorage)).toEqual(['quantCompass.agent.provider']));
     expect(fetch.mock.calls[3][0]).toBe('/api/agent/sessions/' + session);
     expect(fetch.mock.calls[3][1].method).toBe('DELETE');
 });
@@ -122,7 +122,7 @@ test('stop targets the pending request and waits for confirmed cancellation', as
     global.fetch.mockResolvedValueOnce(status()).mockResolvedValueOnce(reader)
         .mockResolvedValueOnce(asJson({session_id: session, request_id: request, status: 'cancelling'}));
     await open(); submit('stop me');
-    await waitFor(() => expect(sessionStorage.getItem('quantCompass.agent.session')).toBe(session));
+    await waitFor(() => expect(sessionStorage.getItem('quantCompass.agent.openai.session')).toBe(session));
     fireEvent.click(button('Stop'));
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
     expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({request_id: request});
@@ -130,7 +130,7 @@ test('stop targets the pending request and waits for confirmed cancellation', as
     expect(button('Clear conversation')).toBeDisabled();
     await act(async () => release());
     expect(await screen.findByText('Cancelled')).toBeVisible();
-    expect(sessionStorage.getItem('quantCompass.agent.pending')).toBeNull();
+    expect(sessionStorage.getItem('quantCompass.agent.openai.pending')).toBeNull();
 });
 
 test('refresh recovers original request without sending a new message; invalid versions are rejected', async () => {
@@ -150,6 +150,52 @@ test('Chinese and English labels have the same keys and substitutions', () => {
         expect(zh[key]).toMatch(/\S/);
         expect((en[key].match(/\{[^}]+\}/g) || []).sort()).toEqual((zh[key].match(/\{[^}]+\}/g) || []).sort());
     }
+});
+
+test('provider switch clears consent and draft, isolates history, and validates the SSE recipient', async () => {
+    const both = asJson({enabled: true, default_provider: 'gemini', providers: {
+        openai: {configured: true, model: 'oa'}, gemini: {configured: true, model: 'gm'}
+    }});
+    global.fetch.mockResolvedValueOnce(both).mockResolvedValueOnce(chunks(
+        first('send').replace('"mode":"send"', '"mode":"send","provider":"gemini"') + text(2,'replace','Gemini only') + end(3)));
+    await open();
+    const selector = screen.getByRole('combobox', {name: 'Cloud provider'});
+    expect(selector.value).toBe('gemini');
+    expect(screen.getByText(/Google stores interactions/)).toBeVisible();
+    submit('For Google');
+    await screen.findByText('Gemini only');
+    expect(JSON.parse(fetch.mock.calls[1][1].body).provider).toBe('gemini');
+    fireEvent.change(screen.getByRole('textbox'), {target: {value: 'private draft'}});
+    fireEvent.change(selector,{target:{value:'openai'}});
+    expect(screen.queryByText('Gemini only')).toBeNull();
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(screen.getByText(/OpenAI hosts and stores/)).toBeVisible();
+    fireEvent.change(selector,{target:{value:'gemini'}});
+    expect(screen.getByText('Gemini only')).toBeVisible();
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(savedConversation('gemini').session).toBe(session);
+    expect(savedConversation('openai').session).toBeNull();
+    const receive = jest.fn();
+    await expect(readEvents(chunks(first('send') + end(2)), request, null, receive, 'gemini')).rejects.toMatchObject({code:'INVALID_STREAM'});
+    expect(receive).not.toHaveBeenCalled();
+});
+
+test('legacy pointers migrate to OpenAI and an outstanding turn pins the recipient on refresh', async () => {
+    sessionStorage.setItem('quantCompass.agent.session',session);
+    sessionStorage.setItem('quantCompass.agent.pending',request);
+    global.fetch.mockResolvedValueOnce(asJson({enabled:true,default_provider:'gemini',providers:{
+        openai:{configured:true},gemini:{configured:true}}}));
+    await open();
+    const selector = screen.getByRole('combobox',{name:'Cloud provider'});
+    expect(selector).toHaveValue('openai');
+    expect(selector).toBeDisabled();
+    expect(savedConversation('openai')).toEqual({session,pending:request});
+    expect(savedConversation('gemini')).toEqual({session:null,pending:null});
+    expect(sessionStorage.getItem('quantCompass.agent.pending')).toBeNull();
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 test('a queued stop for a rejected request cannot cancel its successor', async () => {

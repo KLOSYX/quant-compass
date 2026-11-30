@@ -185,10 +185,13 @@ def test_agent_http_boundaries_without_upstream(monkeypatch):
     secret = "private-untrusted-value"
     with TestClient(app) as client:
         response = client.get("/api/agent/status")
-        assert response.json() == {
+        assert {
+            key: response.json()[key]
+            for key in ("enabled", "configured", "model", "retention")
+        } == {
             "enabled": True,
             "configured": False,
-            "model": agent_routes.AgentConfig.from_environment().model,
+            "model": agent_routes.provider_status()["model"],
             "retention": "openai_hosted_session",
         }
         cookie = response.headers["set-cookie"].lower()

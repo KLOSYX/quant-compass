@@ -1,6 +1,7 @@
 """Local-only Agent endpoints with bounded request parsing and SSE v1."""
 
 import json
+from contextlib import asynccontextmanager
 from typing import Annotated
 from uuid import UUID
 from fastapi import APIRouter, Body, Request, Response
@@ -10,7 +11,7 @@ from fastapi.routing import APIRoute
 from openai import APIError
 
 from agent.bridge import upstream_error
-from agent.config import AgentConfig
+from agent.config import provider_status
 from agent.service import AgentService, event_stream
 from agent.turn import BridgeError
 from api.agent_models import (
@@ -39,6 +40,7 @@ HTTP_ERRORS = {
     "TURN_NOT_FOUND": 404,
     "TURN_ACTIVE": 409,
     "TURN_MISMATCH": 409,
+    "PROVIDER_MISMATCH": 409,
     "DUPLICATE_REQUEST": 409,
     "BODY_TOO_LARGE": 413,
     "UNSUPPORTED_MEDIA_TYPE": 415,
@@ -143,7 +145,20 @@ class LocalAgentRoute(APIRoute):
         return run
 
 
+@asynccontextmanager
+async def lifespan(app):
+    service = SERVICE
+    service.lifespan_users += 1
+    try:
+        yield
+    finally:
+        service.lifespan_users -= 1
+        if not service.lifespan_users:
+            await service.close()
+
+
 router = APIRouter(
+    lifespan=lifespan,
     prefix="/agent",
     route_class=LocalAgentRoute,
     responses={
@@ -167,13 +182,7 @@ async def status(request: Request, response: Response):
             path="/api/agent",
         )
     response.headers["Cache-Control"] = "no-store"
-    config = AgentConfig.from_environment()
-    return AgentStatus(
-        enabled=True,
-        configured=config.configured,
-        model=config.model,
-        retention="openai_hosted_session",
-    )
+    return AgentStatus(**provider_status())
 
 
 @router.post(
@@ -194,7 +203,7 @@ async def chat(
         session, turn = SERVICE.send(identity, payload)
     else:
         session = SERVICE.session(identity, payload.session_id)
-        turn = SERVICE.get_bridge().recover(session, payload.request_id)
+        turn = SERVICE.get_bridge(session.provider).recover(session, payload.request_id)
     return StreamingResponse(
         event_stream(session, turn, payload.mode),
         media_type="text/event-stream",
@@ -211,7 +220,9 @@ async def cancel(
     session_id: UUID, payload: CancelRequest, request: Request, response: Response
 ):
     session = SERVICE.session(owner(request), session_id)
-    state = await SERVICE.get_bridge().cancel(session, payload.request_id)
+    state = await SERVICE.get_bridge(session.provider).cancel(
+        session, payload.request_id
+    )
     response.status_code = 202 if state == "cancelling" else 200
     return CancelStatus(
         session_id=session_id, request_id=payload.request_id, status=state
@@ -222,6 +233,6 @@ async def cancel(
 async def delete(session_id: UUID, request: Request):
     identity = owner(request)
     session = SERVICE.session(identity, session_id)
-    await SERVICE.get_bridge().delete(session)
-    del SERVICE.by_owner[identity]
+    await SERVICE.get_bridge(session.provider).delete(session)
+    del SERVICE.by_owner[identity, session.provider]
     return DeleteStatus(session_id=session_id, deleted=True)

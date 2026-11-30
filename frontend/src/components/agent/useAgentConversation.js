@@ -4,8 +4,8 @@ import { agentRequest, applyEvent, readEvents, savedConversation, saveConversati
 const blankTurn = (id, question, context) => ({id, question, stage: context?.stage, hash: context?.plan?.decision_hash,
     planStatus: context?.plan?.status, parts: {}, cards: {}, status: 'running'});
 
-export default function useAgentConversation() {
-    const [ids, setIds] = useState(savedConversation);
+export default function useAgentConversation(provider) {
+    const [ids, setIds] = useState(() => savedConversation(provider));
     const current = useRef(ids);
     const [turns, setTurns] = useState([]);
     const [busy, setBusy] = useState(false);
@@ -14,7 +14,7 @@ export default function useAgentConversation() {
     const [lost, setLost] = useState(false);
     const reader = useRef(null);
     const queuedStop = useRef(null);
-    const initial = useRef(null);
+    const [deletePending, setDeletePending] = useState(false);
     const alive = useRef(true);
 
     useEffect(() => {
@@ -24,7 +24,7 @@ export default function useAgentConversation() {
 
     function remember(session, pending) {
         current.current = {session, pending};
-        saveConversation(session, pending);
+        saveConversation(session, pending, provider);
         if (alive.current) setIds(current.current);
     }
     function edit(id, update) {
@@ -33,7 +33,6 @@ export default function useAgentConversation() {
     function finish(id, status) {
         if (['cancelled', 'completed', 'failed'].includes(status) && current.current.pending === id) {
             remember(current.current.session, null);
-            initial.current = null;
             queuedStop.current = null;
             setStopping(false);
         }
@@ -81,7 +80,6 @@ export default function useAgentConversation() {
                 if (!alive.current) return;
                 if (name === 'session') {
                     remember(event.session_id, id);
-                    initial.current = null;
                     if (queuedStop.current === id) {
                         queuedStop.current = null;
                         void stopRequest(event.session_id, id);
@@ -93,13 +91,13 @@ export default function useAgentConversation() {
                     finish(id, event.status);
                     setStopping(false);
                 }
-            });
+            }, provider);
         } catch (failure) {
             if (!alive.current || receivedDone) return;
             const code = failure.code || 'STREAM_INTERRUPTED';
             setError(code);
             if (code === 'SESSION_NOT_FOUND' || (code === 'TURN_NOT_FOUND' && querying.mode === 'recover')) setLost(true);
-            const rejected = ['INVALID_INPUT','BODY_TOO_LARGE','BAD_REQUEST','AGENT_UNAVAILABLE','CONSENT_REQUIRED','ORIGIN_FORBIDDEN','TURN_ACTIVE'].includes(code);
+            const rejected = ['INVALID_INPUT','BODY_TOO_LARGE','BAD_REQUEST','AGENT_UNAVAILABLE','CONSENT_REQUIRED','ORIGIN_FORBIDDEN','TURN_ACTIVE','PROVIDER_MISMATCH'].includes(code);
             edit(id, turn => ({...turn, status: rejected ? 'failed' : 'unconfirmed'}));
             if (rejected) finish(id, 'failed');
             setStopping(false);
@@ -110,12 +108,11 @@ export default function useAgentConversation() {
     }
 
     function send(message, context, consent) {
-        if (!consent || !message.trim() || reader.current || current.current.pending) return;
+        if (!consent || !message.trim() || reader.current || current.current.pending || deletePending) return;
         const id = crypto.randomUUID();
-        const payload = {mode: 'send', session_id: current.current.session, request_id: id,
+        const payload = {mode: 'send', provider, session_id: current.current.session, request_id: id,
             message: message.trim(), workbench_context: context, cloud_consent: true};
         remember(payload.session_id, id);
-        initial.current = payload;
         setTurns(previous => [...previous, blankTurn(id, payload.message, context)]);
         void exchange(payload);
     }
@@ -123,21 +120,21 @@ export default function useAgentConversation() {
     function recover() {
         const {session, pending} = current.current;
         if (!pending || reader.current) return;
-        if (!session && !initial.current) { setLost(true); return; }
+        if (!session) { setLost(true); return; }
         setTurns(previous => previous.some(turn => turn.id === pending)
             ? previous.map(turn => turn.id === pending ? {...turn, status: 'running', error: null} : turn)
             : [...previous, blankTurn(pending, null, null)]);
-        void exchange(session ? {mode: 'recover', session_id: session, request_id: pending} : initial.current);
+        void exchange({mode: 'recover', session_id: session, request_id: pending});
     }
     function reset() {
         remember(null, null);
         setTurns([]); setLost(false); setError(''); setStopping(false);
-        initial.current = null; queuedStop.current = null;
+        setDeletePending(false); queuedStop.current = null;
     }
     async function clear() {
         const {session, pending} = current.current;
         if (pending || busy || !session) return;
-        setBusy(true); setError('');
+        setBusy(true); setDeletePending(true); setError('');
         try {
             const response = await agentRequest('/sessions/' + session, 'DELETE');
             const result = await response.json();
@@ -148,5 +145,5 @@ export default function useAgentConversation() {
             if (failure.code === 'SESSION_NOT_FOUND') setLost(true);
         } finally { setBusy(false); }
     }
-    return {ids, turns, busy, stopping, error, lost, send, stop, recover, clear, reset};
+    return {ids, turns, busy, deletePending, stopping, error, lost, send, stop, recover, clear, reset};
 }

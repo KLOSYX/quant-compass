@@ -82,6 +82,7 @@ class ManagedTurn:
 @dataclass
 class ManagedSession:
     remote_id: str = field(repr=False)
+    provider: str = "openai"
     creation_uncertain: bool = False
     delete_attempted: bool = False
     deleting: bool = False

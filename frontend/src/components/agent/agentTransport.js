@@ -1,16 +1,38 @@
 const endpoint = '/api/agent';
-const sessionKey = 'quantCompass.agent.session';
-const requestKey = 'quantCompass.agent.pending';
+const prefix = 'quantCompass.agent.';
+const slotKey = (provider, field) => prefix + provider + '.' + field;
 
-export function savedConversation() {
-    try { return {session: sessionStorage.getItem(sessionKey), pending: sessionStorage.getItem(requestKey)}; }
-    catch { return {session: null, pending: null}; }
+export function savedProvider() {
+    try { return sessionStorage.getItem(prefix + 'provider'); } catch { return null; }
 }
-export function saveConversation(session, pending) {
-    for (const [key, value] of [[sessionKey, session], [requestKey, pending]]) {
+export function saveProvider(provider) {
+    try { sessionStorage.setItem(prefix + 'provider', provider); } catch { /* Private tab. */ }
+}
+export function savedConversation(provider = 'openai') {
+    try {
+        const fields = ['session', 'pending'];
+        const ids = Object.fromEntries(fields.map(field => [field, sessionStorage.getItem(slotKey(provider, field))]));
+        if (provider === 'openai') {
+            const legacy = Object.fromEntries(fields.map(field => [field, sessionStorage.getItem(prefix + field)]));
+            // A pending request always belongs to the session it was stored with.
+            if (!(ids.session || ids.pending) || (ids.session && ids.session === legacy.session)) {
+                for (const field of fields) {
+                    if (!ids[field] && legacy[field]) {
+                        sessionStorage.setItem(slotKey(provider, field), legacy[field]);
+                        ids[field] = legacy[field];
+                    }
+                }
+            }
+            if (ids.session || ids.pending) fields.forEach(field => sessionStorage.removeItem(prefix + field));
+        }
+        return ids;
+    } catch { return {session: null, pending: null}; }
+}
+export function saveConversation(session, pending, provider = 'openai') {
+    for (const [field, value] of [['session', session], ['pending', pending]]) {
         try {
-            if (value) sessionStorage.setItem(key, value);
-            else sessionStorage.removeItem(key);
+            if (value) sessionStorage.setItem(slotKey(provider, field), value);
+            else sessionStorage.removeItem(slotKey(provider, field));
         } catch { /* A storage-restricted tab can still use the in-memory session. */ }
     }
 }
@@ -42,7 +64,7 @@ function validCard(data) {
             && ['cash', 'fees', 'settlement', 'deviations'].every(key => object(plan[key])));
 }
 const knownTools = new Set(['get_workbench_snapshot', 'explain_plan_reconciliation', 'simulate_what_if', 'inspect_asset', 'get_decision_history']);
-export async function readEvents(response, requestId, sessionId, receive) {
+export async function readEvents(response, requestId, sessionId, receive, provider = 'openai') {
     if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) throw protocolError();
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8', {fatal: true});
@@ -59,7 +81,7 @@ export async function readEvents(response, requestId, sessionId, receive) {
             || (session && data.session_id !== session) || (!sequence && event !== 'session') || done) throw protocolError();
         session = data.session_id;
         sequence = data.seq;
-        if (event === 'session' && (sequence !== 1 || !['send','recover'].includes(data.mode)
+        if (event === 'session' && ((data.provider === undefined ? 'openai' : data.provider) !== provider || sequence !== 1 || !['send','recover'].includes(data.mode)
             || !['assets','frontier','holdings_budget','recommendation','backtest'].includes(data.stage)
             || !['current','stale','missing'].includes(data.plan_status)
             || (data.decision_hash !== null && !/^[a-f0-9]{64}$/.test(data.decision_hash)))) throw protocolError();

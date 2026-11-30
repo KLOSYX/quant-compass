@@ -7,6 +7,8 @@ import secrets
 
 from agent.bridge import AgentBridge
 from agent.config import AgentConfig
+from agent.gemini_bridge import GeminiBridge
+from agent.gemini_interactions import GeminiSession
 from agent.turn import BridgeError, ManagedSession, TERMINAL_STATES
 from agent.tools import encode_json
 
@@ -16,6 +18,11 @@ class AgentService:
         self.signing_key = secrets.token_bytes(32)
         self.by_owner = {}
         self.bridge = None
+        self.gemini_bridge = None
+        self._owned = []
+        self._requests = {}
+        self.worker_slots = asyncio.Semaphore(2)
+        self.lifespan_users = 0
 
     def issue_owner(self):
         nonce = secrets.token_urlsafe(32)
@@ -34,48 +41,99 @@ class AgentService:
             else None
         )
 
-    def get_bridge(self):
-        if self.bridge is None:
-            config = AgentConfig.from_environment()
+    def get_bridge(self, provider="openai"):
+        bridge = self.bridge if provider == "openai" else self.gemini_bridge
+        if bridge is None:
+            config = AgentConfig.from_environment(provider)
             if not config.configured:
                 raise BridgeError(
-                    "AGENT_UNAVAILABLE", "Configure the workbench assistant first."
+                    "AGENT_UNAVAILABLE", "Configure the selected provider first."
                 )
-            self.bridge = AgentBridge(config.client(), config.model)
-        return self.bridge
+            if provider == "openai":
+                bridge = self.bridge = AgentBridge(
+                    config.client(), config.model, worker_slots=self.worker_slots
+                )
+            else:
+                bridge = self.gemini_bridge = GeminiBridge(
+                    config, worker_slots=self.worker_slots
+                )
+            self._owned.append(bridge)
+        return bridge
+
+    async def close(self):
+        tasks = [
+            t.task
+            for s in self.by_owner.values()
+            for t in s.turns.values()
+            if t.task and not t.task.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for bridge in self._owned:
+            await bridge.close()
+        self._owned.clear()
+        self.bridge = self.gemini_bridge = None
+        self.by_owner.clear()
+        self._requests.clear()
 
     def session(self, owner, session_id):
-        session = self.by_owner.get(owner)
-        if session is None or session.session_id != session_id:
-            raise BridgeError(
-                "SESSION_NOT_FOUND", "This workspace session is unavailable."
-            )
-        return session
+        for provider in ("openai", "gemini"):
+            session = self.by_owner.get((owner, provider))
+            if session and session.session_id == session_id:
+                return session
+        raise BridgeError("SESSION_NOT_FOUND", "This workspace session is unavailable.")
 
     def send(self, owner, payload):
         if owner is None:
             raise BridgeError(
                 "ORIGIN_FORBIDDEN", "Initialize the local workbench session first."
             )
+        provider = payload.provider
+        slot = (owner, provider)
+        session = self.by_owner.get(slot)
         if payload.session_id is not None:
-            session = self.session(owner, payload.session_id)
-        elif owner in self.by_owner:
-            session = self.by_owner[owner]
-            code = (
-                "DUPLICATE_REQUEST"
-                if payload.request_id in session.turns
-                else "TURN_ACTIVE"
+            bound = self.session(owner, payload.session_id)
+            if bound.provider != provider:
+                raise BridgeError(
+                    "PROVIDER_MISMATCH", "Select the provider bound to this session."
+                )
+        previous = self._requests.get((owner, payload.request_id))
+        if previous:
+            if previous[0] != provider:
+                raise BridgeError(
+                    "PROVIDER_MISMATCH", "This request belongs to the other provider."
+                )
+            error = BridgeError(
+                "DUPLICATE_REQUEST", "Recover the existing workspace conversation."
             )
-            error = BridgeError(code, "Recover the existing workspace conversation.")
+            error.session_id = previous[1]
+            raise error
+        other = self.by_owner.get(
+            (owner, "openai" if provider == "gemini" else "gemini")
+        )
+        if other and (other.active or other.deleting or other.delete_attempted):
+            raise BridgeError(
+                "TURN_ACTIVE", "Finish the operation with the other provider first."
+            )
+        if session and payload.session_id is None:
+            error = BridgeError(
+                "TURN_ACTIVE", "Recover the existing workspace conversation."
+            )
             error.session_id = session.session_id
             raise error
-        else:
-            self.get_bridge()
-            session = ManagedSession(remote_id="")
-            self.by_owner[owner] = session
-        return session, self.get_bridge().start(
+        bridge = self.get_bridge(provider)
+        if session is None:
+            session = (GeminiSession if provider == "gemini" else ManagedSession)(
+                remote_id=""
+            )
+        turn = bridge.start(
             session, payload.request_id, payload.workbench_context, payload.message
         )
+        self.by_owner[slot] = session
+        self._requests[(owner, payload.request_id)] = (provider, session.session_id)
+        return session, turn
 
 
 async def event_stream(session, turn, mode):
@@ -126,6 +184,7 @@ async def event_stream(session, turn, mode):
         "session",
         {
             "mode": mode,
+            "provider": session.provider,
             "stage": context.stage,
             "plan_status": context.plan.status,
             "decision_hash": context.plan.decision_hash,

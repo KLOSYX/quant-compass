@@ -68,6 +68,21 @@
             "title": "Configured",
             "type": "boolean"
           },
+          "default_provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "openai",
+                  "gemini"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Provider"
+          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -83,6 +98,9 @@
             ],
             "title": "Model"
           },
+          "providers": {
+            "$ref": "#/components/schemas/Providers"
+          },
           "retention": {
             "const": "openai_hosted_session",
             "title": "Retention",
@@ -90,6 +108,8 @@
           }
         },
         "required": [
+          "providers",
+          "default_provider",
           "enabled",
           "configured",
           "model",
@@ -1208,6 +1228,58 @@
         "title": "Plan",
         "type": "object"
       },
+      "ProviderStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "retention": {
+            "enum": [
+              "openai_hosted_session",
+              "gemini_stored_interactions"
+            ],
+            "title": "Retention",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "model",
+          "retention"
+        ],
+        "title": "ProviderStatus",
+        "type": "object"
+      },
+      "Providers": {
+        "additionalProperties": false,
+        "properties": {
+          "gemini": {
+            "$ref": "#/components/schemas/ProviderStatus"
+          },
+          "openai": {
+            "$ref": "#/components/schemas/ProviderStatus"
+          }
+        },
+        "required": [
+          "openai",
+          "gemini"
+        ],
+        "title": "Providers",
+        "type": "object"
+      },
       "RecoverMessage": {
         "additionalProperties": false,
         "properties": {
@@ -1251,6 +1323,15 @@
           "mode": {
             "const": "send",
             "title": "Mode",
+            "type": "string"
+          },
+          "provider": {
+            "default": "openai",
+            "enum": [
+              "openai",
+              "gemini"
+            ],
+            "title": "Provider",
             "type": "string"
           },
           "request_id": {

@@ -297,6 +297,15 @@ Windows 启动脚本会安装缺失的前后端依赖、构建前端、更新 Ak
 
 ### 工作台 AI 助手
 
-在启动后端的进程环境中设置 `OPENAI_API_KEY`（项目密钥）及 `QUANT_COMPASS_AGENT_MODEL`（项目获准使用的 Agents 模型 ID），重启后端，并从本机工作台右下角打开助手。密钥仅由后端读取。未配置时仍可正常使用分析、建议和回测。
+在启动后端的进程环境中设置所用提供商的变量，重启后端，从工作台右下角打开助手。密钥留在后端。可配置一家或两家。
 
-助手使用单进程会话映射。发送前需在抽屉中同意将问题和按需调用的工具摘要交给 OpenAI 托管。刷新可核对待完成轮次；重启后端会失去本地会话映射。如需删除托管会话，请先在原进程核实活动轮已结束，再使用「清空对话」。
+| 接收方 | 后端环境变量 | 项目要求 |
+| --- | --- | --- |
+| OpenAI | `OPENAI_API_KEY`、`QUANT_COMPASS_AGENT_MODEL` | 项目获准使用所选 Agents 模型，托管会话位于美国，执行环境为 `none`。 |
+| Google Gemini | `GEMINI_API_KEY`、`QUANT_COMPASS_GEMINI_MODEL` | 使用 AI Studio 项目密钥，所选模型须支持 Interactions、后台执行、流和自定义函数。 |
+
+可用 `QUANT_COMPASS_AGENT_DEFAULT_PROVIDER=openai` 或 `gemini` 选择初始提供商。未设置时优先已配置的 OpenAI，其次 Gemini。配置检查在本机完成，模型权限需在相应项目核实。两家使用同一套本地计算工具。选择接收方、查看模型和留存说明并同意后，才会发送问题与必要的工具摘要。
+
+Gemini 使用 `store=true`。免费层默认保留 1 天，付费层默认 55 天，可按项目设置缩短。免费服务的输入和回复可能用于产品改进及人工审阅。使用真实财务数据前，请核实部署地区、用途、账单关联、付费层和项目留存设置。层级或资格未知时请使用合成数据。[Google 服务条款](https://ai.google.dev/gemini-api/terms) · [支持地区](https://ai.google.dev/gemini-api/docs/available-regions)
+
+每家都有独立会话。切换后需重新同意。刷新后用「恢复轮次」核对原请求。Gemini 已提交但未返回 ID 时请检查 AI Studio 项目日志。清空前先核实当前轮的终态，Gemini 将从最新到最早逐条删除交互，部分失败时可再次清空。删除确认针对项目中的交互对象。重启后端会丢失本机映射，遗留云端记录需在原项目侧处理。

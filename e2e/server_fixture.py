@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from pathlib import Path
+import os
 import socket
 from threading import Thread
 from time import monotonic, sleep
@@ -110,7 +111,9 @@ def patched_app(audit_path):
 @contextmanager
 def serve_offline(audit_path):
     with patched_app(audit_path) as app, socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
+        listener.bind(
+            ("127.0.0.1", int(os.getenv("QUANT_COMPASS_E2E_AGENT_PORT", "0")))
+        )
         host, port = listener.getsockname()
         server = uvicorn.Server(
             uvicorn.Config(app, host=host, port=port, log_level="warning", ws="none")
