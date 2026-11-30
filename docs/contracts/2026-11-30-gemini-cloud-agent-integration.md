@@ -105,6 +105,35 @@ npm test -- --watchAll=false --runInBand
 
 复核实际生产构建与离线浏览器结果，再核 A7-O/G。交付附工作树、SHA、命令、退出码、OpenAPI diff、各模块行数和逐项证据。离线与实服结论分列；无法核实的删除、跨方发送、伪造已取消、未授权工具、财务不一致或放宽任一门禁均为 Fail。全部适用项有独立通过证据后方可标 Accepted。
 
+## #62 契约修订：首月计划与回测账本的精确相等
+
+修订锚点为双云候选 `942f3e4f37e75fef32dd37ca7dc577e8c6a08161`。对保存的 `d5a8012` 基线和该候选分别原样运行 `repro_p6.py`，均为 `Failures 2`、退出码 1，与 `financial-baseline.log`、`financial-current.log` 一致。这两个版本的执行、账本、回测及 P6 属性测试文件无差异。证据目录为 `C:\Users\klosy\Documents\QuantCompass-Verification\gemini-integration-d5a8012\`。
+
+**不变量。** 在同一截点、同一组已规划交易和相同估值价格下，本月推荐与首期回测须以同一金额记账。卖出应收的分账应保全总额；执行后持仓在计划和账本中应对同一笔近清仓交易采用一致的表示。原 P6 中计划、执行与归因的逐字段 `==` 是本项验收依据。
+
+两例的资产顺序均为 A、B、RiskFree，目标各为 1/3，净值均为 1，期初 Cash、可用已有现金、买卖费率均为 0，规划买入天数为 1。`exit_b=False`、`settle_exit=False`。下表金额单位为元。
+
+| 固定反例 | 已定位的数值路径 | 修复后必须满足 |
+| --- | --- | --- |
+| ① 期初持仓 (0.01, 0.01, 2.0)，新增 0，现金底线 2.02 | `execution.execute_monthly_plan` 按“风险资产净卖出合计加 RiskFree”得到总应收 2.02；补储备卖款先累计 RiskFree 再累计风险资产，得到 2.0199999999999996。`ledger.AccountUnitLedger.apply_execution` 分桶后把余量 4.440892098500626e-16 按现有阈值移除，仅记下较小的储备修复桶。 | 本例的卖款全用于补储备。推荐和回测的 `pending_sale_proceeds`、归因的 `PendingCash` 三者精确等于 2.02，修复储备的卖款仍为应收，可用 Cash 不因此增加。含真实可再投资卖款或分红应收时仍分账。 |
+| ② 期初持仓 (0, 0.01, 0)，新增 2，现金底线 2.01 | 计划对 B 计算卖出 0.009999999999999787，卖后剩余 `0.01 - gross_sell = 2.1337098754514727e-16`，零买入使该值进入 `FundExecution.executable_holding`。账本在 `apply_execution` 按既有近零判断将 B 份额记为 0，回测归因按份额得到 0.0。 | 推荐行、回测执行行、账本归因的 B 期末持仓均精确等于 0.0；卖出毛额、费用、净回款和剩余持仓相互对账，不得以统一舍入截去真实的小额持仓。 |
+
+**书面允许范围。** 仅为上述两项对齐，允许在 `backend/core/execution.py` 的 `execute_monthly_plan` 及必要时在 `backend/core/ledger.py` 的 `AccountUnitLedger.apply_execution` 修正尾差。按来源一致地计算最终持仓及应收分桶；现金底线、交易决策、结算时点、费用及 RiskFree/Cash 分离继续按原规则执行。禁止全局调整 epsilon、统一按分取整，或用展示层覆盖数字。对原“核心决策、推荐/回测沿用基线”和 600 行预算的例外仅限本节列明的路径及预算。
+
+| 路径 | 候选实测行数 | #62 预算及用途 |
+| --- | ---: | --- |
+| `backend/core/execution.py` | 658 | 既有棘轮 658，只减不增。这是本项唯一允许超过 600 行的变更模块。 |
+| `backend/core/ledger.py` | 311 | 默认上限 600，仅处理同一笔执行的持仓入账及两类卖出应收。 |
+| `backend/core/backtest.py` | 711 | 既有棘轮 711，仅作为独立读出端核对执行历史与归因。 |
+| `backend/tests/test_financial_invariants_property.py` | 589 | 原样运行 P6，保留全部精确相等断言、生成策略和覆盖范围。 |
+| `backend/tests/test_plan_ledger_precision.py`、`docs/harness/EVALUATOR_RUBRIC.md` | 新测试；Rubric 53 | 新测试 ≤600 行，固定上表两组输入，复用已有夹具走推荐和首期回测；Rubric 追加不变量、反例及测试入口。 |
+
+**G2/P6 验收。** 先让两条固定回归在未修复版本分别命中原字段，再在修复候选验证。禁止改为 `pytest.approx`、`isclose`、断言前舍入或只比较展示字段。保留原 P6 中独立的账本归因，以及其他资金守恒和费用检查。
+
+1. 从候选工作树以其 backend 解释器运行证据目录中的 `repro_p6.py <候选工作树的 backend 路径>`，要求输出 `Failures 0`、退出码 0。
+2. 从 `backend/` 运行 `uv run --locked --extra test pytest -q tests/test_plan_ledger_precision.py tests/test_financial_invariants_property.py`，固定反例与原生成属性均须通过。
+3. 从仓库根运行 `scripts/verify.ps1 -WithE2E`，要求完整门禁退出 0。由 @verifier 独立记录候选 SHA、两组金额、门禁退出码和 Rubric 入口。双云 A7-O/G 仍按各自实服证据判定。
+
 ## 附录：已安装 SDK 的方法签名
 
 下表代码由绑定资源的 `inspect.signature` 取得。省略哨兵对象的内存地址统一记为 `OMIT`；`NOT_GIVEN` 是 SDK 的 timeout 哨兵。同步与异步参数同名、同序、同默认值；仅流容器类型与 await 方式不同。

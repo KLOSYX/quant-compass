@@ -227,43 +227,43 @@ def execute_monthly_plan(
         safe_sellable,
         _non_negative(planned_sales.get("RiskFree", 0), "planned safe sale"),
     )
-    reserve_repair_net_sell = 0.0
+    reserve_sales = dict.fromkeys(codes, 0.0)
+    reserve_rf_net = 0.0
     if repair_cash_reserve:
-        # Sell only the amount needed to repair the reserve, prioritizing lower
-        # configured fees. Proceeds remain pending unless settlement is confirmed.
-        shortage = max(
-            0.0,
-            cash_reserve
-            - cash_before
-            - external_budget
-            - existing_pending_proceeds
-            - sum(
-                _non_negative(v, f"pending sell {c}")
-                * (1 - _fee_rate(sell_fees.get(c, 0), f"sell fee {c}"))
-                for c, v in pending_sell_amounts.items()
+        # Subtract nominal amounts before converting the required gross sale to float.
+        def nominal(amount):
+            return Decimal(str(amount))
+
+        shortage = nominal(cash_reserve) - sum(
+            map(nominal, (cash_before, external_budget, existing_pending_proceeds))
+        )
+        for code, value in pending_sell_amounts.items():
+            fee = _fee_rate(sell_fees.get(code, 0), f"sell fee {code}")
+            shortage -= nominal(_non_negative(value, f"pending sell {code}")) * (
+                1 - nominal(fee)
             )
-            - sum(sell_amounts[code] * (1 - sell_fee_rates[code]) for code in codes),
+        shortage -= sum(
+            nominal(sell_amounts[c]) * (1 - nominal(sell_fee_rates[c])) for c in codes
         )
-        prior_risk_free_sale = risk_free_sale
-        risk_free_sale = max(
-            risk_free_sale, min(safe_sellable, shortage / (1 - risk_free_sell_fee))
-        )
-        added_rf_net = max(0.0, risk_free_sale - prior_risk_free_sale) * (
-            1 - risk_free_sell_fee
-        )
-        reserve_repair_net_sell += added_rf_net
-        shortage = max(0.0, shortage - risk_free_sale * (1 - risk_free_sell_fee))
+        rf_net_rate = 1 - nominal(risk_free_sell_fee)
+        required_rf = min(safe_sellable, float(shortage / rf_net_rate))
+        added_rf_sale = max(0.0, required_rf - risk_free_sale)
+        reserve_rf_net = added_rf_sale * (1 - risk_free_sell_fee)
+        risk_free_sale = max(risk_free_sale, required_rf)
+        shortage = max(0, shortage - nominal(risk_free_sale) * rf_net_rate)
         for code in sorted(codes, key=lambda item: (sell_fee_rates[item], item)):
+            net_rate = 1 - nominal(sell_fee_rates[code])
             additional = min(
-                sellable[code] - sell_amounts[code],
-                shortage / (1 - sell_fee_rates[code]),
+                nominal(sellable[code]) - nominal(sell_amounts[code]),
+                shortage / net_rate,
             )
-            sell_amounts[code] += additional
-            added_code_net = additional * (1 - sell_fee_rates[code])
-            reserve_repair_net_sell += added_code_net
-            shortage = max(0.0, shortage - added_code_net)
+            sell_amounts[code] = float(nominal(sell_amounts[code]) + additional)
+            reserve_sales[code] = float(additional) * (1 - sell_fee_rates[code])
+            shortage -= additional * net_rate
             if shortage <= EXECUTION_EPSILON:
                 break
+    # Sum repair proceeds in the same asset order as total net proceeds below.
+    reserve_repair_net_sell = sum(reserve_sales.values()) + reserve_rf_net
     net_sell_proceeds = {
         code: sell_amounts[code] * (1.0 - sell_fee_rates[code]) for code in codes
     }

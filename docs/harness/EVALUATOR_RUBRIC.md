@@ -51,3 +51,8 @@
 - 备用分配的原因随基线和试算同时返回。排队停止绑定触发时的请求，提交、失败和后续轮次中 Esc 均可关闭抽屉并返回焦点。见 `backend/tests/test_agent_tools.py` 和 `frontend/src/components/agent/AgentDrawer.test.js`。
 - 固定一只基金的原始净值，仅改变同伴报价频率，正常推荐归档及回放须保留该基金的原始日期、指标和最后观察日。历史 Eastmoney 快照缺少原始日期证据时，指标标为不可用。见 `test_archived_quotes_are_independent_of_peer_quote_dates` 和 `test_unversioned_eastmoney_archive_cannot_establish_observation_dates`。
 - 仅把已退出且零暴露基金的首个报价移到行情截点之后，核对逐期回测、推荐就绪状态、账户风险及活跃基金波动率保持一致。回放中的退出基金须保留代码、空行情及缺失原因。见 [截点回归测试](../../backend/tests/test_unquoted_exit.py)。
+
+### 首月执行与账本精度（G2/P6）
+
+- 固定同一截点及单位净值，核对推荐、首期回测执行和独立账本归因的金额逐字段精确相等。以 A、B、RiskFree 各持 0.01、0.01、2.00 元补足 2.02 元现金底线时，三笔净卖款应全额记入补储备应收，Cash 仍为零。
+- 仅持有 B 0.01 元、新增 2 元、现金底线为 2.01 元时，三处 B 的期末持仓均为零，卖款 0.01 元仍待到账。将底线改为 2.00999 元，核对真实的不足一分的剩余持仓也完整入账。见[固定反例](../../backend/tests/test_plan_ledger_precision.py)及[原 P6 属性测试](../../backend/tests/test_financial_invariants_property.py)。
