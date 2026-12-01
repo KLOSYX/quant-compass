@@ -1,6 +1,7 @@
 """Verify Gemini chain identity, snapshot replacement and Stop at the wire boundary."""
 
 import asyncio
+import json
 from uuid import uuid4
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 from agent.config import AgentConfig
 from agent.gemini_bridge import GeminiBridge
 from agent.gemini_interactions import GeminiSession, Node
+from agent.service import event_stream
 from agent.turn import BridgeError, MAX_TEXT_BYTES
 from tests.agent_fixtures import common_recommendation as common_fixture
 from tests.test_gemini_sdk_contract import interaction, stream
@@ -91,6 +93,51 @@ def test_recovery_retracts_only_current_node_parts(common_recommendation):
                 and data["text"] == ""
             ] == [draft, other]
             assert not child.model_steps
+        finally:
+            await bridge.close()
+
+    asyncio.run(check())
+
+
+def test_recovery_orders_child_by_snapshot_steps_at_byte_limit(common_recommendation):
+    async def check():
+        session = GeminiSession("")
+        turn = session.reserve(uuid4(), common_recommendation[3])
+        root, child = Node("root", None), Node("child", "root")
+        root.replace_texts(turn, {7: "parent"})
+        remaining = MAX_TEXT_BYTES - len(b"parentB")
+        moved = "界" * (remaining // 3) + "x" * (remaining % 3)
+        child.replace_texts(turn, {1: "B", 4: moved})
+        original = dict(turn.parts)
+        bridge = bridge_for(
+            lambda req: httpx.Response(
+                200,
+                json=interaction(
+                    "child", "completed", [output(moved), output("B")], "root"
+                ),
+            )
+        )
+        try:
+            child.snapshot(turn, await bridge._get(child))
+            session.finish(turn, "completed")
+            frames = [
+                json.loads(frame.splitlines()[1][6:])
+                async for frame in event_stream(session, turn, "recover")
+                if frame.startswith("event: text_delta\n")
+            ]
+            assert [frame["text"] for frame in frames if frame["text"]] == [
+                "parent",
+                moved,
+                "B",
+            ]
+            assert len({frame["output_index"] for frame in frames}) == len(frames)
+            by_part = {frame["part_id"]: frame for frame in frames}
+            for (position, _), (part_id, text) in original.items():
+                assert by_part[part_id]["output_index"] == position
+                assert by_part[part_id]["text"] == ("" if text == moved else text)
+            assert (
+                sum(len(frame["text"].encode()) for frame in frames) == MAX_TEXT_BYTES
+            )
         finally:
             await bridge.close()
 

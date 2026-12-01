@@ -45,6 +45,7 @@ class Node:
     seen_events: set = field(default_factory=set)
     model_steps: set = field(default_factory=set)
     positions: dict = field(default_factory=dict)
+    output_offset: int | None = None
     signatures: dict = field(default_factory=dict)
     submitted_calls: set = field(default_factory=set)
     deleted: bool = False
@@ -64,8 +65,15 @@ class Node:
         if type(index) is not int or index < 0:
             raise invalid()
         if index not in self.positions:
-            self.positions[index] = len(turn.item_indices)
-            turn.item_indices[(self.id, index)] = self.positions[index]
+            # A child starts after its parent's finalized steps. Keep gaps for
+            # earlier steps that may only arrive in the authoritative snapshot.
+            if self.output_offset is None:
+                self.output_offset = max(turn.item_indices.values(), default=-1) + 1
+            position = self.output_offset + index
+            if position > 2**53 - 1:  # SSE coordinates must be exact in JavaScript.
+                raise invalid()
+            self.positions[index] = position
+            turn.item_indices[(self.id, index)] = position
         return self.positions[index]
 
     def replace_texts(self, turn, texts):
