@@ -78,12 +78,14 @@ class Node:
     submitted_calls: set = field(default_factory=set)
     deleted: bool = False
 
-    def check(self, obj):
+    def check(self, obj, *, allow_omitted_steps=False):
         if obj.id != self.id or (
             "previous_interaction_id" in obj.model_fields_set
             and obj.previous_interaction_id != self.parent
         ):
             raise invalid()
+        if allow_omitted_steps and "steps" not in obj.model_fields_set:
+            return
         if obj.status in {"completed", "requires_action"} and not isinstance(
             obj.steps, list
         ):
@@ -139,7 +141,11 @@ class Node:
             return
         kind = event.event_type
         if kind in {"interaction.created", "interaction.completed"}:
-            self.check(event.interaction)
+            # A completion notification can omit steps. The stream reader
+            # closes the stream and fetches a full snapshot of this bound ID.
+            self.check(
+                event.interaction, allow_omitted_steps=kind == "interaction.completed"
+            )
         elif kind == "step.start":
             if event.step.type == "model_output":
                 self.model_steps.add(event.index)

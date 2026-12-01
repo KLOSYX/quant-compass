@@ -28,6 +28,129 @@ def output(text):
     return {"type": "model_output", "content": [{"type": "text", "text": text}]}
 
 
+@pytest.mark.parametrize("needs_tool", [False, True])
+def test_terminal_notification_reads_same_node_before_finishing(
+    common_recommendation, needs_tool
+):
+    sent, reads = [], []
+    call = {
+        "type": "function_call",
+        "name": "get_workbench_snapshot",
+        "id": "c1",
+        "arguments": {},
+    }
+
+    def handle(req):
+        if req.method == "POST":
+            body = json.loads(req.content)
+            sent.append(body)
+            parent = body.get("previous_interaction_id")
+            node = "child" if parent else "root"
+            return httpx.Response(
+                200, json=interaction(node, "in_progress", parent=parent)
+            )
+        node = req.url.path.rsplit("/", 1)[-1]
+        parent = "root" if node == "child" else None
+        status = "requires_action" if needs_tool and node == "root" else "completed"
+        if req.url.params.get("stream"):
+            reads.append((node, "stream"))
+            envelope = interaction(node, status)
+            del envelope["steps"], envelope["previous_interaction_id"]
+            return stream(
+                {"event_type": "interaction.completed", "interaction": envelope}
+            )
+        streamed = (node, "stream") in reads
+        reads.append((node, "get"))
+        steps = [call] if status == "requires_action" else [output("confirmed")]
+        return httpx.Response(
+            200,
+            json=interaction(
+                node,
+                status if streamed else "in_progress",
+                steps if streamed else [],
+                parent,
+            ),
+        )
+
+    async def check():
+        bridge, session = bridge_for(handle), GeminiSession("")
+        try:
+            turn = bridge.start(session, uuid4(), common_recommendation[3], "test")
+            await turn.task
+            nodes = ["root", "child"] if needs_tool else ["root"]
+            assert reads == [
+                (node, op) for node in nodes for op in ("get", "stream", "get")
+            ]
+            assert turn.status == "completed" and session.remote_id == nodes[-1]
+            assert [text for _, text in turn.parts.values()] == ["confirmed"]
+            assert len(sent) == len(nodes)
+            if needs_tool:
+                assert sent[1]["previous_interaction_id"] == "root"
+                assert [
+                    (item["type"], item["call_id"]) for item in sent[1]["input"]
+                ] == [("function_result", "c1")]
+        finally:
+            await bridge.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "invalid_at, change",
+    [
+        ("notice", {"id": "other"}),
+        ("notice", {"previous_interaction_id": "other"}),
+        ("notice", {"steps": None}),
+        ("snapshot", {"id": "other"}),
+        ("snapshot", {"previous_interaction_id": "other"}),
+        ("snapshot", {}),
+    ],
+)
+def test_incomplete_notice_never_substitutes_for_checked_snapshot(
+    common_recommendation, invalid_at, change
+):
+    notified = False
+    post_count = final_gets = 0
+
+    def handle(req):
+        nonlocal notified, post_count, final_gets
+        if req.method == "POST":
+            post_count += 1
+        elif req.url.params.get("stream") or notified:
+            obj = interaction("root", "completed")
+            del obj["steps"]
+            if req.url.params.get("stream"):
+                notified = True
+                if invalid_at == "notice":
+                    obj.update(change)
+                return stream(
+                    {"event_type": "interaction.completed", "interaction": obj}
+                )
+            final_gets += 1
+            if change:
+                obj["steps"] = [output("unverified")]
+            obj.update(change)
+            return httpx.Response(200, json=obj)
+        return httpx.Response(200, json=interaction("root", "in_progress"))
+
+    async def check():
+        bridge, session = bridge_for(handle), GeminiSession("")
+        try:
+            turn = bridge.start(session, uuid4(), common_recommendation[3], "test")
+            await turn.task
+            assert (
+                notified
+                and post_count == 1
+                and final_gets == int(invalid_at == "snapshot")
+            )
+            assert turn.status == "unconfirmed" and session.active is turn
+            assert not session.remote_id and not turn.parts and not turn.tool_calls
+        finally:
+            await bridge.close()
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize(
     "wire_fields, accepted",
     [
