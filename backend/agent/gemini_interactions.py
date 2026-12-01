@@ -1,5 +1,6 @@
 """Pinned Developer API transport and validated interaction snapshots."""
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 import json
 from types import SimpleNamespace
@@ -9,6 +10,33 @@ from google import genai
 from agent.turn import BridgeError, ManagedSession
 
 HOST = "https://generativelanguage.googleapis.com"
+
+
+def gemini_tool_definition(tool):
+    definition = tool.definition()
+    if tool.name != "simulate_what_if":
+        return definition
+
+    # Google checks each required name against the properties of that subschema.
+    parameters = deepcopy(definition["parameters"])
+    overrides = parameters["properties"]["overrides"]
+    budget_conflict = overrides["not"]
+    budget_conflict.update(
+        type="object",
+        properties={
+            key: overrides["properties"][key] for key in budget_conflict["required"]
+        },
+    )
+    limits = overrides["properties"]["investment_limits"]
+    item = limits["items"]
+    alternatives = item.pop("anyOf")
+    limits["items"] = {
+        "anyOf": [
+            {**item, "required": [*item["required"], *alternative["required"]]}
+            for alternative in alternatives
+        ]
+    }
+    return {**definition, "parameters": parameters}
 
 
 def open_interactions(config, *, transport=None):

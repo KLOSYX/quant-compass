@@ -136,6 +136,22 @@ def test_invalid_what_if_overrides(common_recommendation, overrides):
     assert outcome.status == "error" and outcome.error["code"] == "INVALID_INPUT"
 
 
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"daily_limit": 200},
+        {"monthly_limit": None},
+        {"daily_limit": None, "monthly_limit": 900},
+    ],
+)
+def test_limit_override_preserves_explicit_fields(common_recommendation, limits):
+    context = common_recommendation[3]
+    overrides = {"investment_limits": [{"code": "Z", **limits}]}
+    outcome = simulate_what_if(context, {"overrides": overrides})
+    assert outcome.status == "ok"
+    assert outcome.data["assumptions"] == overrides
+
+
 def test_missing_stale_and_unconfirmed_plan_errors(
     common_recommendation, monkeypatch, tmp_path
 ):

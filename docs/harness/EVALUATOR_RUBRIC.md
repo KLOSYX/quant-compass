@@ -62,3 +62,5 @@
 - 对已绑定父节点的子对象，分别返回缺省、正确、显式 null 与空字符串父 ID，核对 SDK 保留的字段存在性。用新的完整快照撤回或改写一个模型步骤，确认客户端收到同一 part 的替换事件，祖先节点的文本仍保留。
 - 让运行中的节点持续返回超过 32 KiB 的文本，核对 Stop 发给已知节点且随后 GET 确认终态。同时覆盖取消前已完成的竞态和重复 Stop。见 [Gemini 节点证据测试](../../backend/tests/test_gemini_node_evidence.py)。
 - 先收到子节点的后续步骤，再由完整快照补回前面的步骤。按恢复 SSE 的展示坐标读取，祖先文本应在前，子节点按快照顺序排列。把恰好填满本轮 32 KiB 的文本移到较早步骤，核对旧 part 在原坐标撤回，其他 part 保留原坐标和 ID。见同一测试文件。
+
+- A7-G 首轮曾因额度分支只列 `required`、同层缺少 `properties` 而返回 HTTP 400。检查真实 SDK 序列化的首轮及续接请求，两个分支均声明代码、日限额和月限额。单项、两项及显式 null 分别走本地试算；缺少两种额度或同时指定两种预算应返回 `INVALID_INPUT`。见[出站声明测试](../../backend/tests/test_agent_providers.py)及[本地试算测试](../../backend/tests/test_agent_tools.py)。

@@ -1,6 +1,7 @@
 """Exercise provider binding and lifecycle using local HTTP plus real Gemini serialization."""
 
 import asyncio
+from copy import deepcopy
 import json
 from uuid import uuid4
 from types import SimpleNamespace
@@ -60,6 +61,36 @@ def output(text):
     return {"type": "model_output", "content": [{"type": "text", "text": text}]}
 
 
+def check_gemini_declarations(sent, originals):
+    assert [tool["name"] for tool in sent] == [tool["name"] for tool in originals]
+    for declaration, original in zip(sent, originals, strict=True):
+        if declaration["name"] != "simulate_what_if":
+            assert declaration == original
+            continue
+        overrides = declaration["parameters"]["properties"]["overrides"]
+        conflict = overrides["not"]
+        assert (
+            set(conflict["required"])
+            == set(conflict["properties"])
+            == {"monthly_budget", "monthly_budget_delta"}
+        )
+        branches = overrides["properties"]["investment_limits"]["items"]["anyOf"]
+        assert {frozenset(b["required"]) for b in branches} == {
+            frozenset({"code", "daily_limit"}),
+            frozenset({"code", "monthly_limit"}),
+        }
+        for branch in branches:
+            assert (
+                branch["type"] == "object" and branch["additionalProperties"] is False
+            )
+            assert set(branch["properties"]) == {"code", "daily_limit", "monthly_limit"}
+            for field in ("daily_limit", "monthly_limit"):
+                assert branch["properties"][field] == {
+                    "type": ["number", "null"],
+                    "minimum": 0,
+                }
+
+
 def parse_events(response):
     assert response.status_code == 200 and response.headers["content-type"].startswith(
         "text/event-stream"
@@ -76,6 +107,7 @@ def test_http_shared_tools_followup_ownership_and_partial_deletion(
 ):
     path, _, _, ctx, _ = common_recommendation
     before = path.read_bytes()
+    original_tools = deepcopy([tool.definition() for tool in WORKBENCH_TOOLS])
     arguments = {
         "get_workbench_snapshot": {"section": "assets"},
         "explain_plan_reconciliation": {"scope": "all"},
@@ -183,6 +215,9 @@ def test_http_shared_tools_followup_ownership_and_partial_deletion(
             sent[0][1]["provider"] == "gemini" and sent[-1][1]["status"] == "completed"
         )
         assert len(posts) == 2 and posts[1]["previous_interaction_id"] == "i1"
+        check_gemini_declarations(posts[0]["tools"], original_tools)
+        assert posts[1]["tools"] == posts[0]["tools"]
+        assert [tool.definition() for tool in WORKBENCH_TOOLS] == original_tools
         assert (
             "previous_interaction_id" not in posts[0]
             and "holdings" not in posts[0]["input"]

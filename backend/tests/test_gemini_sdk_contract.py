@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from agent.config import AgentConfig
-from agent.gemini_interactions import open_interactions
+from agent.gemini_interactions import gemini_tool_definition, open_interactions
 from agent.instructions import INSTRUCTIONS
 from agent.registry import WORKBENCH_TOOLS
 
@@ -48,7 +48,7 @@ def test_real_sdk_chain_and_single_post_on_ambiguous_errors():
             "result": [{"type": "text", "text": '{"summary":"fixture"}'}],
         }
     ]
-    definitions = [tool.definition() for tool in WORKBENCH_TOOLS]
+    definitions = [gemini_tool_definition(tool) for tool in WORKBENCH_TOOLS]
     base = dict(
         model="fixture-model",
         tools=definitions,

@@ -3,7 +3,12 @@
 import asyncio
 
 from agent.bridge import MAX_TOOLS, ToolBridge
-from agent.gemini_interactions import Node, invalid, open_interactions
+from agent.gemini_interactions import (
+    Node,
+    gemini_tool_definition,
+    invalid,
+    open_interactions,
+)
 from agent.instructions import INSTRUCTIONS
 from agent.registry import WORKBENCH_TOOLS
 from agent.tools import encode_json
@@ -38,6 +43,9 @@ class GeminiBridge(ToolBridge):
         self, config, *, worker_slots=None, transport=None, tools=WORKBENCH_TOOLS
     ):
         super().__init__(config.model, tools, worker_slots)
+        self._declarations = [
+            gemini_tool_definition(tool) for tool in self._tools.values()
+        ]
         self.client, self.api = open_interactions(config, transport=transport)
 
     async def close(self):
@@ -62,7 +70,7 @@ class GeminiBridge(ToolBridge):
                 model=self._model,
                 input=payload,
                 system_instruction=INSTRUCTIONS,
-                tools=[tool.definition() for tool in self._tools.values()],
+                tools=self._declarations,
                 background=True,
                 store=True,
                 **({"previous_interaction_id": parent} if parent else {}),
