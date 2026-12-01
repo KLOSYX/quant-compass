@@ -112,7 +112,7 @@ def _validated_series(values: pd.Series, name: str) -> pd.Series:
     if not isinstance(values, pd.Series):
         raise ValueError(f"{name} must be a pandas Series")
     parsed = values.astype(float).replace([np.inf, -np.inf], np.nan)
-    if parsed.empty or parsed.isna().any():
+    if parsed.isna().any():
         raise ValueError(f"{name} must contain only finite observations")
     if (parsed <= 0).any():
         raise ValueError(f"{name} must be strictly positive")
@@ -174,6 +174,34 @@ class ReturnQuality:
             raise ValueError("invalid availability_quality")
 
 
+NO_OBSERVATIONS_AT_CUTOFF = "no_observations_at_cutoff"
+
+
+def asset_return_verified(
+    return_quality: Mapping[str, ReturnQuality], code: str
+) -> bool:
+    item = return_quality.get(code)
+    return (
+        item is not None
+        and item.status in {"verified", "reconciled"}
+        and item.corporate_action_coverage_complete
+    )
+
+
+def required_return_quality(quality, exit_codes, holdings, weights):
+    """An unquoted exited fund needs no evidence when the account has no exposure."""
+    return {
+        code: item
+        for code, item in quality.items()
+        if not (
+            NO_OBSERVATIONS_AT_CUTOFF in item.warnings
+            and code in exit_codes
+            and holdings.get(code, 0.0) == 0
+            and weights.get(code, 0.0) == 0
+        )
+    }
+
+
 @dataclass(frozen=True)
 class MarketSnapshot:
     price_series: Mapping[str, AssetPriceSeries]
@@ -199,6 +227,15 @@ class MarketSnapshot:
             )
         if codes != set(normalized_available):
             raise ValueError("available_at must cover every market snapshot asset")
+        for code in codes:
+            quality = self.return_quality[code]
+            missing = NO_OBSERVATIONS_AT_CUTOFF in quality.warnings
+            if (
+                self.price_series[code].values.empty != missing
+                or self.total_return_series[code].values.empty != missing
+                or (missing and quality.status != "unsupported")
+            ):
+                raise ValueError("empty histories must record missing cutoff evidence")
         if not self.data_hash:
             hash_input = {
                 "prices": self.price_series,

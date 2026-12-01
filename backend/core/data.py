@@ -16,7 +16,11 @@ from core.errors import (
     FundNavUnavailableError,
     InvalidInputError,
 )
-from core.market_data import build_market_snapshot, reconstruct_total_return_index
+from core.market_data import (
+    build_market_snapshot,
+    cutoff_histories,
+    reconstruct_total_return_index,
+)
 
 FUND_LIST_CACHE = None
 MONEY_FUND_NAV_CACHE = {}
@@ -757,8 +761,7 @@ def get_fund_data(
                     f"获取基金 {code} 的净值数据时发生错误: {e}"
                 ) from e
 
-    df = pd.DataFrame(fund_data)
-    df = df.sort_index()
+    df = pd.DataFrame(fund_data).sort_index()
     daily_df = pd.DataFrame(daily_fund_data).sort_index()
     daily_total_return_df = pd.DataFrame(daily_total_return_data).sort_index()
 
@@ -855,6 +858,7 @@ def get_fund_data(
             daily_df["RiskFree"] = daily_rf_nav
             daily_total_return_df["RiskFree"] = daily_rf_nav
             df["RiskFree"] = daily_rf_nav.resample("ME").last()
+        daily_fund_data["RiskFree"] = daily_rf_nav
         if align_codes is not None:
             anchor_codes = [*anchor_codes, "RiskFree"]
         return_quality["RiskFree"] = ReturnQuality(
@@ -947,23 +951,18 @@ def get_fund_data(
         "ME"
     ).last()
     df_processed.attrs["corporate_actions"] = tuple(corporate_actions)
+    snapshot_price_series, return_quality = cutoff_histories(
+        daily_fund_data, return_quality, actual_start, actual_end
+    )
     df_processed.attrs["return_quality"] = return_quality
     df_processed.attrs["corporate_action_source_responses"] = raw_action_responses
-    snapshot_price_series = {}
-    for code in daily_processed.columns:
-        col_series = daily_processed[code].dropna()
-        if col_series.empty and code in daily_fund_data:
-            col_series = daily_fund_data[code].dropna()
-        snapshot_price_series[code] = col_series
     df_processed.attrs["market_snapshot"] = build_market_snapshot(
         price_series=snapshot_price_series,
+        observed_nav_dates=True,
         corporate_actions=corporate_actions,
         return_quality=return_quality,
         source="akshare:eastmoney",
         fetched_at=datetime.now(timezone.utc),
-        available_at={
-            code: datetime.now(timezone.utc) for code in daily_processed.columns
-        },
     )
     return df_processed, fund_names, warnings
 

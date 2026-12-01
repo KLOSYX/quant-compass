@@ -1,0 +1,11 @@
+from agent.asset_inspection import INSPECT_TOOL
+from agent.read_tools import HISTORY_TOOL, RECONCILIATION_TOOL, SNAPSHOT_TOOL
+from agent.simulation import SIMULATION_TOOL
+
+WORKBENCH_TOOLS = (
+    SNAPSHOT_TOOL,
+    RECONCILIATION_TOOL,
+    SIMULATION_TOOL,
+    INSPECT_TOOL,
+    HISTORY_TOOL,
+)

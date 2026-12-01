@@ -42,3 +42,26 @@
 | 限购后的授权新增资金长期闲置或与既有 Cash 混用 | 固定多期投入，先触发限购再恢复可购。按 B2、B3、B7 核对逐期结转、交易和保留资金归属。 |
 | 单标的限制串扰或整体无建议 | 对照只有一个基金额度变化、所有基金均限购两组输入，分别按 B6、B8 验证。 |
 | 重分析覆盖已确认目标，刷新丢失编辑或报告重算金额 | 复跑 B4 与 Layer C 的重分析、刷新及导出旅程，对照请求、页面、保存状态和导出值。 |
+| 规范哈希相同的审计载荷失去计算顺序 | 固定截点，改动原持仓插入顺序并复用相同决策哈希，核对歧义永久阻止试算。另核对有序协方差和行情资产复原，以及基准、假设结果与三张审计表的完整性。复现入口为 [审计回放测试](../../backend/tests/test_decision_replay.py) 和 [试算对账测试](../../backend/tests/test_agent_tools.py)。 |
+
+### 工作台助手回归证据
+
+- 同截点回放逐观察保留时间与 UTC 偏移，并通过原快照和决策哈希核验。覆盖纽约一小时和豪勋爵岛半小时的夏令时切换。见 `backend/tests/test_agent_review_regressions.py`。
+- 对账的云端行只投影任务所需字段，完整持仓在本地工具卡核对。波动率及相关性只使用已观测的单日区间。历史成交按实际成交时间排序，兼容日期在旧载荷或审计列中的记录。见同一测试文件。
+- 备用分配的原因随基线和试算同时返回。排队停止绑定触发时的请求，提交、失败和后续轮次中 Esc 均可关闭抽屉并返回焦点。见 `backend/tests/test_agent_tools.py` 和 `frontend/src/components/agent/AgentDrawer.test.js`。
+- 固定一只基金的原始净值，仅改变同伴报价频率，正常推荐归档及回放须保留该基金的原始日期、指标和最后观察日。历史 Eastmoney 快照缺少原始日期证据时，指标标为不可用。见 `test_archived_quotes_are_independent_of_peer_quote_dates` 和 `test_unversioned_eastmoney_archive_cannot_establish_observation_dates`。
+- 仅把已退出且零暴露基金的首个报价移到行情截点之后，核对逐期回测、推荐就绪状态、账户风险及活跃基金波动率保持一致。回放中的退出基金须保留代码、空行情及缺失原因。见 [截点回归测试](../../backend/tests/test_unquoted_exit.py)。
+
+### 首月执行与账本精度（G2/P6）
+
+- 固定同一截点及单位净值，核对推荐、首期回测执行和独立账本归因的金额逐字段精确相等。以 A、B、RiskFree 各持 0.01、0.01、2.00 元补足 2.02 元现金底线时，三笔净卖款应全额记入补储备应收，Cash 仍为零。
+- 仅持有 B 0.01 元、新增 2 元、现金底线为 2.01 元时，三处 B 的期末持仓均为零，卖款 0.01 元仍待到账。将底线改为 2.00999 元，核对真实的不足一分的剩余持仓也完整入账。见[固定反例](../../backend/tests/test_plan_ledger_precision.py)及[原 P6 属性测试](../../backend/tests/test_financial_invariants_property.py)。
+
+### Gemini 链、快照与停止确认（G4/G5）
+
+- 对已绑定父节点的子对象，分别返回缺省、正确、显式 null 与空字符串父 ID，核对 SDK 保留的字段存在性。用新的完整快照撤回或改写一个模型步骤，确认客户端收到同一 part 的替换事件，祖先节点的文本仍保留。
+- 让运行中的节点持续返回超过 32 KiB 的文本，核对 Stop 发给已知节点且随后 GET 确认终态。同时覆盖取消前已完成的竞态和重复 Stop。见 [Gemini 节点证据测试](../../backend/tests/test_gemini_node_evidence.py)。
+- 先收到子节点的后续步骤，再由完整快照补回前面的步骤。按恢复 SSE 的展示坐标读取，祖先文本应在前，子节点按快照顺序排列。把恰好填满本轮 32 KiB 的文本移到较早步骤，核对旧 part 在原坐标撤回，其他 part 保留原坐标和 ID。见同一测试文件。
+- 实服曾发送省略 `steps` 的 `interaction.completed` 通知。分别用 `completed` 和 `requires_action` 触发同节点 GET，核对正常连接自动完成、工具结果只回传一次。注入错误 ID、错误父链或不完整的 GET，核对该轮保留未确认状态。见同一测试文件。
+
+- A7-G 首轮曾因额度分支只列 `required`、同层缺少 `properties` 而返回 HTTP 400。检查真实 SDK 序列化的首轮及续接请求，两个分支均声明代码、日限额和月限额。单项、两项及显式 null 分别走本地试算；缺少两种额度或同时指定两种预算应返回 `INVALID_INPUT`。见[出站声明测试](../../backend/tests/test_agent_providers.py)及[本地试算测试](../../backend/tests/test_agent_tools.py)。

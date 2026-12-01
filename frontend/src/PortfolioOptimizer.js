@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import AgentDrawer from './components/agent/AgentDrawer';
+import { bindRecommendation } from './components/agent/AgentContextBuilder';
+import React, { useState, useEffect, useRef } from 'react';
 import { useLanguage } from './LanguageContext';
 import { downloadPortfolioReport } from './exportPortfolioReport';
 import { getISODate, getStoredNumber, getStoredPercentWithLegacyRatioSupport, sanitizeLegacyHoldings, buildAssetCategoriesPayload, buildSubstituteForPayload } from './portfolioViewUtils';
@@ -116,6 +118,8 @@ function PortfolioOptimizer({ onProgressChange }) {
     const [strategyResult, setStrategyResult] = useState(null);
     const [recommendationResult, setRecommendationResult] = useState(null);
     const [submittedPlan, setSubmittedPlan] = useState(null);
+    const activeSubmission = useRef(null);
+    const [agentBinding, setAgentBinding] = useState(null);
     const [error, setError] = useState(null);
     const [loading, setLoading] = useState({ analysis: false, strategy: false, recommendation: false });
     const [budgetError, setBudgetError] = useState('');
@@ -125,6 +129,7 @@ function PortfolioOptimizer({ onProgressChange }) {
         setAnalysisResult(null);
         setStrategyResult(null);
         setRecommendationResult(null);
+        activeSubmission.current = null;
         setSubmittedPlan(null);
         setShowPortfolioDetails(false);
     };
@@ -346,6 +351,7 @@ function PortfolioOptimizer({ onProgressChange }) {
         setAnalysisResult(null);
         setStrategyResult(null);
         setRecommendationResult(null);
+        activeSubmission.current = null;
         setSubmittedPlan(null);
 
         try {
@@ -382,7 +388,7 @@ function PortfolioOptimizer({ onProgressChange }) {
         }
     };
 
-    const runBacktests = async weights => {
+    const runBacktests = async (weights, submission) => {
         setLoading(prev => ({ ...prev, strategy: true }));
 
         try {
@@ -406,6 +412,7 @@ function PortfolioOptimizer({ onProgressChange }) {
                 })
             ]);
 
+            if (activeSubmission.current !== submission) return;
             setStrategyResult({
                 ...actual,
                 ideal_fixed_target: reference.fixed_target,
@@ -418,10 +425,13 @@ function PortfolioOptimizer({ onProgressChange }) {
         }
     };
 
-    const getRecommendation = async inputs => {
+    const getRecommendation = async submission => {
         setLoading(prev => ({ ...prev, recommendation: true }));
         try {
-            setRecommendationResult(await postPortfolioRequest('current_recommendation', JSON.parse(inputs)));
+            const result = await postPortfolioRequest('current_recommendation', JSON.parse(submission.inputs));
+            if (activeSubmission.current !== submission) return;
+            setRecommendationResult(result);
+            setAgentBinding(bindRecommendation(submission, result));
         } catch (err) {
             setError(err.message);
         } finally {
@@ -443,11 +453,13 @@ function PortfolioOptimizer({ onProgressChange }) {
         setError(null);
         setStrategyResult(null);
         setRecommendationResult(null);
-        setSubmittedPlan({ inputs: planInputs, target: selectedPoint });
+        const submission = { inputs: planInputs, target: selectedPoint, names: fundNames };
+        activeSubmission.current = submission;
+        setSubmittedPlan(submission);
         if (analysisResult?.analysis_status === 'target_only_fallback') {
-            await getRecommendation(planInputs);
+            await getRecommendation(submission);
         } else {
-            await Promise.all([runBacktests(selectedPoint.weights), getRecommendation(planInputs)]);
+            await Promise.all([runBacktests(selectedPoint.weights, submission), getRecommendation(submission)]);
         }
     };
 
@@ -479,6 +491,7 @@ function PortfolioOptimizer({ onProgressChange }) {
         setTargetNotice('target_switch_done');
         setStrategyResult(null);
         setRecommendationResult(null);
+        activeSubmission.current = null;
         setSubmittedPlan(null);
         setBudgetError('');
     };
@@ -500,6 +513,9 @@ function PortfolioOptimizer({ onProgressChange }) {
 
     return (
         <div className="portfolio-optimizer">
+            <AgentDrawer workbench={{ fundCodes, fundNames, fundAssetCategories, fundSubstituteFor,
+                confirmedPoint, analysisResult, strategyResult, recommendationResult, submittedPlan, binding: agentBinding,
+                planInputs, isCurrentPlan, targetPreview, monthlyInvestment, currentCash, availableCash, minimumCashReserve }} />
             <AssetSetupSection
                 fundCodes={fundCodes} fundNames={fundNames} fundFees={fundFees}
                 fundBuyFees={fundBuyFees} fundSellFees={fundSellFees}
