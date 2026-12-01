@@ -1,0 +1,3 @@
+{
+  "install": "uv sync --project backend --locked --extra test --extra e2e && uv run --project backend --locked --extra test --extra e2e python -m playwright install chromium && npm --prefix frontend ci --no-audit --no-fund"
+}
