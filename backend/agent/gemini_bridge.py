@@ -91,7 +91,6 @@ class GeminiBridge(ToolBridge):
     async def _observe(self, node, turn, *, recovering):
         saved = await self._get(node)
         if saved.status != "in_progress" or turn.cancel_requested:
-            node.snapshot(turn, saved)
             return saved
         cursor = node.cursor
         if recovering and not cursor:
@@ -120,9 +119,7 @@ class GeminiBridge(ToolBridge):
                     break
         finally:
             await stream.close()
-        saved = await self._get(node)
-        node.snapshot(turn, saved)
-        return saved
+        return await self._get(node)
 
     def _finish(self, session, turn, node, saved):
         if session.active is not turn:
@@ -137,9 +134,16 @@ class GeminiBridge(ToolBridge):
             "budget_exceeded",
         }:
             return False
+        if state == "completed" and node.actions(saved):
+            return False
+        try:
+            node.snapshot(turn, saved)
+        except BridgeError as exc:
+            if exc.code != "RESULT_TOO_LARGE":
+                raise
+            node.replace_texts(turn, {})
+            turn.emit("error", **exc.details())
         if state == "completed":
-            if node.actions(saved):
-                return False
             session.remote_id = node.id
         elif state != "cancelled":
             turn.emit(
@@ -167,7 +171,6 @@ class GeminiBridge(ToolBridge):
                 if isinstance(exc, BridgeError):
                     raise
                 saved = await self._get(node)
-                node.snapshot(turn, saved)
             if session.active is not turn:
                 return
             if turn.cancel_requested:
@@ -175,6 +178,8 @@ class GeminiBridge(ToolBridge):
                 return
             if self._finish(session, turn, node, saved):
                 return
+            if saved.status != "in_progress" or not node.cursor:
+                node.snapshot(turn, saved)
             if saved.status not in {"completed", "requires_action"}:
                 raise invalid()
             batch = node.actions(saved)
@@ -282,14 +287,12 @@ class GeminiBridge(ToolBridge):
                     return turn.status
                 node = session.nodes[turn.upstream_id]
                 saved = await self._get(node)
-                node.snapshot(turn, saved)
                 if not self._finish(session, turn, node, saved):
                     if not turn.cancel_sent:
                         reply = await self.api.cancel(node.id)
                         node.check(reply)
                         turn.cancel_sent = True
                     saved = await self._get(node)
-                    node.snapshot(turn, saved)
                     self._finish(session, turn, node, saved)
                 return turn.status if turn.status in TERMINAL_STATES else "cancelling"
         except Exception as exc:

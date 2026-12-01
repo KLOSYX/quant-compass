@@ -50,8 +50,10 @@ class Node:
     deleted: bool = False
 
     def check(self, obj):
-        parent = getattr(obj, "previous_interaction_id", None)
-        if obj.id != self.id or (parent is not None and parent != self.parent):
+        if obj.id != self.id or (
+            "previous_interaction_id" in obj.model_fields_set
+            and obj.previous_interaction_id != self.parent
+        ):
             raise invalid()
         if obj.status in {"completed", "requires_action"} and not isinstance(
             obj.steps, list
@@ -66,15 +68,34 @@ class Node:
             turn.item_indices[(self.id, index)] = self.positions[index]
         return self.positions[index]
 
+    def replace_texts(self, turn, texts):
+        # Apply withdrawals and shrinking replacements first, so the byte limit
+        # applies to the confirmed snapshot even when text moves between steps.
+        updates = []
+        for index in texts:
+            self.position(turn, index)
+        for index, position in self.positions.items():
+            previous = turn.parts.get((position, 0), ("", ""))[1]
+            text = texts.get(index, "")
+            if previous != text:
+                delta = len(text.encode("utf-8")) - len(previous.encode("utf-8"))
+                updates.append((delta, position, text))
+        for _, position, text in sorted(updates):
+            turn.publish_text(position, 0, text, replace=True)
+
     def snapshot(self, turn, saved):
         self.check(saved)
-        for index, step in enumerate(saved.steps or []):
-            if step.type == "model_output":
-                self.model_steps.add(index)
-                text = "".join(
-                    part.text for part in step.content or [] if part.type == "text"
-                )
-                turn.publish_text(self.position(turn, index), 0, text, replace=True)
+        if saved.steps is None:
+            return
+        texts = {
+            index: "".join(
+                part.text for part in step.content or [] if part.type == "text"
+            )
+            for index, step in enumerate(saved.steps)
+            if step.type == "model_output"
+        }
+        self.model_steps = set(texts)
+        self.replace_texts(turn, texts)
 
     def event(self, turn, event, *, append):
         cursor = getattr(event, "event_id", None)
