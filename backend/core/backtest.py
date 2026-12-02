@@ -248,11 +248,12 @@ def backtest_fixed_target(
     contributions=None,
     rebalance_enabled=True,
     rebalance_band=0.02,
-    group_rebalance_trim_mode="to_band",
+    group_rebalance_trim_mode=None,
     available_existing_cash=0.0,
     redemption_limits=None,
     min_purchase_amount=0.0,
     amount_step=0.01,
+    rebalance_trim_mode="to_band",
 ):
     """Fixed-target allocation with the same execution rules as recommendations."""
     validate_strategy_params(
@@ -267,7 +268,6 @@ def backtest_fixed_target(
         risk_horizon_days=risk_horizon_days,
     )
 
-    # Initialize holdings from initial_holdings if provided
     raw_holdings = initial_holdings or {}
     if not isinstance(raw_holdings, Mapping):
         raise ValueError("initial_holdings must be a mapping of asset code to amount")
@@ -410,7 +410,7 @@ def backtest_fixed_target(
                 monthly_budget=monthly_investment,
                 rebalance_enabled=rebalance_enabled,
                 rebalance_band=rebalance_band,
-                group_rebalance_trim_mode=group_rebalance_trim_mode,
+                rebalance_trim_mode=group_rebalance_trim_mode or rebalance_trim_mode,
                 available_existing_cash=min(reusable_cash_remaining, cash_balance),
                 redemption_limits=redemption_limits or {},
                 buy_fees=buy_fee or {},
@@ -625,6 +625,9 @@ def simulate_strategy_frontier(
     execution_allocation_method="proportional_gap",
     planning_period_days=30,
     planned_purchase_days=None,
+    rebalance_enabled=True,
+    rebalance_band=0.02,
+    rebalance_trim_mode="to_band",
 ):
     """Replay each selected fixed target through the shared executor."""
     strategy_points = []
@@ -632,9 +635,6 @@ def simulate_strategy_frontier(
         risk = pt["risk"]
         weights = pt["weights"]
 
-        # Run Backtest
-        # Note: nav_adjusted ALREADY has fees subtracted in analyze_portfolio
-        # so we pass buy_fee/sell_fee as 0 to keep it pure to the strategy logic impact
         result = backtest_fixed_target(
             nav_adjusted,
             weights,
@@ -661,11 +661,11 @@ def simulate_strategy_frontier(
             execution_allocation_method=execution_allocation_method,
             planning_period_days=planning_period_days,
             planned_purchase_days=planned_purchase_days,
+            rebalance_enabled=rebalance_enabled,
+            rebalance_band=rebalance_band,
+            rebalance_trim_mode=rebalance_trim_mode,
         )
 
-        # Strategy Return: Standard CAGR based on Strategy Unit NAV
-        # Formula: FinalUnitNav ^ (1 / Years) - 1
-        # Duration in years
         days = (pd.to_datetime(end_date) - pd.to_datetime(start_date)).days
         years = days / 365.25
         if years <= 0:

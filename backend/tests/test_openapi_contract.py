@@ -155,7 +155,14 @@ def observed_success_fields(client):
             "standard": {**analysis, "weights": weights, "monthly_investment": 100.0}
         },
         "/api/current_recommendation": {
-            "standard": {**funds, "weights": weights, "monthly_budget": 100.0}
+            "standard": {**funds, "weights": weights, "monthly_budget": 100.0},
+            "overweight_hold": {
+                **funds,
+                "weights": {FUND_CODE: 0.6, "RiskFree": 0.4},
+                "current_holdings": {"RiskFree": 1000.0},
+                "monthly_budget": 100.0,
+                "rebalance_enabled": False,
+            },
         },
         "/api/fund_names": {"standard": funds},
     }
@@ -300,3 +307,28 @@ def test_agent_openapi_surface_and_discriminated_stream():
     assert (
         "202" in paths["/api/agent/sessions/{session_id}/cancel"]["post"]["responses"]
     )
+
+
+def test_analysis_contract_distinguishes_candidates_and_confirmed_target(
+    contract_client,
+):
+    request = {
+        "fund_codes": [FUND_CODE],
+        "fund_fees": {},
+        "start_date": "2023-01-01",
+        "end_date": "2024-12-31",
+        "target_weights": {FUND_CODE: 1.0},
+    }
+    result = contract_client.post("/api/analyze", json=request).json()
+    bundle = result["target_candidates"]
+    assert bundle["default_candidate_id"] == "hierarchical_correlation"
+    for key, candidate in bundle["candidates"].items():
+        assert candidate["id"] == key and candidate["risk_audit"]["status"] == "ok"
+    fallback = contract_client.post(
+        "/api/analyze", json={**request, "start_date": "2024-12-01"}
+    ).json()
+    assert (
+        fallback["target_candidates"] is None
+        and fallback["duplicate_exposure_warnings"] == []
+    )
+    assert fallback["fallback_target"]["weights"] == request["target_weights"]

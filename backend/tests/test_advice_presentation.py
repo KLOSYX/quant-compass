@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api import routes
-from api.presentation import build_fund_advice
+from api.presentation import _overweight_hold_reason, build_fund_advice
 from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
 from main import app
 
@@ -124,3 +124,89 @@ def test_current_recommendation_reports_executable_weights(monkeypatch, funded):
         expected = row["executable_holding"] / wealth if funded else 0.0
         assert type(row["executable_weight"]) is float
         assert row["executable_weight"] == expected
+
+
+@pytest.mark.parametrize("overweight", ["A", "RiskFree"])
+def test_current_recommendation_identifies_overweight_hold_for_localization(
+    monkeypatch, overweight
+):
+    nav = pd.DataFrame(
+        {"A": [1.0], "RiskFree": [1.0]}, index=[pd.Timestamp("2025-06-30")]
+    )
+    monkeypatch.setattr(routes, "get_fund_data", lambda *args: (nav, {}, []))
+    store = Mock()
+    store.save_decision.return_value = "offline-decision"
+    monkeypatch.setattr(routes, "default_audit_store", lambda: nullcontext(store))
+    request = {
+        "fund_codes": ["A"],
+        "weights": {"A": 0.5, "RiskFree": 0.5},
+        "monthly_budget": 0,
+        "current_holdings": {overweight: 1000},
+        "rebalance_enabled": False,
+    }
+    response = TestClient(app).post("/api/current_recommendation", json=request)
+    assert response.status_code == 200, response.text
+    rows = {row["code"]: row for row in response.json()["fund_advice"]}
+    assert rows[overweight]["action"] == "Hold"
+    assert rows[overweight]["reason_code"] == "hold_rebalance_disabled"
+    assert rows["Cash"]["reason_code"] is None
+
+
+@pytest.mark.parametrize(
+    "status,decision,triggered,expected",
+    [
+        ("disabled", "policy_hold", [], "hold_rebalance_disabled"),
+        (
+            "awaiting_existing_orders",
+            "deferred_by_priority",
+            [],
+            "hold_awaiting_existing_orders",
+        ),
+        (
+            "cash_repair_or_exit_first",
+            "deferred_by_priority",
+            [],
+            "hold_cash_repair_or_exit_first",
+        ),
+        (
+            "no_allocatable_capital",
+            "deferred_by_priority",
+            [],
+            "hold_no_allocatable_capital",
+        ),
+        ("within_band", "policy_hold", [], "hold_within_overweight_band"),
+        (
+            "solver_fallback",
+            "planner_unexecutable",
+            ["other"],
+            "hold_within_overweight_band",
+        ),
+        (
+            "rebalance_planned",
+            "rebalance_planned",
+            ["A"],
+            "hold_planner_triggered_generic",
+        ),
+        *[
+            (status, "planner_unexecutable", ["A"], f"hold_planner_{status}")
+            for status in (
+                "purchase_capacity_or_redemption_limited",
+                "rounded_purchase_capacity_insufficient",
+                "rounded_sale_search_limit_reached",
+                "no_post_fee_tracking_improvement",
+                "solver_fallback",
+                "solver_residual_failed",
+            )
+        ],
+    ],
+)
+def test_overweight_hold_reason_contract(status, decision, triggered, expected):
+    code, label = _overweight_hold_reason(
+        {
+            "status": status,
+            "policy_decision": decision,
+            "triggered_exposures": triggered,
+        },
+        "A",
+    )
+    assert code == expected and label

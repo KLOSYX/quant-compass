@@ -316,3 +316,53 @@ def test_snapshot_and_result_are_bound_to_the_same_decision(audited_input):
     with pytest.raises(ReplayError) as exc:
         replay_decision(key, path=path)
     assert exc.value.code == "REPLAY_MISMATCH"
+
+
+def test_replay_and_simulation_apply_trim_policy(audited_input):
+    from agent.simulation import Overrides, WHAT_IF_PARAMETERS
+    from pydantic import ValidationError
+
+    path, key, base, _ = audited_input
+    replayed = replay_decision(key, path=path)
+    for mode in ("to_target", "to_band"):
+        parsed = Overrides(rebalance_trim_mode=mode)
+        scenario = apply_overrides(
+            replayed.decision_input, parsed.model_dump(exclude_unset=True)
+        )
+        result = decide(scenario)
+        assert (
+            result.execution_plan.allocation_diagnostics["rebalancing"]["trim_mode"]
+            == mode
+        )
+    assert base.execution_context.rebalance_trim_mode == "to_band"
+    schema = WHAT_IF_PARAMETERS["properties"]["overrides"]["properties"][
+        "rebalance_trim_mode"
+    ]
+    assert set(schema["enum"]) == {"to_target", "to_band"}
+    with pytest.raises(ValidationError):
+        Overrides(rebalance_trim_mode="invalid")
+
+
+def test_prior_engine_result_remains_readable_without_running_new_policy(audited_input):
+    from core.decision_replay import recorded_decision
+
+    path, key, _, _ = audited_input
+    row = read_audit_decision(key, path=path)
+    saved_input, saved_result = json.loads(row.input_json), json.loads(row.result_json)
+    del saved_input["execution_context"]["rebalance_trim_mode"]
+    saved_input["execution_context"]["group_rebalance_trim_mode"] = "to_target"
+    saved_result["decision_engine_version"] = "4.2"
+    old_key = canonical_hash({"input": saved_input, "result": saved_result})
+    with sqlite3.connect(path) as sql:
+        sql.execute(
+            "UPDATE decisions SET decision_hash=?,input_json=?,result_json=? WHERE decision_hash=?",
+            (old_key, json.dumps(saved_input), json.dumps(saved_result), key),
+        )
+    historical = recorded_decision(read_audit_decision(old_key, path=path))
+    assert historical.result.decision_engine_version == "4.2"
+    assert (
+        historical.decision_input.execution_context.rebalance_trim_mode == "to_target"
+    )
+    with pytest.raises(ReplayError) as exc:
+        replay_decision(old_key, path=path)
+    assert exc.value.code == "REPLAY_UNAVAILABLE"

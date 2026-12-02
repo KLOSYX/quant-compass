@@ -192,11 +192,11 @@ def test_current_recommendation_separates_riskfree_and_cash_rows():
     assert abs(payload["target_risk_free_value"] - 440.0) < 1e-9
     assert abs(payload["target_cash_value"] - 100.0) < 1e-9
     assert risk_free["action"] == "Sell"
-    assert risk_free["amount"] == pytest.approx(560, abs=0.01)
+    assert risk_free["amount"] == pytest.approx(549, abs=0.01)
     assert abs(risk_free["target_holding"] - 440.0) < 1e-9
     assert cash_row["action"] == "持有"
     assert abs(cash_row["target_holding"] - 100.0) < 1e-9
-    assert abs(risk_free["executable_holding"] - 440.0) < 1e-9
+    assert abs(risk_free["executable_holding"] - 451.0) < 1e-9
     assert abs(cash_row["executable_holding"] - 100.0) < 1e-9
     assert "target_deviations" in payload
     assert "risk_limit_enforceable" not in payload

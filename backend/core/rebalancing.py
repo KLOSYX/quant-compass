@@ -23,7 +23,8 @@ def plan_rebalance_sales(
     min_purchase_amount=0.0,
     amount_step=0.01,
     substitute_for=None,
-    group_rebalance_trim_mode="to_band",
+    group_rebalance_trim_mode=None,
+    rebalance_trim_mode="to_band",
     allow_substitute_receiving=False,
     group_band_buffer_ratio=0.5,
     exit_fund_codes=(),
@@ -41,10 +42,14 @@ def plan_rebalance_sales(
     (trimming back into the band with buffer); "to_target" is supported for
     backtest comparison.
     """
+    trim_mode = group_rebalance_trim_mode or rebalance_trim_mode
+    if trim_mode not in {"to_band", "to_target"}:
+        raise ValueError("invalid rebalance_trim_mode")
+    diagnostics = {"band": band, "trim_mode": trim_mode, "triggered_exposures": []}
     codes = list(targets)
     capital = sum(targets.values())
     if capital <= 0:
-        return {}, {"status": "no_allocatable_capital"}
+        return {}, {**diagnostics, "status": "no_allocatable_capital"}
 
     sub_map = {
         str(sub): str(primary)
@@ -62,20 +67,24 @@ def plan_rebalance_sales(
     ]
     code_index = {code: idx for idx, code in enumerate(codes)}
 
-    group_deviations = []
-    for owner, members in groups:
-        group_val = sum(baseline_values.get(m, 0.0) for m in members)
-        group_deviations.append(abs(group_val - targets[owner]) / capital)
-    deviation = max(group_deviations) if group_deviations else 0.0
-    diagnostics = {
-        "band": band,
-        "max_deviation_after_new_money": deviation,
+    group_values = {
+        owner: sum(baseline_values.get(code, 0.0) for code in members)
+        for owner, members in groups
     }
+    triggered = [
+        owner
+        for owner, value in group_values.items()
+        if value > targets[owner] + band * capital + 1e-7
+    ]
+    diagnostics["triggered_exposures"] = triggered
+    diagnostics["max_deviation_after_new_money"] = max(
+        abs(value - targets[owner]) / capital for owner, value in group_values.items()
+    )
     if sub_map:
-        diagnostics["group_policy"] = f"low_turnover_{group_rebalance_trim_mode}"
-        if group_rebalance_trim_mode == "to_band":
+        diagnostics["group_policy"] = f"low_turnover_{trim_mode}"
+        if trim_mode == "to_band":
             diagnostics["group_trim_landing_ratio"] = float(group_band_buffer_ratio)
-    if deviation <= band + 1e-9:
+    if not triggered:
         return {}, {**diagnostics, "status": "within_band"}
 
     exit_set = {str(code) for code in (exit_fund_codes or ())}
@@ -93,7 +102,7 @@ def plan_rebalance_sales(
         group_target = float(targets[owner])
         group_weight = group_target / capital
         group_opening = sum(float(holdings.get(code, 0.0)) for code in members)
-        group_baseline = sum(float(baseline_values.get(code, 0.0)) for code in members)
+        group_baseline = group_values[owner]
         group_gap = group_target - group_baseline
         is_sub_group = len(members) > 1
 
@@ -193,26 +202,11 @@ def plan_rebalance_sales(
             )
 
         # Sell bounds: group-level exposure decides whether selling is permitted.
-        group_max_sell = None
-        can_sell_group = group_gap < -1e-7
-        if is_sub_group and can_sell_group:
-            outer_ceiling = group_target + band * capital
-            if group_baseline <= outer_ceiling + 1e-7:
-                # Both to_band and to_target share the same per-group outer
-                # band trigger so turnover comparisons isolate the post-trigger
-                # landing target (buffered band vs exact target).
-                can_sell_group = False
-            elif group_rebalance_trim_mode == "to_band":
-                # Distinguish outer trigger boundary (target + band) from
-                # buffered landing position (target + ratio * band) to avoid
-                # repeated small sells after minor post-trade price moves.
-                landing_ratio = min(1.0, max(0.0, float(group_band_buffer_ratio)))
-                landing_target = group_target + landing_ratio * band * capital
-                group_max_sell = max(0.0, group_baseline - landing_target)
-                if group_max_sell <= 1e-7:
-                    can_sell_group = False
-            else:
-                group_max_sell = max(0.0, group_baseline - group_target)
+        can_sell_group = owner in triggered
+        buffer = (
+            group_band_buffer_ratio * band * capital if trim_mode == "to_band" else 0.0
+        )
+        group_max_sell = max(0.0, group_baseline - group_target - buffer)
 
         for code in members:
             i = code_index[code]
@@ -221,13 +215,12 @@ def plan_rebalance_sales(
                     float(holdings.get(code, 0.0)),
                     float(redemption_limits.get(code, holdings.get(code, 0.0))),
                 )
-                if group_max_sell is not None:
-                    individual_max = min(individual_max, group_max_sell)
+                individual_max = min(individual_max, group_max_sell)
                 sell_bounds[i] = (0.0, max(0.0, individual_max))
             else:
                 sell_bounds[i] = (0.0, 0.0)
 
-        if is_sub_group and can_sell_group and group_max_sell is not None:
+        if is_sub_group and can_sell_group:
             cap_row = np.zeros(2 * n + m)
             for code in members:
                 cap_row[n + code_index[code]] = 1.0
@@ -299,3 +292,26 @@ def plan_rebalance_sales(
         "continuous_tracking_error": float(first.fun),
         "solver": "highs-linear-tracking-then-turnover",
     }
+
+
+def classify_rebalance_status(status):
+    if status in {"disabled", "within_band"}:
+        return "policy_hold"
+    if status in {
+        "awaiting_existing_orders",
+        "cash_repair_or_exit_first",
+        "no_allocatable_capital",
+    }:
+        return "deferred_by_priority"
+    if status == "rebalance_planned":
+        return status
+    if status in {
+        "purchase_capacity_or_redemption_limited",
+        "rounded_purchase_capacity_insufficient",
+        "rounded_sale_search_limit_reached",
+        "no_post_fee_tracking_improvement",
+        "solver_fallback",
+        "solver_residual_failed",
+    }:
+        return "planner_unexecutable"
+    raise ValueError(f"unknown rebalance status: {status}")

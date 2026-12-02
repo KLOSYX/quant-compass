@@ -68,6 +68,11 @@ from core.portfolio import (
 from core.risk import calculate_asset_diagnostics, estimate_account_risk
 from core.recommendation_summary import summarize_recommendation
 from core.reference import build_reference_basket
+from core.target_candidates import (
+    build_target_candidates,
+    calculate_candidate_risk_audit,
+    detect_duplicate_exposures,
+)
 from core.strategy import (
     validate_strategy_params,
 )
@@ -206,11 +211,24 @@ async def analyze_portfolio(request: AnalysisRequest):
             risk_horizon_days=request.risk_horizon_days,
         )
 
+        universe = list(
+            dict.fromkeys(
+                [
+                    *request.fund_codes,
+                    *(["RiskFree"] if request.risk_free_rate is not None else []),
+                ]
+            )
+        )
+        strategic = strategic_fund_codes(universe, request.substitute_for)
+        alignment = (
+            {"align_codes": strategic} if len(strategic) != len(universe) else {}
+        )
         fund_df, fund_names, warnings = get_fund_data(
             request.fund_codes,
             request.start_date,
             request.end_date,
             request.risk_free_rate,
+            **alignment,
         )
         daily_nav = fund_df.attrs.get("daily_nav")
         append_fee_warnings(
@@ -218,16 +236,33 @@ async def analyze_portfolio(request: AnalysisRequest):
             request.fund_fees,
             apply_fund_fees_to_history=request.apply_fund_fees_to_history,
         )
-        quality = fund_df.attrs.get("return_quality", {})
-        blocked_codes = sorted(
-            code
-            for code, item in quality.items()
-            if item.status not in {"verified", "reconciled"}
+        columns = list(fund_df.columns)
+        normalized_substitute_for = normalize_substitute_for(
+            columns, request.substitute_for
         )
+        strategic_codes = strategic_fund_codes(columns, normalized_substitute_for)
+        quality = fund_df.attrs.get("return_quality")
+        unverified = {
+            code
+            for code in columns
+            if quality is not None and not asset_return_verified(quality, code)
+        }
+        blocked_codes = sorted(unverified.intersection(strategic_codes))
+        unverified_substitutes = sorted(
+            unverified.intersection(normalized_substitute_for)
+        )
+        observed = fund_df.attrs.get("monthly_total_return", fund_df).reindex(
+            index=fund_df.index, columns=strategic_codes
+        )
+        if unverified_substitutes:
+            warnings.append(
+                "以下替代标的的总收益未经完整核验；战略候选仅使用主标的："
+                + ", ".join(unverified_substitutes)
+            )
         if request.target_weights is not None:
             decompose_selected_weights(request.target_weights, list(fund_df.columns))
-        insufficient_months = len(fund_df) < 3 and any(
-            code != "RiskFree" for code in fund_df.columns
+        insufficient_months = len(observed.dropna()) < 3 and any(
+            code != "RiskFree" for code in strategic_codes
         )
         if (
             blocked_codes and not request.allow_partial_return_data_for_research
@@ -235,15 +270,9 @@ async def analyze_portfolio(request: AnalysisRequest):
             categories = normalize_asset_categories(
                 list(fund_df.columns), request.asset_categories
             )
-            substitutes = normalize_substitute_for(
-                list(fund_df.columns), request.substitute_for
-            )
-            primary_codes = strategic_fund_codes(list(fund_df.columns), substitutes)
-            if not primary_codes:
-                raise ValueError("at least one strategic fund is required")
             weights = request.target_weights
             if weights is None:
-                weights = {code: 1.0 / len(primary_codes) for code in primary_codes}
+                weights = dict.fromkeys(strategic_codes, 1.0 / len(strategic_codes))
             message = (
                 (
                     "完整月度净值观测不足3期，无法估计组合协方差"
@@ -260,6 +289,8 @@ async def analyze_portfolio(request: AnalysisRequest):
             )
             return {
                 "analysis_status": "target_only_fallback",
+                "target_candidates": None,
+                "duplicate_exposure_warnings": [],
                 "fallback_message": message,
                 "fallback_target": {
                     "weights": weights,
@@ -270,7 +301,7 @@ async def analyze_portfolio(request: AnalysisRequest):
                     else "equal_weight_fallback",
                 },
                 "return_quality": {
-                    code: asdict(item) for code, item in quality.items()
+                    code: asdict(item) for code, item in (quality or {}).items()
                 },
                 "blocked_fund_codes": blocked_codes,
                 "efficient_frontier": [],
@@ -279,7 +310,7 @@ async def analyze_portfolio(request: AnalysisRequest):
                 "recommended_point_selection": None,
                 "fund_names": fund_names,
                 "asset_categories": categories,
-                "substitute_for": substitutes,
+                "substitute_for": normalized_substitute_for,
                 "asset_diagnostics": None,
                 "covariance_ablation": None,
                 "backtest_period": {
@@ -288,31 +319,31 @@ async def analyze_portfolio(request: AnalysisRequest):
                 },
                 "warnings": [*warnings, message],
             }
-        estimation_nav, quality_warnings = estimation_total_return_nav(
+        if blocked_codes:
+            warnings.append(
+                "降级研究结果：以下主标的总收益未经完整核验："
+                + ", ".join(blocked_codes)
+            )
+        # The estimator also serves account backtests. The warnings above distinguish
+        # a linked substitute from an exited holding when presenting strategic research.
+        economic_nav, _ = estimation_total_return_nav(
             fund_df,
             allow_degraded_research=request.allow_partial_return_data_for_research,
+            required_codes=strategic,
         )
-        warnings.extend(quality_warnings)
         warnings.append(
             "前沿使用各标的自身历史总收益均值，未进行跨类别均值收缩；纵轴是历史算术年化统计，不是未来收益预测。低波动参考点须确认后才成为长期目标；模型未对集中度、信用或流动性偏好作隐含优化。"
         )
-        nav_adjusted = prepare_nav_for_analysis(
-            estimation_nav,
+        strategic_nav = prepare_nav_for_analysis(
+            pd.DataFrame(economic_nav[strategic_codes].dropna(), copy=False),
             request.fund_fees,
             apply_fund_fees_to_history=request.apply_fund_fees_to_history,
         )
         asset_categories = normalize_asset_categories(
             list(fund_df.columns), request.asset_categories
         )
-        normalized_substitute_for = normalize_substitute_for(
-            list(fund_df.columns), request.substitute_for
-        )
-        strategic_codes = strategic_fund_codes(
-            list(fund_df.columns), normalized_substitute_for
-        )
-        if not strategic_codes:
-            raise ValueError("at least one strategic fund is required")
-        strategic_nav = nav_adjusted[strategic_codes]
+        # Linked assets retain a zero capital weight without supplying observations.
+        nav_adjusted = strategic_nav.reindex(columns=columns)
         append_frontier_stability_warnings(warnings, strategic_nav, request.fund_fees)
         efficient_frontier_points = calculate_efficient_frontier(
             strategic_nav, request.fund_fees
@@ -337,6 +368,23 @@ async def analyze_portfolio(request: AnalysisRequest):
                 asset_categories=asset_categories,
             )["category_values"]
             point.update(metric)
+
+        for point in efficient_frontier_points:
+            point["risk_audit"] = calculate_candidate_risk_audit(
+                point["weights"], nav_adjusted, asset_categories, fund_names
+            )
+        target_candidates = build_target_candidates(
+            nav_adjusted,
+            asset_categories,
+            normalized_substitute_for,
+            fund_names,
+            efficient_frontier_points[0],
+        )
+        duplicate_warnings = detect_duplicate_exposures(
+            nav_adjusted.pct_change(fill_method=None),
+            normalized_substitute_for,
+            fund_names,
+        )
 
         rejected_points = max(
             (p.get("rejected_frontier_points", 0) for p in efficient_frontier_points),
@@ -371,13 +419,35 @@ async def analyze_portfolio(request: AnalysisRequest):
         end_date_str = fund_df.index.max().strftime("%Y-%m-%d")
 
         strategy_frontier_points = []
+        # Actual execution needs prices for all of its eligible instruments.
+        replay_nav = None
         if request.include_strategy_frontier:
+            if (
+                unverified_substitutes
+                and not request.allow_partial_return_data_for_research
+            ):
+                warnings.append("策略回放涉及总收益未经核验的替代标的，暂不可用。")
+            elif not normalized_substitute_for:
+                replay_nav = strategic_nav
+            else:
+                common_history = economic_nav.dropna()
+                if common_history.empty:
+                    warnings.append(
+                        "没有所有执行标的均有净值的共同月份，策略回放暂不可用。"
+                    )
+                else:
+                    replay_nav = prepare_nav_for_analysis(
+                        pd.DataFrame(common_history, copy=False),
+                        request.fund_fees,
+                        apply_fund_fees_to_history=request.apply_fund_fees_to_history,
+                    )
+        if replay_nav is not None:
             strategy_frontier_points = simulate_strategy_frontier(
                 efficient_frontier_points,
-                nav_adjusted,
+                replay_nav,
                 request.fund_fees,
-                start_date_str,
-                end_date_str,
+                replay_nav.index[0],
+                replay_nav.index[-1],
                 request.risk_free_rate,
                 buy_fee=request.buy_fee,
                 sell_fee=request.sell_fee,
@@ -409,9 +479,14 @@ async def analyze_portfolio(request: AnalysisRequest):
                 ),
                 planning_period_days=request.planning_period_days,
                 planned_purchase_days=request.planned_purchase_days,
+                rebalance_enabled=request.rebalance_enabled,
+                rebalance_band=request.rebalance_band,
+                rebalance_trim_mode=request.rebalance_trim_mode,
             )
 
         return {
+            "target_candidates": target_candidates,
+            "duplicate_exposure_warnings": duplicate_warnings,
             "efficient_frontier": efficient_frontier_points,
             "strategy_frontier": strategy_frontier_points,
             "recommended_point_index": recommended_point_index,
@@ -827,6 +902,7 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 monthly_budget=request.monthly_budget,
                 rebalance_enabled=request.rebalance_enabled,
                 rebalance_band=request.rebalance_band,
+                rebalance_trim_mode=request.rebalance_trim_mode,
                 available_existing_cash=request.available_existing_cash,
                 pending_sale_proceeds=request.pending_sale_proceeds,
                 pending_sell_amounts=request.pending_sell_amounts,
@@ -1052,6 +1128,7 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
             initial_cash=request.initial_cash,
             available_existing_cash=request.available_existing_cash,
             rebalance_band=request.rebalance_band,
+            rebalance_trim_mode=request.rebalance_trim_mode,
             redemption_limits=request.redemption_limits,
             buy_fee=request.buy_fee,
             sell_fee=request.sell_fee,
@@ -1114,6 +1191,7 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
                 initial_cash=request.initial_cash,
                 rebalance_enabled=request.rebalance_enabled,
                 rebalance_band=request.rebalance_band,
+                group_rebalance_trim_mode=request.rebalance_trim_mode,
                 available_existing_cash=request.available_existing_cash,
                 redemption_limits=request.redemption_limits,
                 buy_fees=request.buy_fee,

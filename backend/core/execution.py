@@ -7,10 +7,11 @@ import pandas as pd
 
 from core.execution_optimizer import allocate_buy_amounts
 from core.limits import effective_period_gross_limit, max_executable_period_buy
+from core.rebalance_rounding import (
+    EXECUTION_EPSILON,
+    distribute_step_rounding_remainder,
+)
 from core.validation import non_negative_number, unit_interval_number
-
-
-EXECUTION_EPSILON = 1e-9
 
 
 @dataclass(frozen=True)
@@ -202,13 +203,6 @@ def execute_monthly_plan(
     if step <= 0:
         raise ValueError("amount_step must be positive")
 
-    def executable_amount(value):
-        units = (
-            Decimal(str(max(0.0, value) + EXECUTION_EPSILON)) / Decimal(str(step))
-        ).to_integral_value(rounding=ROUND_FLOOR)
-        amount = float(units * Decimal(str(step)))
-        return amount if amount >= minimum_purchase else 0.0
-
     sell_amounts = {
         code: sellable[code]
         if code in exits
@@ -333,9 +327,10 @@ def execute_monthly_plan(
         substitute_for=substitute_for,
         planned_purchase_days=planned_purchase_days,
     )
-    buy_allocations = {
-        code: max_executable_period_buy(
-            value,
+
+    def executable(code, gross):
+        return max_executable_period_buy(
+            gross,
             investment_limits.get(code),
             timestamp=timestamp,
             buy_fee_rate=buy_fee_rates[code],
@@ -343,8 +338,7 @@ def execute_monthly_plan(
             min_purchase_amount=minimum_purchase,
             amount_step=step,
         )
-        for code, value in allocation.gross_allocations.items()
-    }
+
     substitute_codes = set(substitute_for or {})
     subs_by_primary: dict[str, list[str]] = {}
     for sub, primary in (substitute_for or {}).items():
@@ -361,6 +355,17 @@ def execute_monthly_plan(
             )
         )
 
+    buy_allocations = distribute_step_rounding_remainder(
+        allocation.gross_allocations,
+        executable=executable,
+        max_cash_to_spend=max_cash_to_spend,
+        aggregate_net_gap=aggregate_gap,
+        min_purchase_amount=minimum_purchase,
+        fees=buy_fee_rates,
+        amount_step=step,
+        group_gap=lambda c, buys: targets[c] - _effective_group_holding(c, buys),
+        substitute_for=substitute_for,
+    )
     used_concentrated_min_purchase = False
     if minimum_purchase > EXECUTION_EPSILON and any(
         allocation.gross_allocations.get(code, 0.0) > EXECUTION_EPSILON
@@ -406,15 +411,7 @@ def execute_monthly_plan(
                     rem_gap * (1.0 + fee),
                     rem_agg * (1.0 + fee),
                 )
-                feasible_total = max_executable_period_buy(
-                    existing + max_add,
-                    investment_limits.get(c),
-                    timestamp=timestamp,
-                    buy_fee_rate=fee,
-                    planned_purchase_days=planned_purchase_days,
-                    min_purchase_amount=minimum_purchase,
-                    amount_step=step,
-                )
+                feasible_total = executable(c, existing + max_add)
                 added = max(0.0, feasible_total - existing)
                 if added > EXECUTION_EPSILON:
                     plan[c] = feasible_total
@@ -461,15 +458,7 @@ def execute_monthly_plan(
             )
             if max_for_fund + EXECUTION_EPSILON < min_legal:
                 continue
-            seed_buy = max_executable_period_buy(
-                min(min_legal, max_for_fund),
-                investment_limits.get(c),
-                timestamp=timestamp,
-                buy_fee_rate=fee,
-                planned_purchase_days=planned_purchase_days,
-                min_purchase_amount=minimum_purchase,
-                amount_step=step,
-            )
+            seed_buy = executable(c, min(min_legal, max_for_fund))
             if seed_buy > EXECUTION_EPSILON:
                 seeded[c] = seed_buy
                 seed_rem_cash = max(0.0, seed_rem_cash - seed_buy)

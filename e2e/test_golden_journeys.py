@@ -190,9 +190,13 @@ def start_and_confirm(page):
         row.get_by_placeholder("0.15", exact=True).fill("0.50")
         row.get_by_placeholder("0.5", exact=True).fill("0.75")
     analysis = analyze(page)
-    # The initial recommended frontier point opens a real confirmation preview.
-    # Confirmation is the same control used when choosing another chart point.
-    candidate = analysis["efficient_frontier"][analysis["recommended_point_index"]]
+    # The initial default candidate opens a real confirmation preview.
+    # Confirmation is the same control used when choosing another candidate.
+    candidates = analysis.get("target_candidates") or {}
+    default_id = candidates.get("default_candidate_id")
+    candidate = (candidates.get("candidates") or {}).get(default_id) or analysis[
+        "efficient_frontier"
+    ][analysis["recommended_point_index"]]
     expect(page.get_by_role("heading", name="目标切换预览 · 尚未生效")).to_be_visible()
     assert page.evaluate("localStorage.getItem('confirmedTarget')") is None
     page.get_by_role("button", name="确认切换目标").click()
@@ -360,14 +364,50 @@ def test_e3_reanalysis_and_reload_preserve_confirmed_target(page):
     expect(asset_row(page, code).get_by_placeholder("0.6", exact=True)).to_have_value(
         "0.92"
     )
-    analyze(page, start="2023-01-01")
+    # Compatible confirmed target unlocks Holdings & Budget immediately without re-running /api/analyze.
+    analyze_requests = []
+    page.on(
+        "request",
+        lambda req: analyze_requests.append(req.url)
+        if req.url.endswith("/api/analyze")
+        else None,
+    )
     expect(page.locator(f"#holding-{code}")).to_have_value("876")
     expect(page.locator(".holdings-input-grid input").nth(0)).to_have_value("125")
     expect(page.locator(".holdings-input-grid input").nth(1)).to_have_value("250")
     check_displayed_weights(page, weights)
     submitted, _ = recommend(page)
+    assert analyze_requests == []
     assert submitted["current_holdings"] == {code: 876}
     assert submitted["weights"] == confirmed_weights(page) == weights
+    assert submitted["rebalance_enabled"] is True
+    assert submitted["rebalance_trim_mode"] == "to_band"
+
+
+def test_e5_execution_mode_toggle_contribution_only_vs_rebalance(page):
+    _, weights = start_and_confirm(page)
+    overweight = min(weights, key=weights.get)
+    fill_account(page, {overweight: 6_000}, cash=370, contribution=240)
+    # Default mode allows necessary sales with to_band trim.
+    submitted_allow, result_allow = recommend(page)
+    assert submitted_allow["rebalance_enabled"] is True
+    assert submitted_allow["rebalance_trim_mode"] == "to_band"
+    assert result_allow["rebalancing"]["policy_decision"] == "rebalance_planned"
+    assert result_allow["pending_sale_proceeds"] > 0
+
+    # Switch to contribution-only mode and verify persistence across reload.
+    page.get_by_label("仅用新增资金（不主动卖出）").check()
+    submitted_new, result_new = recommend(page)
+    assert submitted_new["rebalance_enabled"] is False
+    assert result_new["rebalancing"]["policy_decision"] == "policy_hold"
+    assert result_new["pending_sale_proceeds"] == 0
+    assert all(row["action"] != "Sell" for row in result_new["fund_advice"])
+
+    page.reload()
+    expect(page.get_by_label("仅用新增资金（不主动卖出）")).to_be_checked()
+    submitted_reloaded, result_reloaded = recommend(page)
+    assert submitted_reloaded["rebalance_enabled"] is False
+    assert result_reloaded["pending_sale_proceeds"] == 0
 
 
 def download_report(page, language, tmp_path):
@@ -396,10 +436,13 @@ def report_rows(report, title):
 
 
 def assert_no_i18n_keys(text):
-    translations = (ROOT / "frontend/src/i18n/translations.js").read_text(
-        encoding="utf-8"
-    )
-    keys = set(re.findall(r"^\s+([a-z][a-z0-9_]+):", translations, re.M))
+    keys = set()
+    for rel in (
+        "frontend/src/i18n/translations.js",
+        "frontend/src/i18n/strategyTranslations.js",
+    ):
+        source = (ROOT / rel).read_text(encoding="utf-8")
+        keys.update(re.findall(r"^\s+([a-z][a-z0-9_]+):", source, re.M))
     dynamic_prefixes = (
         "rebalance_",
         "risk_source_",
@@ -407,6 +450,9 @@ def assert_no_i18n_keys(text):
         "asset_category_",
         "ablation_",
         "wf_",
+        "candidate_",
+        "stress_",
+        "audit_",
     )
     visible_tokens = set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", text))
     leaked = sorted(

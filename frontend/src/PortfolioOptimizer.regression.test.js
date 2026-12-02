@@ -9,6 +9,7 @@ import {
 import PortfolioOptimizer from './PortfolioOptimizer';
 import { LanguageProvider } from './LanguageContext';
 import { translations } from './i18n/translations';
+import { strategyTranslations } from './i18n/strategyTranslations';
 
 jest.mock('echarts-for-react', () => ({ onEvents, option }) => (
     <button
@@ -27,10 +28,135 @@ beforeEach(() => {
     jest.restoreAllMocks();
 });
 
+test('keeps a removed target through reload and review until a valid manual replacement is confirmed', async () => {
+    const t = { ...translations.zh, ...strategyTranslations.zh };
+    const original = JSON.stringify({ weights: { A: 0.75, B: 0.25 } });
+    localStorage.setItem('fundCodes', JSON.stringify(['A', 'B']));
+    localStorage.setItem('fundNames', JSON.stringify({ A: 'Fund A', B: 'Fund B' }));
+    localStorage.setItem('confirmedTarget', original);
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({
+        efficient_frontier: [{ weights: { A: 1 }, risk: 0.1, return: 0.05 }], recommended_point_index: 0
+    }) });
+    const app = <LanguageProvider><PortfolioOptimizer /></LanguageProvider>;
+    const first = render(app);
+    fireEvent.click(screen.getByRole('button', { name: t.workbench_remove_fund.replace('{fund}', 'Fund B') }));
+    expect(screen.getByRole('alert')).toHaveTextContent(t.incompatible_saved_target);
+    expect(screen.queryByLabelText(t.monthly_budget)).not.toBeInTheDocument();
+    expect(localStorage.getItem('confirmedTarget')).toBe(original);
+    fireEvent.click(screen.getByRole('button', { name: t.review_candidates }));
+    fireEvent.click(await screen.findByRole('button', { name: t.target_cancel_preview }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty('target_weights');
+    expect(localStorage.getItem('confirmedTarget')).toBe(original);
+    first.unmount();
+
+    render(app);
+    expect(screen.getByRole('alert')).toHaveTextContent('B');
+    const edit = () => fireEvent.click(screen.getByRole('button', { name: t.manual_target_editor }));
+    const setWeight = value => fireEvent.change(screen.getByLabelText('Fund A (A) (%)'), { target: { value } });
+    edit();
+    expect(screen.getByLabelText('Fund A (A) (%)')).toHaveValue(75);
+    for (const invalid of ['-1', '', '99', '101']) {
+        setWeight(invalid);
+        expect(screen.getByRole('button', { name: t.manual_preview })).toBeDisabled();
+        expect(screen.getByText(t.manual_invalid, { exact: false })).toBeVisible();
+    }
+    setWeight('100');
+    fireEvent.click(screen.getByRole('button', { name: t.manual_preview }));
+    expect(localStorage.getItem('confirmedTarget')).toBe(original);
+    fireEvent.click(screen.getByRole('button', { name: t.target_cancel_preview }));
+    expect(localStorage.getItem('confirmedTarget')).toBe(original);
+    edit();
+    setWeight('100');
+    fireEvent.click(screen.getByRole('button', { name: t.manual_preview }));
+    fireEvent.click(screen.getByRole('button', { name: t.target_confirm_switch }));
+    expect(JSON.parse(localStorage.getItem('confirmedTarget')).weights).toEqual({ A: 1 });
+    expect(screen.getByLabelText(t.monthly_budget)).toBeVisible();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/analyze']);
+});
+
 test('preserves legacy holdings for explicit migration rather than silently dropping wealth', () => {
     expect(sanitizeLegacyHoldings({ '000001': '1200', RiskFree: '300' })).toEqual({
         '000001': '1200', RiskFree: '300'
     });
+});
+
+test.each([
+    ['linked substitute', { '990001': 0.6, '990002': 0.4 }, { '990002': '990001' }, { '990001': 1, '990002': 0 }],
+    ['zero synthetic RiskFree', { '990001': 1, RiskFree: 0 }, {}, { '990001': 1 }]
+])('repairs a restored target with %s through explicit preview before monthly execution', async (_, saved, substitutes, repaired) => {
+    const t = { ...translations.en, ...strategyTranslations.en };
+    const codes = Object.keys(repaired);
+    localStorage.setItem('appLanguage', 'en');
+    localStorage.setItem('fundCodes', JSON.stringify(codes));
+    localStorage.setItem('fundNames', JSON.stringify({ '990001': 'Fund A', '990002': 'Fund B' }));
+    localStorage.setItem('fundSubstituteFor', JSON.stringify(substitutes));
+    localStorage.setItem('confirmedTarget', JSON.stringify({ weights: saved }));
+    localStorage.setItem('monthlyInvestment', '20');
+    const api = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ fund_advice: [] }) });
+    const app = <LanguageProvider><PortfolioOptimizer /></LanguageProvider>;
+    const first = render(app);
+    expect(screen.queryByLabelText(t.monthly_budget)).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(substitutes['990002']
+        ? t.target_positive_substitute.replace('{code}', '990002').replace('{primary}', '990001') : t.target_inactive_riskfree);
+    fireEvent.click(screen.getByRole('button', { name: t.manual_target_editor }));
+    if (substitutes['990002']) {
+        const substitute = screen.getByRole('spinbutton', { name: /Fund B/ });
+        expect(substitute).toBeDisabled();
+        expect(substitute).toHaveValue(0);
+        expect(screen.getByRole('button', { name: t.manual_preview })).toBeDisabled();
+        fireEvent.change(screen.getByLabelText('Fund A (990001) (%)'), { target: { value: '100' } });
+    } else {
+        expect(screen.getByText(t.manual_retire_riskfree)).toBeVisible();
+    }
+    fireEvent.click(screen.getByRole('button', { name: t.manual_preview }));
+    expect(JSON.parse(localStorage.getItem('confirmedTarget')).weights).toEqual(saved);
+    fireEvent.click(screen.getByRole('button', { name: t.target_confirm_switch }));
+    expect(JSON.parse(localStorage.getItem('confirmedTarget')).weights).toEqual(repaired);
+    first.unmount();
+    render(app);
+    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
+    await screen.findByRole('region', { name: t.recommend_title });
+    expect(api.mock.calls.map(([url]) => url)).toEqual(['/api/current_recommendation']);
+    expect(JSON.parse(api.mock.calls[0][1].body)).toMatchObject({ weights: repaired, substitute_for: substitutes });
+});
+
+test('retiring a positive synthetic sleeve omits its zero key only after confirmation', () => {
+    const t = { ...translations.en, ...strategyTranslations.en };
+    const weights = { A: 0.6, RiskFree: 0.4 };
+    localStorage.setItem('appLanguage', 'en');
+    localStorage.setItem('fundCodes', JSON.stringify(['A']));
+    localStorage.setItem('confirmedTarget', JSON.stringify({ weights }));
+    render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
+    fireEvent.click(screen.getByRole('button', { name: t.manual_target_editor }));
+    fireEvent.change(screen.getByLabelText('RiskFree (%)'), { target: { value: '0' } });
+    fireEvent.change(screen.getByLabelText('A (%)'), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: t.manual_preview }));
+    expect(JSON.parse(localStorage.getItem('confirmedTarget')).weights).toEqual(weights);
+    fireEvent.click(screen.getByRole('button', { name: t.target_confirm_switch }));
+    expect(JSON.parse(localStorage.getItem('confirmedTarget')).weights).toEqual({ A: 1 });
+});
+
+test('reviews the fund universe while keeping a separate RiskFree sleeve in the monthly target', async () => {
+    const weights = { A: 0.7, RiskFree: 0.3 };
+    localStorage.setItem('fundCodes', JSON.stringify(['A']));
+    localStorage.setItem('confirmedTarget', JSON.stringify({ weights }));
+    localStorage.setItem('monthlyInvestment', '200');
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async url => ({ ok: true, json: async () =>
+        url === '/api/analyze' ? {
+            analysis_status: 'target_only_fallback',
+            fallback_target: { weights: { A: 1 }, target_source: 'equal_weight_fallback' },
+            blocked_fund_codes: ['A']
+        } : { monthly_budget: 200, fund_advice: [] }
+    }));
+    render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
+    fireEvent.click(screen.getByRole('button', { name: strategyTranslations.zh.review_candidates }));
+    expect(await screen.findByRole('status')).toHaveTextContent(strategyTranslations.zh.review_fallback_saved);
+    fireEvent.click(screen.getByRole('button', { name: translations.zh.start_analysis_btn }));
+    await screen.findByRole('region', { name: translations.zh.recommend_title });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/analyze', '/api/current_recommendation']);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty('target_weights');
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).weights).toEqual(weights);
+    expect(JSON.parse(localStorage.getItem('confirmedTarget')).weights).toEqual(weights);
 });
 
 test.each(['zh', 'en'])('keeps legacy and removed holdings editable until explicitly corrected (%s)', async language => {

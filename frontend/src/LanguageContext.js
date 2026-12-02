@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { translations } from './i18n/translations';
 import { agentTranslations } from './i18n/agentTranslations';
+import { strategyTranslations } from './i18n/strategyTranslations';
 
 const LanguageContext = createContext();
 
@@ -18,7 +19,7 @@ export const LanguageProvider = ({ children }) => {
     }, [language]);
 
     const t = (key) => {
-        return agentTranslations[language][key] || translations[language][key] || key;
+        return strategyTranslations[language][key] || agentTranslations[language][key] || translations[language][key] || key;
     };
 
     const toggleLanguage = () => {

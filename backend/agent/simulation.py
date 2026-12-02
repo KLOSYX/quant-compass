@@ -1,6 +1,6 @@
 """Local what-if calculations for an explicitly confirmed, current recommendation."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, ValidationError, model_validator
 
@@ -31,6 +31,7 @@ class Overrides(StrictModel):
     available_existing_cash: Money | None = None
     minimum_cash_reserve: Money | None = None
     rebalance_enabled: bool | None = None
+    rebalance_trim_mode: Literal["to_band", "to_target"] | None = None
     rebalance_band: Annotated[float, Field(ge=0, le=1)] | None = None
     planned_purchase_days: Annotated[int, Field(ge=1)] | None = None
     investment_limits: (
@@ -73,6 +74,10 @@ WHAT_IF_PARAMETERS = {
                 "available_existing_cash": _NONNEGATIVE_SCHEMA,
                 "minimum_cash_reserve": _NONNEGATIVE_SCHEMA,
                 "rebalance_enabled": {"type": "boolean"},
+                "rebalance_trim_mode": {
+                    "type": "string",
+                    "enum": ["to_band", "to_target"],
+                },
                 "rebalance_band": {"type": "number", "minimum": 0, "maximum": 1},
                 "planned_purchase_days": {"type": "integer", "minimum": 1},
                 "investment_limits": {
@@ -127,6 +132,7 @@ def _model_projection(data: dict) -> dict:
 
 def _model_totals(summary: dict) -> dict:
     return {
+        "rebalancing": summary["rebalancing"],
         "monthly_budget": summary["cash"]["monthly_budget"],
         "gross_buy": summary["cash"]["gross_buy"],
         "cash_after": summary["cash"]["cash_after"],

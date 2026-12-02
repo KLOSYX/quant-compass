@@ -17,7 +17,10 @@
   "projected_cash": 541.6300000000001,
   "rebalancing": {
     "status": "disabled",
-    "band": 0.02
+    "band": 0.02,
+    "trim_mode": "to_band",
+    "triggered_exposures": [],
+    "policy_decision": "policy_hold"
   },
   "market_signal": "neutral",
   "allocation_signal": "neutral",
@@ -111,7 +114,10 @@
     },
     "rebalancing": {
       "status": "disabled",
-      "band": 0.02
+      "band": 0.02,
+      "trim_mode": "to_band",
+      "triggered_exposures": [],
+      "policy_decision": "policy_hold"
     },
     "purchase_dates": [],
     "planned_purchase_days": 4,
@@ -134,8 +140,8 @@
   "strategy_spec_hash": "8e557e438f37e04b66af0c7334773616767f4947dfbf35d5ec99d7f5c8fdcd9e",
   "market_snapshot_hash": "8a3de5f99a9c94f8044c3e59ae3bf097e7163bec9e5287dba3ab4451b20ea771",
   "portfolio_state_hash": "350547b5b90cb6dd718f2cd2f5e27f5b8cbf17ac4e6941f7fc7ed136adfc3ee9",
-  "decision_engine_version": "4.2",
-  "decision_hash": "ec36078e972d89c1226e040a249f12ac085df7d224a0d62c026cda2b727c633f",
+  "decision_engine_version": "4.3",
+  "decision_hash": "0b90336b2e11ccc865c96660183a56902f491007ca2e311b28ac90ba31415ac0",
   "solver_version": "deterministic-waterfill-v2",
   "signal_cutoff": "2026-11-29 09:15:00+00:00",
   "constraint_residuals": {
@@ -183,7 +189,8 @@
       "unspent_reason": null,
       "unspent_reason_label": null,
       "reason": "按 DCA 预算向低配资产投入 (Gap: 604.0)",
-      "executable_weight": 0.28090101239865173
+      "executable_weight": 0.28090101239865173,
+      "reason_code": null
     },
     {
       "code": "B",
@@ -205,8 +212,9 @@
       "net_sale_proceeds": 0.0,
       "unspent_reason": null,
       "unspent_reason_label": null,
-      "reason": "目标权重为数值零，暂停新增买入但不自动卖出",
-      "executable_weight": 0.0034937936865503945
+      "reason": "仅使用新增资金，本月已关闭普通再平衡卖出",
+      "executable_weight": 0.0034937936865503945,
+      "reason_code": "hold_rebalance_disabled"
     },
     {
       "code": "A",
@@ -229,7 +237,8 @@
       "unspent_reason": "monthly_limit_reached",
       "unspent_reason_label": "已达到本月申购限额",
       "reason": "受申购限额约束，先买入可执行额度；未完全执行：已达到本月申购限额",
-      "executable_weight": 0.3041655680055637
+      "executable_weight": 0.3041655680055637,
+      "reason_code": null
     },
     {
       "code": "RiskFree",
@@ -242,7 +251,8 @@
       "action": "Buy",
       "amount": 468.33,
       "reason": "剩余流动性转入货基",
-      "executable_weight": 0.18726734159910116
+      "executable_weight": 0.18726734159910116,
+      "reason_code": null
     },
     {
       "code": "Cash",
@@ -255,7 +265,8 @@
       "action": "存入",
       "amount": 241.6300000000001,
       "reason": "保留现金；额度恢复、卖出款到账或下月新增资金时重新计算",
-      "executable_weight": 0.18923434744462905
+      "executable_weight": 0.18923434744462905,
+      "reason_code": null
     },
     {
       "code": "PendingCash",
@@ -268,7 +279,8 @@
       "action": "Hold",
       "amount": 0.0,
       "reason": "到账后更新现金余额并重新计算；不计入本次可用现金或现金底线",
-      "executable_weight": 0.03493793686550394
+      "executable_weight": 0.03493793686550394,
+      "reason_code": null
     }
   ]
 }

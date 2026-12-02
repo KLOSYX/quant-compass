@@ -43,6 +43,8 @@
 | 单标的限制串扰或整体无建议 | 对照只有一个基金额度变化、所有基金均限购两组输入，分别按 B6、B8 验证。 |
 | 重分析覆盖已确认目标，刷新丢失编辑或报告重算金额 | 复跑 B4 与 Layer C 的重分析、刷新及导出旅程，对照请求、页面、保存状态和导出值。 |
 | 规范哈希相同的审计载荷失去计算顺序 | 固定截点，改动原持仓插入顺序并复用相同决策哈希，核对歧义永久阻止试算。另核对有序协方差和行情资产复原，以及基准、假设结果与三张审计表的完整性。复现入口为 [审计回放测试](../../backend/tests/test_decision_replay.py) 和 [试算对账测试](../../backend/tests/test_agent_tools.py)。 |
+| 多标的步长向下取整残差导致合法再平衡卖单误触发搜索上限归零，或界面混淆策略持有与规划器受限 | 固定 12 基金多接收方场景（`amount_step=0.01`，含买卖费率）核对步长余数分配与单调向下卖单裁剪正常收敛；人为制造限购/起购阻塞时核对 `policy_decision="planner_unexecutable"` 与界面警示区分。复现入口为 [取整回归测试](../../backend/tests/test_rebalance_rounding.py) 与 [再平衡政策测试](../../backend/tests/test_rebalance_policy.py)。 |
+| 重复敞口未去重在矩阵收缩下导致权重膨胀，或跨类波动率 ERC 使货基吞噬权益本金 | 复制相同收益路径基金并绑定 `substitute_for`，核对分层相关性主敞口权重漂移为 `0.00%`；未绑定时报 `duplicate_exposure_warnings`；货基与同业存单归入统一 `liquidity` 大类且 KKT 残差 $\le 10^{-8}$。复现入口为 [目标候选测试](../../backend/tests/test_target_candidates.py)。 |
 
 ### 工作台助手回归证据
 

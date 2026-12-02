@@ -1,4 +1,5 @@
 import { translations } from './i18n/translations';
+import { localizedAdviceReason } from './i18n/strategyTranslations';
 
 const escapeHtml = value => String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -68,7 +69,7 @@ export const createPortfolioReportHtml = ({
         if (hasExecutableWeights) {
             cells.push(percent(Number.isFinite(row.executable_weight) ? row.executable_weight : null, locale));
         }
-        cells.push(row.reason);
+        cells.push(localizedAdviceReason(row, language));
         return `<tr>${cells.map(value => `<td>${escapeHtml(value)}</td>`).join('')}</tr>`;
     }).join('');
     const currentValues = recommendationResult.current_category_values || {};

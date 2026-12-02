@@ -145,7 +145,7 @@ def test_rebalance_rejects_sale_when_post_settlement_order_is_below_min_purchase
 
 
 def test_rebalance_scales_sale_to_rounded_step_capacity_instead_of_aborting():
-    """#2 amount_step=1 reproduction: A=1001, 50/50, step=1 -> sell 500, conditional buy 500."""
+    """#2 amount_step=1 reproduction: A=1001, 50/50, step=1 -> buffered sale and conditional buy of 490."""
     result = plan_month(
         columns=["A", "B"],
         state=PortfolioState(holdings={"A": 1001.0, "B": 0.0}, cash=0.0),
@@ -159,11 +159,11 @@ def test_rebalance_scales_sale_to_rounded_step_capacity_instead_of_aborting():
         as_of=date(2026, 9, 19),
     )
 
-    assert result.funds["A"].gross_sell == pytest.approx(500.0)
-    assert result.pending_sale_proceeds == pytest.approx(500.0)
+    assert result.funds["A"].gross_sell == pytest.approx(490.0)
+    assert result.pending_sale_proceeds == pytest.approx(490.0)
     rebal = result.allocation_diagnostics["rebalancing"]
     assert rebal["status"] == "rebalance_planned"
-    assert rebal["conditional_buys_after_settlement"] == {"B": pytest.approx(500.0)}
+    assert rebal["conditional_buys_after_settlement"] == {"B": pytest.approx(490.0)}
     assert abs(result.accounting_error) < 1e-6
 
 
@@ -226,14 +226,13 @@ def test_rebalance_reports_no_post_fee_tracking_improvement_when_fees_negate_ben
 
 def test_rebalance_distinguishes_search_limit_reached_from_market_limit(monkeypatch):
     """#2 explicit branch: hitting iteration cap is reported separately from market cap."""
-    monkeypatch.setattr("core.decision.MAX_ROUNDED_SALE_SEARCH_ITERATIONS", 1)
+    monkeypatch.setattr("core.rebalance_rounding.MAX_ROUNDED_SALE_SEARCH_ITERATIONS", 1)
     monkeypatch.setattr(
         "core.decision.plan_rebalance_sales",
         lambda **kwargs: ({"A": 500.0}, {"status": "rebalance_planned", "band": 0.02}),
     )
 
     def fake_two_stage(candidate_sales, **kwargs):
-        # Simulate non-convergent net proceeds > sale_funded_buys every iteration.
         amount = next(iter(candidate_sales.values()))
         unsettled = execute_monthly_plan(
             **{
@@ -251,7 +250,9 @@ def test_rebalance_distinguishes_search_limit_reached_from_market_limit(monkeypa
             "standard",
         )
 
-    monkeypatch.setattr("core.decision._evaluate_two_stage_rebalance", fake_two_stage)
+    monkeypatch.setattr(
+        "core.rebalance_rounding._evaluate_two_stage_rebalance", fake_two_stage
+    )
     result = plan_month(
         columns=["A", "B"],
         state=PortfolioState(holdings={"A": 1000.0, "B": 0.0}, cash=0.0),
@@ -424,8 +425,7 @@ def test_new_money_uses_concentrated_min_purchase_before_evaluating_sales():
         == "concentrated_min_purchase_fallback"
     )
 
-    # 2) With rebalancing enabled, new money buys B=100 immediately, A sells 100,
-    #    and settled proceeds conditionally buy C=100 (no idle new cash!).
+    # Exact-target mode permits the full 100 sale required for a minimum order.
     with_rebal = plan_month(
         columns=["A", "B", "C"],
         state=PortfolioState(holdings={"A": 200.0, "B": 0.0, "C": 0.0}, cash=0.0),
@@ -434,7 +434,7 @@ def test_new_money_uses_concentrated_min_purchase_before_evaluating_sales():
             monthly_budget=100.0,
             min_purchase_amount=100.0,
             amount_step=0.01,
-            rebalance_enabled=True,
+            rebalance_trim_mode="to_target",
             rebalance_band=0.02,
         ),
         as_of=date(2026, 9, 19),
@@ -1069,7 +1069,7 @@ def test_deterministic_api_snapshot_a_exit_with_new_money_and_rf_limit(monkeypat
 def test_deterministic_api_snapshot_b1_and_b2_rebalance_step_and_min_purchase(
     monkeypatch,
 ):
-    """Snapshots B1 (step=1 -> sell 500, cond buy 500) & B2 (min=100 -> sell 0, buy 100)."""
+    """Snapshots B1 (step=1 -> sell 490, cond buy 490) & B2 (min=100 -> sell 0, buy 100)."""
     nav = _mock_constant_nav(["A", "B"])
     monkeypatch.setattr(
         "api.routes.get_fund_data",
@@ -1092,10 +1092,10 @@ def test_deterministic_api_snapshot_b1_and_b2_rebalance_step_and_min_purchase(
     body_b1 = resp_b1.json()
     advice_b1 = {row["code"]: row for row in body_b1["fund_advice"]}
     assert advice_b1["A"]["action"] == "Sell"
-    assert advice_b1["A"]["amount"] == pytest.approx(500.0)
-    assert advice_b1["PendingCash"]["executable_holding"] == pytest.approx(500.0)
+    assert advice_b1["A"]["amount"] == pytest.approx(490.0)
+    assert advice_b1["PendingCash"]["executable_holding"] == pytest.approx(490.0)
     assert body_b1["rebalancing"]["conditional_buys_after_settlement"] == {
-        "B": pytest.approx(500.0)
+        "B": pytest.approx(490.0)
     }
 
     resp_b2 = client.post(

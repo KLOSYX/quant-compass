@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, ClipboardCheck, Download } from 'lucide-react';
 import { useLanguage } from './LanguageContext';
+import { localizedAdviceReason } from './i18n/strategyTranslations';
 import { ASSET_CATEGORY_OPTIONS, formatPercentValue, getAllocationSignalLabel, getAdviceActionMeta } from './portfolioViewUtils';
 
 const money = value => Number.isFinite(value) ? `¥${value.toFixed(2)}` : '—';
@@ -91,8 +92,9 @@ function DecisionNotes({ result, t }) {
                         </div>
                     )}
                     {rebalancing && (
-                        <div className="recommendation-diagnostic">
+                        <div className={`recommendation-diagnostic ${rebalancing.policy_decision === 'planner_unexecutable' ? 'diagnostic-warning' : ''}`}>
                             <h4 className="diagnostic-title">{t('rebalance_status')}</h4>
+                            {rebalancing.policy_decision && <strong>{t(`decision_${rebalancing.policy_decision}`)}</strong>}
                             {rebalancing.status && <p className="diagnostic-copy">{t(`rebalance_${rebalancing.status}`)}</p>}
                             {Object.entries(rebalancing.conditional_buys_after_settlement || {}).map(([code, amount]) => (
                                 <p className="diagnostic-copy" key={code}>{result.fund_names?.[code] || code}: {money(amount)} · {t('conditional_buy')}</p>
@@ -154,7 +156,7 @@ function RiskDetails({ result, t }) {
     );
 }
 
-function ExecutionTable({ result, t }) {
+function ExecutionTable({ result, t, language }) {
     const headers = ['table_fund', 'table_action', 'table_current', 'table_amount', 'workbench_target_deviation',
         'table_target', 'table_ideal_target', 'workbench_executable_weight', 'table_reason'];
     return (
@@ -179,7 +181,7 @@ function ExecutionTable({ result, t }) {
                                 <td>{money(afterTrade)}</td>
                                 <td>{money(advice.ideal_holding ?? advice.target_holding)}</td>
                                 <td>{percent(advice.executable_weight)}</td>
-                                <td>{advice.reason}</td>
+                                <td>{localizedAdviceReason(advice, language)}</td>
                             </tr>
                         );
                     })}
@@ -190,7 +192,7 @@ function ExecutionTable({ result, t }) {
 }
 
 export default function MonthlyRecommendation({ recommendationResult: result, onExport }) {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
     if (!result) return null;
 
     return (
@@ -227,7 +229,7 @@ export default function MonthlyRecommendation({ recommendationResult: result, on
                 {result.fund_advice && (
                     <>
                         <p className="trade-scroll-hint">{t('workbench_trade_scroll')}</p>
-                        <ExecutionTable result={result} t={t} />
+                        <ExecutionTable result={result} t={t} language={language} />
                     </>
                 )}
                 <RiskDetails result={result} t={t} />

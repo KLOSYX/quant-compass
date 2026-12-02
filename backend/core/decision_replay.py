@@ -11,6 +11,7 @@ import pandas as pd
 
 from core.audit_store import AuditUnavailable, ReplayMetadata, read_audit_decision
 from core.decision import (
+    DECISION_ENGINE_VERSION,
     DecisionInput,
     DecisionResult,
     ExecutionContext,
@@ -308,6 +309,11 @@ def _group(raw):
 
 
 def _execution_context(raw, market_order):
+    raw = dict(_object(raw))
+    # Older records remain readable with their original holdings and trades.
+    raw.setdefault(
+        "rebalance_trim_mode", raw.get("group_rebalance_trim_mode", "to_band")
+    )
     obj = dict(_object(raw, ExecutionContext))
     for key in (
         "monthly_budget",
@@ -327,8 +333,11 @@ def _execution_context(raw, market_order):
         "rebalance_enabled",
     ):
         _bool(obj[key])
-    for key in ("allocation_method", "group_rebalance_trim_mode"):
-        _string(obj[key])
+    _string(obj["allocation_method"])
+    if obj["rebalance_trim_mode"] not in ("to_target", "to_band") or obj[
+        "group_rebalance_trim_mode"
+    ] not in (None, "to_target", "to_band"):
+        _invalid()
     for key in ("buy_fees", "sell_fees", "redemption_limits", "pending_sell_amounts"):
         obj[key] = _number_map(obj[key])
     obj["investment_limits"] = {
@@ -419,12 +428,17 @@ def replay_decision(
         metadata = _metadata(row.replay_json)
         raw_input = _load(row.input_json)
         raw_result = _object(_load(row.result_json), DecisionResult)
+        if canonical_hash({"input": raw_input, "result": raw_result}) != decision_hash:
+            _invalid()
+        if raw_result["decision_engine_version"] != DECISION_ENGINE_VERSION:
+            raise ReplayError(
+                "REPLAY_UNAVAILABLE",
+                "Regenerate the recommendation with the current decision engine.",
+            )
         decision_input = _decision_input(raw_input, metadata)
         if (
             row.strategy_policy_id != decision_input.strategy_spec.policy_id
             or canonical_hash(decision_input) != canonical_hash(raw_input)
-            or canonical_hash({"input": raw_input, "result": raw_result})
-            != decision_hash
         ):
             _invalid()
         if row.snapshot_json is None:
@@ -489,6 +503,8 @@ def apply_overrides(base: DecisionInput, overrides: dict) -> DecisionInput:
     """Apply structurally validated scenario inputs to distinct account/context objects."""
     context = base.execution_context
     changes = dict(overrides)
+    if "rebalance_trim_mode" in changes:
+        changes["group_rebalance_trim_mode"] = None
     cash = changes.pop("current_cash", base.portfolio_state.cash)
     if "monthly_budget_delta" in changes:
         changes["monthly_budget"] = context.monthly_budget + changes.pop(

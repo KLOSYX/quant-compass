@@ -27,12 +27,12 @@ def plan(holdings=None, cash=0, weights=None, **settings):
 def test_new_money_first_then_only_necessary_sale_and_conditional_purchase():
     result = plan()
     assert result.funds["B"].gross_buy == 10000
-    assert result.funds["A"].gross_sell == pytest.approx(15000, abs=0.01)
-    assert result.pending_sale_proceeds == pytest.approx(15000, abs=0.01)
+    assert result.funds["A"].gross_sell == pytest.approx(13900, abs=0.01)
+    assert result.pending_sale_proceeds == pytest.approx(13900, abs=0.01)
     assert result.cash_after == 0
     assert result.allocation_diagnostics["rebalancing"][
         "conditional_buys_after_settlement"
-    ]["B"] == pytest.approx(15000, abs=0.01)
+    ]["B"] == pytest.approx(13900, abs=0.01)
 
 
 def test_contributions_sufficient_to_restore_target_require_no_sales():
@@ -84,7 +84,7 @@ def test_blocked_target_preserves_partial_rebalance_without_overbuying(buy_fee):
 
 def test_high_sale_fee_is_accounted_for_but_does_not_veto_restoration():
     result = plan(sell_fees={"A": 0.02})
-    assert result.total_gross_sell == pytest.approx(15000 / 0.99, abs=0.02)
+    assert result.total_gross_sell == pytest.approx(13900, abs=0.02)
     assert result.transaction_fees == pytest.approx(result.total_gross_sell * 0.02)
     assert (
         sum(f.executable_holding for f in result.funds.values())
@@ -155,7 +155,7 @@ def test_small_deviation_does_not_trigger_sale_and_large_confirmed_change_does()
     small = plan(holdings=held, monthly_budget=0, weights={"A": 0.51, "B": 0.49})
     assert small.total_gross_sell == 0
     large = plan(holdings=held, monthly_budget=0, weights={"A": 0.7, "B": 0.3})
-    assert large.funds["B"].gross_sell == pytest.approx(20000, abs=0.01)
+    assert large.funds["B"].gross_sell == pytest.approx(19000, abs=0.01)
 
 
 def test_solver_failure_retains_buy_plan():
@@ -202,10 +202,10 @@ def test_settled_rebalance_proceeds_are_reinvested_on_next_replay_period():
         prices, {"A": 0.5, "B": 0.5}, 0, initial_holdings={"A": 70000, "B": 30000}
     )
     assert result["attribution"]["2026-01"]["PendingCash"] == pytest.approx(
-        20000, abs=0.01
+        19000, abs=0.01
     )
-    assert result["attribution"]["2026-02"]["A"] == pytest.approx(50000, abs=0.01)
-    assert result["attribution"]["2026-02"]["B"] == pytest.approx(50000, abs=0.01)
+    assert result["attribution"]["2026-02"]["A"] == pytest.approx(51000, abs=0.01)
+    assert result["attribution"]["2026-02"]["B"] == pytest.approx(49000, abs=0.01)
     assert result["execution"]["2026-02"]["total_gross_sell"] == 0
 
 
@@ -263,7 +263,7 @@ def test_exact_trigger_boundary_does_not_sell_but_material_excess_does():
     edge = plan(holdings={"A": 52000, "B": 48000}, monthly_budget=0)
     assert edge.total_gross_sell == 0
     beyond = plan(holdings={"A": 52100, "B": 47900}, monthly_budget=0)
-    assert beyond.total_gross_sell == pytest.approx(2100, abs=0.01)
+    assert beyond.total_gross_sell == pytest.approx(1100, abs=0.01)
 
 
 def test_small_monthly_market_oscillations_do_not_create_round_trip_sales():
@@ -287,3 +287,124 @@ def test_removed_modes_and_unknown_parameters_are_rejected():
     for retired in [{"strategy_mode": "retired_mode"}, {"retired_parameter": 0.5}]:
         with pytest.raises(ValidationError):
             CurrentRecommendationRequest(fund_codes=["A"], weights={"A": 1}, **retired)
+
+
+@pytest.mark.parametrize(("mode", "sale"), [("to_band", 9500), ("to_target", 12000)])
+def test_a2_only_breached_exposure_sells_and_backtest_matches(mode, sale):
+    codes = ["A", "B", *(f"R{i}" for i in range(10))]
+    weights = {"A": 0.15, "B": 0.15, **dict.fromkeys(codes[2:], 0.07)}
+    holdings = {"A": 27000, "B": 16000, **dict.fromkeys(codes[2:], 5700)}
+    common = dict(rebalance_band=0.05, rebalance_trim_mode=mode)
+    result = plan(holdings=holdings, weights=weights, monthly_budget=0, **common)
+    rebal = result.allocation_diagnostics["rebalancing"]
+    assert rebal["trim_mode"] == mode and rebal["triggered_exposures"] == ["A"]
+    assert result.funds["A"].gross_sell == pytest.approx(sale, abs=0.01)
+    assert result.funds["B"].gross_sell == 0
+    replay = backtest_fixed_target(
+        pd.DataFrame(1.0, columns=codes, index=[pd.Timestamp("2026-11-30")]),
+        weights,
+        0,
+        initial_holdings=holdings,
+        **common,
+    )
+    trades = replay["execution"]["2026-11"]
+    assert trades["allocation_diagnostics"]["rebalancing"] == rebal
+    assert trades["total_gross_sell"] == result.total_gross_sell
+    disabled = plan(
+        holdings=holdings,
+        weights=weights,
+        monthly_budget=0,
+        rebalance_enabled=False,
+        **common,
+    )
+    assert disabled.total_gross_sell == 0
+    assert (
+        disabled.allocation_diagnostics["rebalancing"]["policy_decision"]
+        == "policy_hold"
+    )
+
+
+def test_underweight_breach_alone_does_not_drag_any_overweight_fund_into_sales():
+    result = plan(
+        holdings={"A": 3600, "B": 3600, "C": 2800},
+        monthly_budget=0,
+        weights={"A": 0.33, "B": 0.33, "C": 0.34},
+        rebalance_band=0.05,
+    )
+    diag = result.allocation_diagnostics["rebalancing"]
+    assert diag["max_deviation_after_new_money"] == pytest.approx(0.06)
+    assert (
+        diag["policy_decision"] == "policy_hold" and diag["triggered_exposures"] == []
+    )
+    assert result.total_gross_sell == 0
+
+
+@pytest.mark.parametrize(
+    ("inputs", "decision", "status"),
+    [
+        ({"rebalance_enabled": False}, "policy_hold", "disabled"),
+        (
+            {"pending_sale_proceeds": 10},
+            "deferred_by_priority",
+            "awaiting_existing_orders",
+        ),
+        (
+            {"investment_limits": {"B": {"monthly_limit": 0}}},
+            "planner_unexecutable",
+            "purchase_capacity_or_redemption_limited",
+        ),
+    ],
+)
+def test_overweight_row_explains_decision(inputs, decision, status):
+    from api.presentation import build_fund_advice
+
+    result = plan(**inputs)
+    diag = result.allocation_diagnostics
+    assert diag["rebalancing"]["status"] == status
+    assert diag["rebalancing"]["policy_decision"] == decision
+    row = build_fund_advice(result, ["A"], {}, {}, {}, diag)[0]
+    assert (
+        row["reason_code"]
+        == {
+            "disabled": "hold_rebalance_disabled",
+            "awaiting_existing_orders": "hold_awaiting_existing_orders",
+            "purchase_capacity_or_redemption_limited": "hold_planner_purchase_capacity_or_redemption_limited",
+        }[status]
+    )
+    assert {
+        "disabled": "关闭",
+        "purchase_capacity_or_redemption_limited": "无法生成卖单",
+        "awaiting_existing_orders": "在途订单",
+    }[status] in row["reason"]
+
+
+def test_equity_decline_draws_new_money_into_fixed_target():
+    result = plan(holdings={"A": 45000, "B": 50000}, monthly_budget=1000)
+    assert result.funds["A"].gross_buy == pytest.approx(1000)
+    assert result.funds["A"].gross_sell == 0
+
+
+def test_invalid_trim_mode_is_rejected_at_model_boundary():
+    from pydantic import ValidationError
+    from api.models import CurrentRecommendationRequest
+
+    with pytest.raises(ValidationError):
+        CurrentRecommendationRequest(
+            fund_codes=["A"], weights={"A": 1}, rebalance_trim_mode="invalid"
+        )
+
+
+def test_legacy_group_mode_is_an_input_alias():
+    from api.models import StrategyBacktestRequest
+
+    parsed = StrategyBacktestRequest(
+        fund_codes=["A"],
+        weights={"A": 1},
+        fund_fees={},
+        start_date="2025-01-01",
+        end_date="2025-12-31",
+        monthly_investment=100,
+        group_rebalance_trim_mode="to_target",
+    )
+    assert parsed.rebalance_trim_mode == "to_target"
+    assert "group_rebalance_trim_mode" not in parsed.model_dump()

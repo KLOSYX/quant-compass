@@ -1239,7 +1239,7 @@ def test_to_band_and_to_target_share_same_per_group_outer_trigger_condition():
 
     assert res_band.funds["S"].gross_sell == pytest.approx(0.0)
     assert res_band.funds["A"].gross_sell == pytest.approx(0.0)
-    assert res_band.funds["C"].gross_sell == pytest.approx(300.0, abs=0.05)
+    assert res_band.funds["C"].gross_sell == pytest.approx(250.0, abs=0.05)
 
     assert res_target.funds["S"].gross_sell == pytest.approx(0.0)
     assert res_target.funds["A"].gross_sell == pytest.approx(0.0)

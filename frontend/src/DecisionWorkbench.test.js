@@ -3,16 +3,59 @@ import App from './App';
 import MonthlyRecommendation from './MonthlyRecommendation';
 import { LanguageProvider } from './LanguageContext';
 import { translations } from './i18n/translations';
+import { strategyTranslations } from './i18n/strategyTranslations';
 import * as reports from './exportPortfolioReport';
 
 jest.mock('echarts-for-react', () => () => <div />);
 
 const t = translations.zh;
+const strategy = strategyTranslations.zh;
 const renderInChinese = component => render(<LanguageProvider>{component}</LanguageProvider>);
 const response = body => ({ ok: true, json: async () => body });
 
 beforeEach(() => localStorage.clear());
 afterEach(() => jest.restoreAllMocks());
+
+test('opens the saved budget and sends only the monthly request, restoring both execution settings on reload', async () => {
+    const weights = { A: 0.7, RiskFree: 0.3 };
+    localStorage.setItem('fundCodes', JSON.stringify(['A']));
+    localStorage.setItem('confirmedTarget', JSON.stringify({ weights }));
+    localStorage.setItem('monthlyInvestment', '240');
+    localStorage.setItem('initialHoldings', JSON.stringify({ A: '600', RiskFree: '300' }));
+    localStorage.setItem('currentCash', '37');
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(response({ ...plan(37), fund_names: { A: 'Fund A' } }));
+    const first = renderInChinese(<App />);
+    const rail = within(screen.getByRole('navigation', { name: t.workflow_label }));
+    expect(rail.getByRole('button', { name: t.workflow_budget })).toHaveAttribute('aria-current', 'step');
+    expect(rail.getByRole('button', { name: new RegExp(t.workflow_frontier) })).toBeEnabled();
+    expect(screen.getByRole('radio', { name: strategy.mode_allow_sales })).toBeChecked();
+    expect(screen.getByLabelText('RiskFree')).toHaveValue(300);
+    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
+    await screen.findByRole('region', { name: t.recommend_title });
+    expect(screen.getByLabelText('Fund A')).toHaveValue(600);
+
+    fireEvent.click(screen.getByLabelText(strategy.mode_new_funds));
+    expect(screen.getByText(t.workbench_plan_stale)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: t.expand_advanced }));
+    fireEvent.click(screen.getByText(t.settings_model).closest('summary'));
+    fireEvent.change(screen.getByLabelText(strategy.rebalance_trim_mode), { target: { value: 'to_target' } });
+    first.unmount();
+
+    renderInChinese(<App />);
+    expect(screen.getByLabelText(strategy.mode_new_funds)).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: t.expand_advanced }));
+    fireEvent.click(screen.getByText(t.settings_model).closest('summary'));
+    expect(screen.getByLabelText(strategy.rebalance_trim_mode)).toHaveValue('to_target');
+    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
+    await screen.findByRole('region', { name: t.recommend_title });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/current_recommendation', '/api/current_recommendation']);
+    [true, false].forEach((enabled, index) => {
+        expect(JSON.parse(fetchMock.mock.calls[index][1].body)).toMatchObject({
+            weights, current_holdings: { A: 600, RiskFree: 300 }, current_cash: 37, monthly_budget: 240,
+            rebalance_enabled: enabled, rebalance_trim_mode: enabled ? 'to_band' : 'to_target'
+        });
+    });
+});
 
 test('guides the first fund entry and highlights the matching date preset', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue(response({ fund_names: { A: 'Fund A' } }));
@@ -47,7 +90,7 @@ test('updates the workflow and places the monthly decision before backtests', as
         asset_diagnostics: [{ code: 'A', name: 'Fund A', status: 'unused_in_sample' }]
     };
     const backtest = { annualized_return: 0.05, max_drawdown: 0.12 };
-    jest.spyOn(global, 'fetch').mockImplementation(async url => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async url => {
         if (url === '/api/analyze') return response(analysis);
         if (url === '/api/current_recommendation') {
             return response({ monthly_budget: 120, recommended_monthly_investment: 80, fund_advice: [] });
@@ -72,9 +115,18 @@ test('updates the workflow and places the monthly decision before backtests', as
     expect(holdingsStep).toHaveAttribute('aria-current', 'step');
     expect(screen.getByText(t.workbench_confirmed_target, { selector: 'h4' })).toBeVisible();
     fireEvent.change(screen.getByLabelText(t.monthly_budget), { target: { value: '120' } });
+    fireEvent.click(screen.getByLabelText(strategy.mode_new_funds));
+    fireEvent.click(screen.getByRole('button', { name: t.expand_advanced }));
+    fireEvent.click(screen.getByText(t.settings_model).closest('summary'));
+    fireEvent.change(screen.getByLabelText(strategy.rebalance_trim_mode), { target: { value: 'to_target' } });
     fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
     const decision = await screen.findByRole('region', { name: t.recommend_title });
     const history = await screen.findByRole('heading', { name: t.backtest_compare });
+    const requests = fetchMock.mock.calls.filter(([url]) => url !== '/api/analyze');
+    expect(requests.filter(([url]) => url === '/api/backtest_strategies')).toHaveLength(2);
+    requests.forEach(([, options]) => expect(JSON.parse(options.body)).toMatchObject({
+        rebalance_enabled: false, rebalance_trim_mode: 'to_target'
+    }));
     expect(decision.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     const executionStep = rail.getByRole('button', { name: t.workflow_recommendation });

@@ -1,9 +1,9 @@
 import AgentDrawer from './components/agent/AgentDrawer';
 import { bindRecommendation } from './components/agent/AgentContextBuilder';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useLanguage } from './LanguageContext';
 import { downloadPortfolioReport } from './exportPortfolioReport';
-import { getISODate, getStoredNumber, getStoredPercentWithLegacyRatioSupport, sanitizeLegacyHoldings, buildAssetCategoriesPayload, buildSubstituteForPayload } from './portfolioViewUtils';
+import { getISODate, getStoredNumber, getStoredPercentWithLegacyRatioSupport, sanitizeLegacyHoldings, buildAssetCategoriesPayload, buildSubstituteForPayload, getRecommendedFrontierPoint } from './portfolioViewUtils';
 import MonthlyRecommendation from './MonthlyRecommendation';
 import { sameTargetWeights } from './TargetChangePreview';
 import AssetSetupSection from './components/AssetSetupSection';
@@ -24,6 +24,23 @@ const parseOr = (value, fallback, parse = parseFloat) => {
 const parseFees = values => Object.fromEntries(
     Object.entries(values).map(([code, value]) => [code, parseOr(value, 0) / 100])
 );
+
+function targetProblem(point, fundCodes, substitutes, t) {
+    const entries = Object.entries(point?.weights || {});
+    if (!fundCodes.length) return t('target_universe_changed');
+    if (!entries.length || entries.some(([, weight]) => !Number.isFinite(weight) || weight < 0)
+        || Math.abs(entries.reduce((sum, [, weight]) => sum + weight, 0) - 1) > 1e-6) return t('manual_invalid');
+    for (const [code, weight] of entries) {
+        if (!fundCodes.includes(code)) {
+            if (code !== 'RiskFree') return t('target_removed_fund').replace('{code}', code);
+            if (weight <= 1e-12) return t('target_inactive_riskfree');
+        }
+        if (substitutes[code] && weight > 1e-12) {
+            return t('target_positive_substitute').replace('{code}', code).replace('{primary}', substitutes[code]);
+        }
+    }
+    return '';
+}
 
 async function postPortfolioRequest(endpoint, payload) {
     const response = await fetch(`/api/${endpoint}`, {
@@ -59,6 +76,12 @@ function PortfolioOptimizer({ onProgressChange }) {
         return saved ? { ...saved, risk: null, return: null } : null;
     });
     const selectedPoint = confirmedPoint ?? analysisResult?.fallback_target;
+    const problemWith = point => targetProblem(point, fundCodes, fundSubstituteFor, t);
+    const incompatibility = problemWith(selectedPoint);
+    const hasTarget = !incompatibility;
+    const hasConfirmedTarget = Boolean(confirmedPoint && hasTarget);
+    // A restored account gets missing names from its monthly response. Newly added funds still use the lookup.
+    const [restoredCodes] = useState(() => new Set(hasConfirmedTarget ? fundCodes : []));
     const [targetPreview, setTargetPreview] = useState(null);
     const [previousTarget, setPreviousTarget] = useState(() => getStoredJson('previousConfirmedTarget', null));
     const [targetNotice, setTargetNotice] = useState('');
@@ -70,6 +93,13 @@ function PortfolioOptimizer({ onProgressChange }) {
     const [showAdvancedParams, setShowAdvancedParams] = useState(false);
     const [estimationWindow, setEstimationWindow] = useState(() => getStoredNumber('estimationWindow', 36));
     const [rebalanceBand, setRebalanceBand] = useState(() => getStoredNumber('rebalanceBand', 2));
+    const [rebalanceEnabled, setRebalanceEnabled] = useState(() => localStorage.getItem('rebalanceEnabled') !== 'false');
+    const [rebalanceTrimMode, setRebalanceTrimMode] = useState(() =>
+        localStorage.getItem('rebalanceTrimMode') === 'to_target' ? 'to_target' : 'to_band');
+    useEffect(() => {
+        localStorage.setItem('rebalanceEnabled', String(rebalanceEnabled));
+        localStorage.setItem('rebalanceTrimMode', rebalanceTrimMode);
+    }, [rebalanceEnabled, rebalanceTrimMode]);
     const [availableCash, setAvailableCash] = useState(() => getStoredNumber('availableCash', 0));
     const [pendingProceeds, setPendingProceeds] = useState(() => getStoredNumber('pendingProceeds', 0));
     const [pendingSells, setPendingSells] = useState(() => JSON.parse(localStorage.getItem('pendingSells') || '{}'));
@@ -90,6 +120,8 @@ function PortfolioOptimizer({ onProgressChange }) {
     };
 
     const executionSettings = (live = false) => ({
+        rebalance_enabled: rebalanceEnabled,
+        rebalance_trim_mode: rebalanceTrimMode,
         rebalance_band: Number(rebalanceBand) / 100,
         available_existing_cash: Number(availableCash),
         redemption_limits: Object.fromEntries(Object.entries(redemptionLimits).filter(([, v]) => v !== '').map(([c, v]) => [c, Number(v)])),
@@ -127,6 +159,8 @@ function PortfolioOptimizer({ onProgressChange }) {
 
     const clearAnalysisOutputs = () => {
         setAnalysisResult(null);
+        setTargetPreview(null);
+        setTargetNotice('');
         setStrategyResult(null);
         setRecommendationResult(null);
         activeSubmission.current = null;
@@ -134,8 +168,20 @@ function PortfolioOptimizer({ onProgressChange }) {
         setShowPortfolioDetails(false);
     };
 
+    const rememberFundNames = useCallback(names => {
+        if (!names) return;
+        setFundNames(previous => {
+            const changed = Object.entries(names).filter(([code, name]) =>
+                name && name !== previous[code] && (name !== code || !previous[code]));
+            if (!changed.length) return previous;
+            const merged = { ...previous, ...Object.fromEntries(changed) };
+            localStorage.setItem('fundNames', JSON.stringify(merged));
+            return merged;
+        });
+    }, []);
+
     useEffect(() => {
-        const missingCodes = fundCodes.filter(code => !fundNames[code]);
+        const missingCodes = fundCodes.filter(code => !fundNames[code] && !restoredCodes.has(code));
         if (missingCodes.length === 0) return undefined;
         let cancelled = false;
         fetch('/api/fund_names', {
@@ -149,17 +195,13 @@ function PortfolioOptimizer({ onProgressChange }) {
             })
             .then(result => {
                 if (cancelled) return;
-                setFundNames(previous => {
-                    const merged = { ...previous, ...(result.fund_names || {}) };
-                    localStorage.setItem('fundNames', JSON.stringify(merged));
-                    return merged;
-                });
+                rememberFundNames(result.fund_names);
             })
             .catch(() => {
                 // Name lookup is helpful metadata and must not block portfolio setup.
             });
         return () => { cancelled = true; };
-    }, [fundCodes, fundNames]);
+    }, [fundCodes, fundNames, restoredCodes, rememberFundNames]);
 
     const handleAddFundCode = code => {
         if (!code || fundCodes.includes(code)) return false;
@@ -315,8 +357,16 @@ function PortfolioOptimizer({ onProgressChange }) {
 
     const hasAssets = fundCodes.length > 0;
     const hasAnalysis = Boolean(analysisResult);
-    const hasTarget = Boolean(analysisResult && selectedPoint);
-    const hasConfirmedTarget = Boolean(analysisResult && confirmedPoint?.weights);
+    const hasReview = hasAnalysis || Boolean(confirmedPoint);
+    const openSavedBudget = useRef(hasConfirmedTarget);
+    useEffect(() => {
+        if (openSavedBudget.current) {
+            openSavedBudget.current = false;
+            const holdings = document.getElementById('step-holdings');
+            holdings?.focus({ preventScroll: true });
+            holdings?.scrollIntoView?.({ block: 'start' });
+        }
+    }, []);
     const planInputs = hasTarget ? JSON.stringify({
         ...analysisSettings(),
         ...executionSettings(true),
@@ -330,8 +380,8 @@ function PortfolioOptimizer({ onProgressChange }) {
     const hasRecommendation = isCurrentPlan && Boolean(recommendationResult);
 
     useEffect(() => {
-        onProgressChange?.({ hasAssets, hasAnalysis, hasTarget, hasConfirmedTarget, hasRecommendation });
-    }, [onProgressChange, hasAssets, hasAnalysis, hasTarget, hasConfirmedTarget, hasRecommendation]);
+        onProgressChange?.({ hasAssets, hasReview, hasTarget, hasConfirmedTarget, hasRecommendation });
+    }, [onProgressChange, hasAssets, hasReview, hasTarget, hasConfirmedTarget, hasRecommendation]);
 
     const handleExport = () => {
         if (!hasRecommendation) return;
@@ -357,28 +407,21 @@ function PortfolioOptimizer({ onProgressChange }) {
         try {
             const result = await postPortfolioRequest('analyze', {
                 ...analysisSettings(),
-                target_weights: confirmedPoint?.weights && Object.keys(confirmedPoint.weights).every(code => fundCodes.includes(code))
+                // Strategic analysis can compare only the requested fund series. Monthly execution also accepts RiskFree.
+                target_weights: hasConfirmedTarget && Object.keys(confirmedPoint.weights).every(code => fundCodes.includes(code))
                     ? confirmedPoint.weights : undefined,
                 start_date: startDate,
                 end_date: endDate
             });
-            if (result.fund_names) {
-                setFundNames(previous => {
-                    const merged = { ...previous, ...result.fund_names };
-                    localStorage.setItem('fundNames', JSON.stringify(merged));
-                    return merged;
-                });
-            }
+            rememberFundNames(result.fund_names);
             setAnalysisResult(result);
-            if (confirmedPoint?.weights && Object.keys(confirmedPoint.weights).every(code => fundCodes.includes(code) || code === 'RiskFree')) {
-                setConfirmedPoint({ ...confirmedPoint, risk: null, return: null, target_source: 'confirmed_selection' });
-            } else if (confirmedPoint?.weights) {
-                setConfirmedPoint(null);
-                localStorage.removeItem('confirmedTarget');
-                setError(t('target_universe_changed'));
-            } else if (result.recommended_point_index !== null && result.recommended_point_index !== undefined) {
-                const initialTarget = result.efficient_frontier[result.recommended_point_index] || null;
-                if (initialTarget) setTargetPreview({ point: initialTarget, undo: false });
+            if (hasConfirmedTarget) {
+                setConfirmedPoint({ ...confirmedPoint, return: null, risk: null });
+            } else {
+                const candidates = result.target_candidates;
+                const initialTarget = candidates?.candidates[candidates.default_candidate_id]
+                    ?? getRecommendedFrontierPoint(result) ?? (confirmedPoint ? result.fallback_target : null);
+                if (initialTarget && !problemWith(initialTarget)) setTargetPreview({ point: initialTarget, undo: false });
             }
             setShowPortfolioDetails(false);
         } catch (err) {
@@ -431,6 +474,7 @@ function PortfolioOptimizer({ onProgressChange }) {
             const result = await postPortfolioRequest('current_recommendation', JSON.parse(submission.inputs));
             if (activeSubmission.current !== submission) return;
             setRecommendationResult(result);
+            rememberFundNames(result.fund_names);
             setAgentBinding(bindRecommendation(submission, result));
         } catch (err) {
             setError(err.message);
@@ -441,10 +485,6 @@ function PortfolioOptimizer({ onProgressChange }) {
 
     const handleStrategySubmit = async () => {
         if (!planInputs || loading.strategy || loading.recommendation) return;
-        if (Object.keys(selectedPoint.weights).some(code => !fundCodes.includes(code) && code !== 'RiskFree')) {
-            setError(t('target_universe_changed'));
-            return;
-        }
         if (!monthlyInvestment) {
             setBudgetError(t('monthly_budget_required'));
             return;
@@ -456,7 +496,7 @@ function PortfolioOptimizer({ onProgressChange }) {
         const submission = { inputs: planInputs, target: selectedPoint, names: fundNames };
         activeSubmission.current = submission;
         setSubmittedPlan(submission);
-        if (analysisResult?.analysis_status === 'target_only_fallback') {
+        if (!analysisResult || analysisResult.analysis_status === 'target_only_fallback') {
             await getRecommendation(submission);
         } else {
             await Promise.all([runBacktests(selectedPoint.weights, submission), getRecommendation(submission)]);
@@ -465,7 +505,13 @@ function PortfolioOptimizer({ onProgressChange }) {
 
     const previewTarget = (point, undo = false) => {
         if (!point) return;
-        if (sameTargetWeights(selectedPoint, point)) {
+        const problem = problemWith(point);
+        setError(problem || null);
+        if (problem) {
+            setTargetPreview(null);
+            return;
+        }
+        if (hasConfirmedTarget && sameTargetWeights(selectedPoint, point)) {
             setTargetPreview(null);
             return;
         }
@@ -476,8 +522,9 @@ function PortfolioOptimizer({ onProgressChange }) {
     const confirmTargetChange = () => {
         if (!targetPreview || loading.analysis || loading.strategy || loading.recommendation) return;
         const next = targetPreview.point;
-        if (Object.keys(next.weights).some(code => !fundCodes.includes(code) && code !== 'RiskFree')) {
-            setError(t('target_universe_changed'));
+        const problem = problemWith(next);
+        if (problem) {
+            setError(problem);
             setTargetPreview(null);
             return;
         }
@@ -496,10 +543,10 @@ function PortfolioOptimizer({ onProgressChange }) {
         setBudgetError('');
     };
 
-    const canUndoTarget = previousTarget?.weights && !sameTargetWeights(previousTarget, selectedPoint)
-        && Object.keys(previousTarget.weights).every(code => fundCodes.includes(code) || code === 'RiskFree');
+    const canUndoTarget = previousTarget && !problemWith(previousTarget) && !sameTargetWeights(previousTarget, selectedPoint);
 
     const settings = {
+        rebalanceEnabled, setRebalanceEnabled, rebalanceTrimMode, setRebalanceTrimMode,
         showAdvancedParams, setShowAdvancedParams, minimumCashReserve, setMinimumCashReserve,
         availableCash, setAvailableCash, pendingProceeds, setPendingProceeds,
         exceptionCodes, pendingSells, setPendingSells, redemptionLimits, setRedemptionLimits,
@@ -529,8 +576,10 @@ function PortfolioOptimizer({ onProgressChange }) {
             />
             {error && <div role="alert" className="inline-alert inline-alert-danger">{error}</div>}
             {loading.analysis && <LoadingPanel label={t('workbench_loading_analysis')} />}
-            {analysisResult && (
-                <FrontierSection analysisResult={analysisResult} selectedPoint={selectedPoint} fundNames={fundNames}
+            {hasReview && (
+                <FrontierSection analysisResult={analysisResult} selectedPoint={selectedPoint} fundNames={fundNames} fundCodes={fundCodes}
+                    incompatible={confirmedPoint ? incompatibility : ''} onReview={handleAnalysisSubmit}
+                    onSubstituteChange={handleSubstituteForChange} substitutes={fundSubstituteFor}
                     loading={loading} previousTarget={previousTarget} targetPreview={targetPreview} targetNotice={targetNotice}
                     previewTarget={previewTarget} confirmTargetChange={confirmTargetChange} hasConfirmedTarget={hasConfirmedTarget}
                     cancelPreview={() => setTargetPreview(null)} canUndoTarget={canUndoTarget}

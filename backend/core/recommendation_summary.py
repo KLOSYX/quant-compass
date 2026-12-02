@@ -98,6 +98,7 @@ class RecommendationSummary:
     def scenario_projection(self) -> dict:
         return {
             **self.reconciliation(),
+            "rebalancing": self.metrics["rebalancing"],
             "allocation_status": self.metrics["allocation_status"],
             "fallback_used": self.metrics["fallback_used"],
             "rows": list(self.rows.values()),
@@ -231,6 +232,10 @@ def summarize_recommendation(
         )
         for code in unique_fund_codes
     }
+    for group in context.substitution_groups:
+        for sub in group.substitutes:
+            if sub in display_funds:
+                display_funds[sub]["exposure_owner"] = group.primary_fund
     rows = {}
     flows = []
     for code, display in display_funds.items():
@@ -377,6 +382,7 @@ def summarize_recommendation(
         projected_assets=projected,
         rows=rows,
         metrics={
+            "rebalancing": rebalancing,
             "allocation_status": diagnostics.get("status"),
             "fallback_used": diagnostics.get("fallback_used"),
             "display_risk_free": display_risk_free,

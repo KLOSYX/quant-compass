@@ -18,10 +18,10 @@ function jumpToStep(id) {
 }
 
 function WorkflowRail({ progress, t }) {
-    const { hasAssets, hasAnalysis, hasTarget, hasConfirmedTarget, hasRecommendation } = progress;
-    const activeStep = hasRecommendation ? 3 : hasTarget ? 2 : hasAnalysis ? 1 : 0;
-    const available = [true, hasAnalysis, hasTarget, hasRecommendation];
-    const completed = [hasAssets && hasAnalysis, hasConfirmedTarget, hasRecommendation, false];
+    const { hasAssets, hasReview, hasTarget, hasConfirmedTarget, hasRecommendation } = progress;
+    const activeStep = hasRecommendation ? 3 : hasTarget ? 2 : hasReview && hasAssets ? 1 : 0;
+    const available = [true, hasReview, hasTarget, hasRecommendation];
+    const completed = [hasAssets && hasReview, hasConfirmedTarget, hasRecommendation, false];
 
     return (
         <nav className="workflow-rail" aria-label={t('workflow_label')}>

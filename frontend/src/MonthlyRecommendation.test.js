@@ -2,8 +2,88 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import MonthlyRecommendation from './MonthlyRecommendation';
 import { LanguageProvider } from './LanguageContext';
+import { strategyTranslations } from './i18n/strategyTranslations';
+import { translations } from './i18n/translations';
+import { createPortfolioReportHtml } from './exportPortfolioReport';
 
 afterEach(() => localStorage.removeItem('appLanguage'));
+
+test.each(['zh', 'en'])('uses per-exposure hold reasons in the trade table and export (%s)', language => {
+    localStorage.setItem('appLanguage', language);
+    const codes = [
+        'hold_rebalance_disabled', 'hold_awaiting_existing_orders', 'hold_cash_repair_or_exit_first',
+        'hold_no_allocatable_capital', 'hold_within_overweight_band', 'hold_planner_purchase_capacity_or_redemption_limited',
+        'hold_planner_rounded_purchase_capacity_insufficient', 'hold_planner_rounded_sale_search_limit_reached',
+        'hold_planner_no_post_fee_tracking_improvement', 'hold_planner_solver_fallback',
+        'hold_planner_solver_residual_failed', 'hold_planner_triggered_generic'
+    ];
+    const recommendationResult = {
+        rebalancing: { policy_decision: 'planner_unexecutable', status: 'rounded_sale_search_limit_reached' },
+        fund_advice: [
+            ...codes.map((reason_code, index) => ({ code: String(index), action: 'Hold', reason_code, reason: 'Server wording' })),
+            { code: 'X', action: 'Hold', reason_code: 'hold_unknown', reason: 'New API reason' },
+            { code: 'Y', action: 'Hold', reason: 'Legacy reason' }
+        ]
+    };
+    render(<LanguageProvider><MonthlyRecommendation recommendationResult={recommendationResult} /></LanguageProvider>);
+    const html = createPortfolioReportHtml({ language, selectedPoint: { weights: { A: 1 } }, recommendationResult });
+    for (const code of codes) {
+        const key = `advice_reason_${code}`;
+        expect(screen.getByRole('cell', { name: strategyTranslations[language][key] })).toBeVisible();
+        expect(html).toContain(strategyTranslations[language][key]);
+        if (language === 'en') expect(html).not.toContain(strategyTranslations.zh[key]);
+    }
+    for (const text of ['New API reason', 'Legacy reason']) {
+        expect(screen.getByRole('cell', { name: text })).toBeVisible();
+        expect(html).toContain(text);
+    }
+});
+
+test('underweight-only breaches leave all exposures below the overweight sale trigger', () => {
+    localStorage.setItem('appLanguage', 'en');
+    render(<LanguageProvider><MonthlyRecommendation recommendationResult={{ fund_advice: [],
+        rebalancing: { policy_decision: 'policy_hold', status: 'within_band',
+            max_deviation_after_new_money: 0.12, triggered_exposures: [] }
+    }} /></LanguageProvider>);
+    expect(screen.getByText(translations.en.rebalance_within_band)).toHaveTextContent('No overweight exposure crossed the sale trigger');
+});
+
+test.each(['zh', 'en'])('resolves full rebalance reason keys for each fund in the table and export (%s)', language => {
+    localStorage.setItem('appLanguage', language);
+    const strategy = strategyTranslations[language];
+    const reasons = [
+        ['rebalance_triggered_exposure_hold', strategy.rebalance_triggered_exposure_hold],
+        ['rebalance_within_band', strategy.advice_reason_hold_within_overweight_band],
+        ['rebalance_rounded_sale_search_limit_reached', strategy.rebalance_rounded_sale_search_limit_reached],
+        ['rebalance_awaiting_existing_orders', translations[language].rebalance_awaiting_existing_orders],
+        ['rebalance_unknown', 'Original explanation', 'Original explanation'],
+        [null, 'Original explanation for null', 'Original explanation for null']
+    ];
+    const recommendationResult = { fund_advice: reasons.map(([reason_code, , reason = 'API text'], index) => ({
+        code: String(index), action: 'Hold', reason_code, reason
+    })) };
+    render(<LanguageProvider><MonthlyRecommendation recommendationResult={recommendationResult} /></LanguageProvider>);
+    const html = createPortfolioReportHtml({ language, selectedPoint: { weights: { A: 1 } }, recommendationResult });
+    for (const [, label] of reasons) {
+        expect(screen.getByRole('cell', { name: label })).toBeVisible();
+        expect(html).toContain(label);
+    }
+});
+
+test.each([
+    ['policy_hold', 'within_band', false],
+    ['deferred_by_priority', 'awaiting_existing_orders', false],
+    ['rebalance_planned', 'rebalance_planned', false],
+    ['planner_unexecutable', 'rounded_sale_search_limit_reached', true],
+    ['planner_unexecutable', 'no_post_fee_tracking_improvement', true]
+])('renders the %s policy decision and its %s reason', (decision, status, warning) => {
+    const result = { fund_advice: [], rebalancing: { policy_decision: decision, status } };
+    render(<LanguageProvider><MonthlyRecommendation recommendationResult={result} /></LanguageProvider>);
+    const label = screen.getByText(strategyTranslations.zh[`decision_${decision}`]);
+    expect(label).toBeVisible();
+    expect(label.closest('.recommendation-diagnostic').classList.contains('diagnostic-warning')).toBe(warning);
+    if (warning) expect(screen.getByText(strategyTranslations.zh[`rebalance_${status}`])).toBeVisible();
+});
 
 test.each([
     ['zh', 9.950199, '总交易费用: ¥9.95'],

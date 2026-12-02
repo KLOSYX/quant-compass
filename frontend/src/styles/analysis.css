@@ -159,3 +159,21 @@
 }
 
 .chart-caption { color: var(--text-primary); font-size: 0.84rem; text-align: center; margin: 0.45rem 0.35rem 0.2rem; }
+
+.target-audit { display: grid; gap: 0.75rem; margin-block: 1rem; padding-block: 1rem; border-block: 1px solid var(--border-color); }
+.target-audit > *, .audit-scenarios > * { min-width: 0; }
+.candidate-options { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.candidate-options button { border-color: var(--border-strong); font-size: 0.8125rem; }
+.candidate-options button[aria-pressed="true"] { background: var(--info-soft); color: var(--info); border-color: currentColor; }
+.audit-table-wrap { overflow-x: auto; }
+.audit-table-wrap caption { text-align: start; color: var(--text-primary); font-weight: 650; padding-block: 0.5rem; }
+.audit-table-wrap td { font-variant-numeric: tabular-nums; }
+.audit-table-wrap small { display: block; font-weight: 400; }
+.audit-concentration { color: var(--warning); background: var(--warning-soft); }
+.audit-scenarios { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
+.manual-target-fields, .execution-mode { min-width: 0; padding: 0.8rem; margin-block: 0.75rem; border: 1px solid var(--border-strong); border-radius: var(--radius-md); }
+.manual-target-fields legend, .execution-mode legend { padding-inline: 0.35rem; font-weight: 650; }
+.manual-target-fields p { margin-block: 0.6rem; }
+.execution-mode { background: var(--bg-surface); }
+.execution-mode label { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 2.5rem; margin-inline-end: 1rem; cursor: pointer; }
+.execution-mode input { accent-color: var(--accent-primary); }

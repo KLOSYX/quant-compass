@@ -11,6 +11,7 @@ export default function HoldingsBudgetSection({
 }) {
     const { t } = useLanguage();
     const {
+        rebalanceEnabled, setRebalanceEnabled, rebalanceTrimMode, setRebalanceTrimMode,
         showAdvancedParams, setShowAdvancedParams, minimumCashReserve, setMinimumCashReserve,
         availableCash, setAvailableCash, pendingProceeds, setPendingProceeds,
         exceptionCodes, pendingSells, setPendingSells, redemptionLimits, setRedemptionLimits,
@@ -63,7 +64,7 @@ export default function HoldingsBudgetSection({
                                             <tbody>
                                                 {Object.entries(selectedPoint.weights || {}).map(([code, weight]) => (
                                                     <tr key={`effective-${code}`}>
-                                                        <td className="text-sm">{fundNames[code] || analysisResult.fund_names?.[code] || code} <span className="text-slate-500 text-xs">({code})</span></td>
+                                                        <td className="text-sm">{fundNames[code] || analysisResult?.fund_names?.[code] || code} <span className="text-slate-500 text-xs">({code})</span></td>
                                                         <td className="font-mono text-sky-400">{(weight * 100).toFixed(2)}%</td>
                                                     </tr>
                                                 ))}
@@ -95,7 +96,7 @@ export default function HoldingsBudgetSection({
                                     <thead><tr><th>{t('current_holding_val')}</th><th>{t('input_amount')}</th></tr></thead>
                                     <tbody>
                                         {holdingInputCodes.map(code => {
-                                            const name = fundNames[code] || analysisResult.fund_names?.[code] || code;
+                                            const name = fundNames[code] || analysisResult?.fund_names?.[code] || code;
                                             const outsideUniverse = !fundCodes.includes(code);
                                         const category = ASSET_CATEGORY_OPTIONS.includes(fundAssetCategories[code])
                                             ? fundAssetCategories[code] : 'other';
@@ -198,6 +199,14 @@ export default function HoldingsBudgetSection({
                                                 <p className="text-[11px] text-slate-400">{t('rebalance_band_help')}</p>
                                             </div>
                                             <div className="form-group">
+                                                <label className="form-label" htmlFor="rebalance-trim-mode">{t('rebalance_trim_mode')}</label>
+                                                <select className="form-input" id="rebalance-trim-mode" value={rebalanceTrimMode}
+                                                    onChange={event => setRebalanceTrimMode(event.target.value)}>
+                                                    <option value="to_band">{t('trim_to_band')}</option>
+                                                    <option value="to_target">{t('trim_to_target')}</option>
+                                                </select>
+                                            </div>
+                                            <div className="form-group">
                                                 <label className="form-label text-xs" htmlFor="setting-estimation_window">{t('estimation_window')}</label>
                                                 <input id="setting-estimation_window" className="form-input text-sm" type="number" step="1" min="6" value={estimationWindow} onChange={(e) => { setEstimationWindow(e.target.value); localStorage.setItem('estimationWindow', e.target.value); }} />
                                                 <p className="text-[11px] text-slate-400 mt-1 leading-4">{t('estimation_window_help')}</p>
@@ -266,7 +275,18 @@ export default function HoldingsBudgetSection({
                                 </div>
                             )}
 
-                            <button type="button" className="btn btn-primary strategy-submit" onClick={handleStrategySubmit} disabled={loading.strategy || loading.recommendation}>
+                            <fieldset className="execution-mode">
+                                <legend>{t('execution_mode')}</legend>
+                                {[true, false].map(enabled => (
+                                    <label key={String(enabled)}>
+                                        <input type="radio" name="rebalance-enabled" checked={rebalanceEnabled === enabled}
+                                            onChange={() => setRebalanceEnabled(enabled)} />
+                                        {t(enabled ? 'mode_allow_sales' : 'mode_new_funds')}
+                                    </label>
+                                ))}
+                                <p className="panel-copy">{t('execution_mode_scope')}</p>
+                            </fieldset>
+                            <button type="button" className="btn btn-primary strategy-submit" onClick={handleStrategySubmit} disabled={loading.analysis || loading.strategy || loading.recommendation}>
                                 {loading.strategy || loading.recommendation ? t('analyzing') : t('start_analysis_btn')}
                             </button>
                             {budgetError && (

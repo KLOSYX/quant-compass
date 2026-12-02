@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import ReactECharts from 'echarts-for-react';
 import { ChevronDown, Info, LockKeyhole, RotateCcw, TrendingUp } from 'lucide-react';
 import AssetDiagnosticsPanel from '../AssetDiagnosticsPanel';
 import { useLanguage } from '../LanguageContext';
 import { formatPercentValue, formatRatio, getRecommendedFrontierPoint, getRecommendationEvidence } from '../portfolioViewUtils';
 import TargetChangePreview, { sameTargetWeights } from '../TargetChangePreview';
+import TargetAuditCard from './TargetAuditCard';
+import ManualTargetEditor from './ManualTargetEditor';
 import { chartPalette, chartText, chartTooltip } from './workbenchChartTheme';
 
 const getPointCoordinates = point => (
@@ -96,16 +98,26 @@ function getFrontierOptions(analysisResult, selectedPoint, targetPreview, t) {
 
 export default function FrontierSection({
     analysisResult, selectedPoint, fundNames, loading, previousTarget, targetPreview, targetNotice,
-    previewTarget, confirmTargetChange, cancelPreview, canUndoTarget, hasConfirmedTarget
+    previewTarget, confirmTargetChange, cancelPreview, canUndoTarget, hasConfirmedTarget,
+    fundCodes, incompatible, onReview, onSubstituteChange, substitutes
 }) {
     const { t } = useLanguage();
     const recommendedPoint = getRecommendedFrontierPoint(analysisResult);
     const recommendationEvidence = getRecommendationEvidence(analysisResult);
-    const researchCount = (analysisResult.asset_diagnostics?.length ?? 0)
-        + Object.keys(analysisResult.covariance_ablation?.segments || {}).length;
+    const researchCount = (analysisResult?.asset_diagnostics?.length ?? 0)
+        + Object.keys(analysisResult?.covariance_ablation?.segments || {}).length;
+    const candidates = analysisResult?.target_candidates;
+    const [inspection, setInspection] = useState(null);
+    const auditPoint = targetPreview?.point ?? (inspection?.analysis === analysisResult ? inspection.point : null)
+        ?? candidates?.candidates[candidates.default_candidate_id] ?? recommendedPoint;
+    const inspect = point => {
+        setInspection({ analysis: analysisResult, point });
+        if (Object.keys(point?.weights || {}).length) previewTarget(point);
+        else cancelPreview();
+    };
     const onChartClick = ({ seriesIndex, dataIndex }) => {
         if (seriesIndex === undefined || seriesIndex === 0) {
-            previewTarget(analysisResult.efficient_frontier[dataIndex]);
+            inspect(analysisResult.efficient_frontier[dataIndex]);
         }
     };
 
@@ -116,7 +128,17 @@ export default function FrontierSection({
                     <h3 id="frontier-heading" className="card-title"><TrendingUp size={20} className="card-icon" /> {t('step_2_title')}</h3>
                 </div>
 
-                {analysisResult.warnings?.length > 0 && (
+                {incompatible && (
+                    <div role="alert" className="recommendation-diagnostic diagnostic-warning">
+                        <strong>{t('incompatible_saved_target')}</strong>
+                        <p>{t('incompatible_target_help')}</p>
+                        <p>{incompatible}</p>
+                    </div>
+                )}
+                {!analysisResult && fundCodes.length > 0 && (
+                    <button type="button" className="text-link-btn" disabled={loading.analysis} onClick={onReview}>{t('review_candidates')}</button>
+                )}
+                {analysisResult?.warnings?.length > 0 && (
                     <details className="methodology-notes">
                         <summary>
                             <span className="methodology-summary-icon"><Info size={15} /></span>
@@ -160,24 +182,27 @@ export default function FrontierSection({
                     <div className="inline-actions target-actions">
                         {recommendedPoint && (
                             <button type="button" className="text-link-btn"
-                                onClick={() => previewTarget(recommendedPoint)}
-                                disabled={sameTargetWeights(recommendedPoint, selectedPoint)}>
+                                onClick={() => inspect(recommendedPoint)}
+                                disabled={hasConfirmedTarget && sameTargetWeights(recommendedPoint, selectedPoint)}>
                                 <RotateCcw size={15} />{t('reset_to_recommended_point')}
                             </button>
                         )}
                         {canUndoTarget && (
-                            <button type="button" className="text-link-btn" onClick={() => previewTarget({ ...previousTarget, risk: null, return: null }, true)}>
+                            <button type="button" className="text-link-btn" onClick={() => previewTarget({ ...previousTarget, risk: null, return: null, risk_audit: null }, true)}>
                                 {t('target_undo')}
                             </button>
                         )}
                     </div>
                 )}
                 {targetNotice && <p role="status" className="panel-copy">{t(targetNotice)}</p>}
-                {analysisResult.analysis_status === 'target_only_fallback' ? (
+                {analysisResult?.analysis_status === 'target_only_fallback' ? (
                     <div role="status" className="recommendation-diagnostic diagnostic-warning">
-                        {analysisResult.fallback_message}
+                        {(incompatible || hasConfirmedTarget) && analysisResult.fallback_target?.target_source === 'equal_weight_fallback'
+                            ? <>{t(incompatible ? 'review_fallback_incompatible' : 'review_fallback_saved')}
+                                {' '}{analysisResult.blocked_fund_codes?.join(', ')}</>
+                            : analysisResult.fallback_message}
                     </div>
-                ) : (
+                ) : analysisResult && (
                     <>
                         <ReactECharts className="frontier-chart" option={getFrontierOptions(analysisResult, selectedPoint, targetPreview, t)} style={{ height: 'var(--frontier-height)' }} onEvents={{ 'click': onChartClick }} />
                         <div className="frontier-caption">
@@ -187,8 +212,15 @@ export default function FrontierSection({
                         </div>
                     </>
                 )}
+                {analysisResult && <TargetAuditCard candidates={candidates?.candidates} point={auditPoint}
+                    duplicateWarnings={analysisResult.duplicate_exposure_warnings} substitutes={substitutes}
+                    onInspect={inspect} onSubstituteChange={onSubstituteChange} />}
+                {fundCodes.length > 0 && <ManualTargetEditor
+                    key={JSON.stringify([fundCodes, substitutes, selectedPoint?.weights, inspection?.point?.weights])}
+                    fundCodes={fundCodes} fundNames={fundNames} substitutes={substitutes}
+                    base={targetPreview?.point ?? selectedPoint ?? auditPoint} onPreview={previewTarget} onStartEdit={cancelPreview} />}
                 {targetPreview && <TargetChangePreview
-                    current={selectedPoint} candidate={targetPreview.point} fundNames={fundNames}
+                    current={(hasConfirmedTarget || incompatible) ? selectedPoint : null} candidate={targetPreview.point} fundNames={fundNames}
                     busy={loading.analysis || loading.strategy || loading.recommendation}
                     onConfirm={confirmTargetChange} onCancel={cancelPreview}
                 />}

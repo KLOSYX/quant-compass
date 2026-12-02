@@ -1,7 +1,14 @@
 from datetime import date
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 from core.constants import (
     DEFAULT_APPLY_FUND_FEES_TO_HISTORY,
@@ -65,6 +72,12 @@ class PortfolioSettings(FiniteBaseModel):
     estimation_window: int = DEFAULT_ESTIMATION_WINDOW
     minimum_cash_reserve: StrictFloat = Field(default=0.0, ge=0)
     rebalance_enabled: bool = True
+    rebalance_trim_mode: Literal["to_band", "to_target"] = Field(
+        default="to_band",
+        validation_alias=AliasChoices(
+            "rebalance_trim_mode", "group_rebalance_trim_mode"
+        ),
+    )
     rebalance_band: StrictFloat = Field(default=0.02, ge=0, le=1)
     available_existing_cash: StrictFloat = Field(default=0.0, ge=0)
     pending_sale_proceeds: StrictFloat = Field(default=0.0, ge=0)

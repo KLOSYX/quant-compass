@@ -589,7 +589,8 @@ def test_recommendation_does_not_sell_overweight_fund_while_net_buy_is_capped():
     assert advice["000001"]["action"] == "Hold"
     assert advice["000001"]["amount"] == 0.0
     assert advice["000001"]["executable_holding"] == pytest.approx(10000.0)
-    assert "偏差在容忍范围内" in advice["000001"]["reason"]
+    assert data["rebalancing"]["policy_decision"] == "policy_hold"
+    assert "已关闭普通再平衡卖出" in advice["000001"]["reason"]
     assert advice["Cash"]["executable_holding"] == pytest.approx(1000.0)
 
 

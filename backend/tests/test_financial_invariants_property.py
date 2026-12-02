@@ -44,6 +44,7 @@ def funded_account(draw):
     state = PortfolioState({code: draw(MONEY) for code in CODES}, cash=draw(MONEY))
     context = ExecutionContext(
         monthly_budget=draw(MONEY),
+        rebalance_trim_mode=draw(st.sampled_from(["to_band", "to_target"])),
         buy_fees={code: draw(FEE) for code in CODES},
         sell_fees={code: draw(FEE) for code in CODES},
         investment_limits=draw(
@@ -88,6 +89,7 @@ def online_request(state, weights, context):
         min_purchase_amount=context.min_purchase_amount,
         amount_step=context.amount_step,
         rebalance_enabled=context.rebalance_enabled,
+        rebalance_trim_mode=context.rebalance_trim_mode,
     )
 
 
@@ -516,6 +518,7 @@ def test_p6_online_and_replay_share_the_first_month_plan(exit_b, account, settle
             replay_market,
             weights,
             context.monthly_budget,
+            rebalance_trim_mode=context.rebalance_trim_mode,
             initial_holdings=state.holdings,
             initial_cash=state.cash,
             buy_fee=context.buy_fees,
@@ -547,6 +550,8 @@ def test_p6_online_and_replay_share_the_first_month_plan(exit_b, account, settle
         "transaction_fees",
     ):
         assert getattr(replay_plan, field) == getattr(live_plan, field), field
+    assert online["rebalancing"] == replay_plan.allocation_diagnostics["rebalancing"]
+    assert online["rebalancing"]["trim_mode"] == context.rebalance_trim_mode
     conditional = "conditional_buys_after_settlement"
     assert replay_plan.allocation_diagnostics["rebalancing"].get(conditional) == (
         live_plan.allocation_diagnostics["rebalancing"].get(conditional)
