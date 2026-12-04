@@ -4,11 +4,12 @@ import MonthlyRecommendation from './MonthlyRecommendation';
 import { LanguageProvider } from './LanguageContext';
 import { translations } from './i18n/translations';
 import { strategyTranslations } from './i18n/strategyTranslations';
+import { ledgerTranslations } from './i18n/ledgerTranslations';
 import * as reports from './exportPortfolioReport';
 
 jest.mock('echarts-for-react', () => () => <div />);
 
-const t = translations.zh;
+const t = { ...translations.zh, ...ledgerTranslations.zh };
 const strategy = strategyTranslations.zh;
 const renderInChinese = component => render(<LanguageProvider>{component}</LanguageProvider>);
 const response = body => ({ ok: true, json: async () => body });
@@ -33,43 +34,61 @@ test('binds, restores and clears history proxies with research-only requests', a
             requested_start_date: '2021-12-02', requested_end_date: '2026-12-02', actual_start_date: '2024-05-31',
             common_months: 32, needs_attention: true, short_sample_level: 'warning',
             limiting_funds: body.substitute_for.NEW ? [] : [{ code: 'NEW', name: 'New Fund', earliest_daily_date: '2024-05-21',
-                recovered_start_date_if_resolved: '2022-12-31', suggested_proxies: [{ ...spec, name: 'Global ETF', estimated_extension_months: 16 }] }],
+                recovered_start_date_if_resolved: '2022-12-31',
+                active_proxy: proxy ? { fund_code: 'NEW', status: 'applied' } : null,
+                suggested_proxies: [{ ...spec, name: 'Global ETF', estimated_extension_months: 16 }] }],
             proxy_splices: proxy ? [{ ...proxy, fund_code: 'NEW', status: 'applied', selected_source: proxy.source,
                 requested_source: proxy.source, proxy_name: 'Global ETF' }] : []
         };
+        if (url === '/api/check_history') return response({ fund_names: { OLD: 'Original Fund', NEW: 'New Fund' }, history_window: history });
         if (url === '/api/backtest_strategies') return response({ fixed_target: {}, history_window: history });
         return response({ efficient_frontier: [], history_window: history,
             backtest_period: { start_date: history.actual_start_date, end_date: history.requested_end_date } });
     });
     const byEndpoint = url => requests.filter(req => req.url === '/api/' + url).map(req => req.body);
-    const analyze = () => fireEvent.click(screen.getByRole('button', { name: t.analyze_btn }));
     const first = renderInChinese(<App />);
-    analyze();
-    fireEvent.click(await screen.findByRole('button', { name: /Global ETF/ }));
-    await screen.findByRole('heading', { name: t.backtest_compare });
-    expect(screen.getAllByRole('region', { name: strategy.history_title })).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: t.home_action_goal_cta }));
+    fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    // Pre-check surfaces the batch decision card BEFORE running heavy /api/analyze
+    const applyBtn = await screen.findByRole('button', { name: /应用已选代理（1 只）并开始测算/ });
+    expect(byEndpoint('analyze')).toHaveLength(0);
+    fireEvent.click(applyBtn);
+    await waitFor(() => expect(byEndpoint('analyze')).toHaveLength(1));
     expect(JSON.parse(localStorage.getItem('fundHistoryProxies'))).toEqual({ NEW: spec });
     expect(byEndpoint('analyze').at(-1).history_proxies).toEqual({ NEW: spec });
+    expect(byEndpoint('current_recommendation')).toHaveLength(0);
+    expect(byEndpoint('backtest_strategies')).toHaveLength(0);
+
+    first.unmount();
+    renderInChinese(<App />);
+    fireEvent.click(screen.getByRole('button', { name: t.home_action_goal_cta }));
+    fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    const proView = await screen.findByTestId('goal-pro-view');
+    proView.open = true;
+    expect(screen.getByRole('region', { name: strategy.history_title })).toBeVisible();
+    expect(byEndpoint('analyze').at(-1).history_proxies).toEqual({ NEW: spec });
+
+    fireEvent.click(screen.getByRole('button', { name: t.nav_back_home }));
+    fireEvent.click(screen.getByRole('button', { name: t.home_action_monthly_cta }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_next_holdings }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_generate_cta }));
+    await screen.findByRole('region', { name: t.recommend_title });
+    expect(byEndpoint('current_recommendation')).toHaveLength(1);
+    expect(byEndpoint('current_recommendation')[0]).not.toHaveProperty('history_proxies');
+    expect(byEndpoint('backtest_strategies')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: t.nav_research_hub }));
+    fireEvent.click(screen.getByRole('button', { name: t.research_run_backtest_cta }));
+    await screen.findByRole('heading', { name: t.backtest_compare });
+    expect(screen.getAllByRole('region', { name: strategy.history_title })).toHaveLength(1);
     expect(byEndpoint('backtest_strategies')).toHaveLength(2);
     for (const request of byEndpoint('backtest_strategies')) {
         expect(request).toMatchObject({ history_proxies: { NEW: spec }, start_date: '2021-12-02' });
     }
-    expect(byEndpoint('current_recommendation')).toHaveLength(0);
-    first.unmount();
-    renderInChinese(<App />);
-    analyze();
-    await screen.findByRole('region', { name: strategy.history_title });
-    expect(byEndpoint('analyze').at(-1).history_proxies).toEqual({ NEW: spec });
-    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
-    await screen.findByRole('region', { name: t.recommend_title });
-    expect(byEndpoint('current_recommendation')).toHaveLength(1);
-    expect(byEndpoint('current_recommendation')[0]).not.toHaveProperty('history_proxies');
-    const history = within(await screen.findByRole('heading', { name: t.backtest_compare }).then(h => h.closest('section')));
+    const history = within(screen.getByRole('heading', { name: t.backtest_compare }).closest('section'));
     fireEvent.change(history.getByLabelText(strategy.history_primary), { target: { value: 'OLD' } });
     fireEvent.click(history.getByRole('button', { name: strategy.history_link }));
-    await screen.findByRole('heading', { name: t.backtest_compare });
-    expect(byEndpoint('analyze').at(-1)).toMatchObject({ history_proxies: {}, substitute_for: { NEW: 'OLD' } });
-    expect(byEndpoint('backtest_strategies').at(-1)).toMatchObject({ history_proxies: {}, substitute_for: { NEW: 'OLD' } });
+    await waitFor(() => expect(byEndpoint('analyze').at(-1)).toMatchObject({ history_proxies: {}, substitute_for: { NEW: 'OLD' } }));
     expect(byEndpoint('current_recommendation')).toHaveLength(1);
     expect(JSON.parse(localStorage.getItem('fundHistoryProxies'))).toEqual({});
     expect(JSON.parse(localStorage.getItem('confirmedTarget'))).toEqual(target);
@@ -84,28 +103,33 @@ test('opens the saved budget and sends only the monthly request, restoring both 
     localStorage.setItem('currentCash', '37');
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(response({ ...plan(37), fund_names: { A: 'Fund A' } }));
     const first = renderInChinese(<App />);
-    const rail = within(screen.getByRole('navigation', { name: t.workflow_label }));
-    expect(rail.getByRole('button', { name: t.workflow_budget })).toHaveAttribute('aria-current', 'step');
-    expect(rail.getByRole('button', { name: new RegExp(t.workflow_frontier) })).toBeEnabled();
-    expect(screen.getByRole('radio', { name: strategy.mode_allow_sales })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: t.home_action_monthly_cta }));
+    expect(screen.getByRole('radio', { name: new RegExp(t.monthly_sell_policy_rebalance_title) })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_next_holdings }));
     expect(screen.getByLabelText('RiskFree')).toHaveValue(300);
-    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_generate_cta }));
     await screen.findByRole('region', { name: t.recommend_title });
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_step2_label }));
     expect(screen.getByLabelText('Fund A')).toHaveValue(600);
 
-    fireEvent.click(screen.getByLabelText(strategy.mode_new_funds));
-    expect(screen.getByText(t.workbench_plan_stale)).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: t.expand_advanced }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_step1_label }));
+    fireEvent.click(screen.getByRole('radio', { name: new RegExp(t.monthly_sell_policy_contrib_title) }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_step3_label }));
+    expect(screen.getByText(t.monthly_stale_banner)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_step1_label }));
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(t.monthly_exceptions_toggle.slice(0, 6)) }));
     fireEvent.click(screen.getByText(t.settings_model).closest('summary'));
     fireEvent.change(screen.getByLabelText(strategy.rebalance_trim_mode), { target: { value: 'to_target' } });
     first.unmount();
 
     renderInChinese(<App />);
-    expect(screen.getByLabelText(strategy.mode_new_funds)).toBeChecked();
-    fireEvent.click(screen.getByRole('button', { name: t.expand_advanced }));
+    fireEvent.click(screen.getByRole('button', { name: t.home_action_monthly_cta }));
+    expect(screen.getByRole('radio', { name: new RegExp(t.monthly_sell_policy_contrib_title) })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(t.monthly_exceptions_toggle.slice(0, 6)) }));
     fireEvent.click(screen.getByText(t.settings_model).closest('summary'));
     expect(screen.getByLabelText(strategy.rebalance_trim_mode)).toHaveValue('to_target');
-    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_next_holdings }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_generate_cta }));
     await screen.findByRole('region', { name: t.recommend_title });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/current_recommendation', '/api/current_recommendation']);
     [true, false].forEach((enabled, index) => {
@@ -119,18 +143,18 @@ test('opens the saved budget and sends only the monthly request, restoring both 
 test('guides the first fund entry and highlights the matching date preset', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue(response({ fund_names: { A: 'Fund A' } }));
     renderInChinese(<App />);
+    fireEvent.click(screen.getByRole('button', { name: t.home_start_setup_cta }));
     expect(screen.getByText(t.workbench_empty_assets)).toBeVisible();
-    expect(screen.getByRole('button', { name: t.analyze_btn })).toBeDisabled();
-    const rail = screen.getByRole('navigation', { name: t.workflow_label });
-    expect(within(rail).getByRole('button', { name: t.workflow_assets })).toHaveAttribute('aria-current', 'step');
-    expect(within(rail).getByRole('button', { name: t.workflow_frontier })).toBeDisabled();
+    expect(screen.getByRole('button', { name: t.goal_next_analyze_cta })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText(t.add_fund_label), { target: { value: ' A ' } });
     fireEvent.click(screen.getByRole('button', { name: t.add_btn, exact: true }));
     expect(await screen.findByText('Fund A')).toBeVisible();
     expect(screen.queryByText(t.workbench_empty_assets)).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: t.analyze_btn })).toBeEnabled();
+    expect(screen.getByRole('button', { name: t.goal_next_analyze_cta })).toBeEnabled();
 
+    const dateDetails = screen.getByText(t.goal_date_range_toggle).closest('details');
+    dateDetails.open = true;
     const oneYear = screen.getByRole('button', { name: t.last_1_year });
     fireEvent.click(oneYear);
     expect(oneYear).toHaveAttribute('aria-pressed', 'true');
@@ -138,12 +162,19 @@ test('guides the first fund entry and highlights the matching date preset', asyn
     expect(oneYear).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('updates the workflow and places the monthly decision before backtests', async () => {
+test('decouples monthly checklist from backtests and runs backtests on demand in ResearchHub', async () => {
     localStorage.setItem('fundCodes', JSON.stringify(['A']));
     localStorage.setItem('fundNames', JSON.stringify({ A: 'Fund A' }));
     const analysis = {
         efficient_frontier: [{ risk: 0.1, return: 0.05, weights: { A: 1 } }],
         recommended_point_index: 0,
+        target_candidates: {
+            default_candidate_id: null,
+            primary_candidate_ids: ['path_single_asset'],
+            candidates: {
+                path_single_asset: { id: 'path_single_asset', s: 2, growth_share: 1, weights: { A: 1 }, cagr: 0.05, max_drawdown: 0.12 }
+            }
+        },
         fund_names: { A: 'Fund A' },
         backtest_period: { start_date: '2023-01-01', end_date: '2025-12-31' },
         asset_diagnostics: [{ code: 'A', name: 'Fund A', status: 'unused_in_sample' }]
@@ -157,44 +188,35 @@ test('updates the workflow and places the monthly decision before backtests', as
         return response({ lump_sum: backtest, dca: backtest, fixed_target: backtest });
     });
     renderInChinese(<App />);
-    const rail = within(screen.getByRole('navigation', { name: t.workflow_label }));
-    fireEvent.click(screen.getByRole('button', { name: t.analyze_btn }));
+    fireEvent.click(screen.getByRole('button', { name: t.home_start_setup_cta }));
+    fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    const card = await screen.findByTestId('goal-card-path_single_asset');
+    expect(screen.queryByRole('button', { name: t.target_confirm_switch })).not.toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: t.goal_candidate_select_cta }));
     const confirm = await screen.findByRole('button', { name: t.target_confirm_switch });
-    await waitFor(() => expect(rail.getByRole('button', { name: t.workflow_frontier })).toHaveAttribute('aria-current', 'step'));
-    expect(rail.getByRole('button', { name: t.workflow_budget })).toBeDisabled();
-    const researchSummary = screen.getByText(t.workbench_research_details);
-    const research = researchSummary.closest('details');
-    expect(research).not.toHaveAttribute('open');
-    fireEvent.click(researchSummary);
-    expect(research).toHaveAttribute('open');
-    expect(within(research).getByText(t.asset_diagnostics_title)).toBeVisible();
-
     fireEvent.click(confirm);
-    const holdingsStep = rail.getByRole('button', { name: t.workflow_budget });
-    expect(holdingsStep).toHaveAttribute('aria-current', 'step');
-    expect(screen.getByText(t.workbench_confirmed_target, { selector: 'h4' })).toBeVisible();
-    fireEvent.change(screen.getByLabelText(t.monthly_budget), { target: { value: '120' } });
-    fireEvent.click(screen.getByLabelText(strategy.mode_new_funds));
-    fireEvent.click(screen.getByRole('button', { name: t.expand_advanced }));
+    expect(screen.getByText(t.goal_current_locked_title)).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: t.goal_confirmed_next_monthly_cta }));
+    fireEvent.change(screen.getByLabelText(t.monthly_budget_label), { target: { value: '120' } });
+    fireEvent.click(screen.getByRole('radio', { name: new RegExp(t.monthly_sell_policy_contrib_title) }));
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(t.monthly_exceptions_toggle.slice(0, 6)) }));
     fireEvent.click(screen.getByText(t.settings_model).closest('summary'));
     fireEvent.change(screen.getByLabelText(strategy.rebalance_trim_mode), { target: { value: 'to_target' } });
-    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
-    const decision = await screen.findByRole('region', { name: t.recommend_title });
-    const history = await screen.findByRole('heading', { name: t.backtest_compare });
-    const requests = fetchMock.mock.calls.filter(([url]) => url !== '/api/analyze');
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_next_holdings }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_generate_cta }));
+    await screen.findByRole('region', { name: t.recommend_title });
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/backtest_strategies')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: t.nav_research_hub }));
+    expect(screen.getByText(t.asset_diagnostics_title)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: t.research_run_backtest_cta }));
+    await screen.findByRole('heading', { name: t.backtest_compare });
+    const requests = fetchMock.mock.calls.filter(([url]) => url !== '/api/analyze' && url !== '/api/check_history');
     expect(requests.filter(([url]) => url === '/api/backtest_strategies')).toHaveLength(2);
     requests.forEach(([, options]) => expect(JSON.parse(options.body)).toMatchObject({
         rebalance_enabled: false, rebalance_trim_mode: 'to_target'
     }));
-    expect(decision.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    const executionStep = rail.getByRole('button', { name: t.workflow_recommendation });
-    await waitFor(() => expect(executionStep).toHaveAttribute('aria-current', 'step'));
-    expect(executionStep).toHaveAttribute('aria-controls', 'step-recommendation');
-    decision.scrollIntoView = jest.fn();
-    fireEvent.click(executionStep);
-    expect(decision).toHaveFocus();
-    expect(decision.scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
 });
 
 test('uses server exposures and executable weights and keeps risk sample details collapsed', () => {
@@ -218,10 +240,16 @@ test('uses server exposures and executable weights and keeps risk sample details
         ]
     }} />);
 
-    const exposure = screen.getByRole('region', { name: t.workbench_category_exposure });
-    const equity = within(exposure).getByRole('row', { name: /股票权益/ });
+    const catDrawer = screen.getByText(t.monthly_drawer_category_toggle).closest('details');
+    expect(catDrawer).not.toHaveAttribute('open');
+    catDrawer.open = true;
+    const equity = within(catDrawer).getByRole('row', { name: /股票权益/ });
     expect(within(equity).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['24.20%', '82.40%', '66.60%']);
     expect(parseFloat(within(equity).getByText('82.40%').nextElementSibling.firstChild.style.width)).toBe(82.4);
+
+    const reconDrawer = screen.getByTestId('reconciliation-drawer');
+    expect(reconDrawer).not.toHaveAttribute('open');
+    reconDrawer.open = true;
     const trades = within(screen.getByRole('region', { name: t.workbench_trade_table }));
     expect(trades.getByRole('columnheader', { name: t.workbench_executable_weight })).toBeVisible();
     const cells = row => within(trades.getByRole('row', { name: row })).getAllByRole('cell').map(cell => cell.textContent);
@@ -231,17 +259,16 @@ test('uses server exposures and executable weights and keeps risk sample details
     expect(screen.getByText(/现金储备缺口: ¥40.00/)).toBeVisible();
     expect(screen.getByText(t.risk_preference_exceeded_warning)).toBeVisible();
 
-    const summary = screen.getByText(t.workbench_risk_details);
+    const summary = screen.getByText(t.monthly_drawer_risk_toggle);
     const details = summary.closest('details');
     expect(details).not.toHaveAttribute('open');
-    fireEvent.click(summary);
-    expect(details).toHaveAttribute('open');
+    details.open = true;
     expect(within(details).getByText(/123/)).toBeVisible();
 });
 
 test('exports a single submitted account snapshot and invalidates it after an edit', async () => {
-    const { cash, submit, download } = await setupAccount();
-    fireEvent.click(submit);
+    const { download } = await setupAccount();
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_generate_cta }));
     fireEvent.click(await screen.findByRole('button', { name: t.export_report }));
     expect(download).toHaveBeenLastCalledWith(expect.objectContaining({
         currentCash: 370,
@@ -249,14 +276,16 @@ test('exports a single submitted account snapshot and invalidates it after an ed
         recommendationResult: expect.objectContaining({ projected_cash: 370.01 })
     }));
 
-    fireEvent.change(cash, { target: { value: '371' } });
-    expect(screen.getByText(t.workbench_plan_stale)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_step1_label }));
+    fireEvent.change(screen.getByLabelText(t.monthly_cash_label), { target: { value: '371' } });
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_step3_label }));
+    expect(screen.getByText(t.monthly_stale_banner)).toBeVisible();
     expect(screen.queryByRole('button', { name: t.export_report })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: t.recommend_title })).not.toBeInTheDocument();
 
-    fireEvent.click(submit);
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_stale_cta }));
     fireEvent.click(await screen.findByRole('button', { name: t.export_report }));
-    expect(screen.queryByText(t.workbench_plan_stale)).not.toBeInTheDocument();
+    expect(screen.queryByText(t.monthly_stale_banner)).not.toBeInTheDocument();
     expect(download).toHaveBeenLastCalledWith(expect.objectContaining({
         currentCash: 371,
         recommendationResult: expect.objectContaining({ projected_cash: 371.01 })
@@ -266,13 +295,15 @@ test('exports a single submitted account snapshot and invalidates it after an ed
 test('keeps a response stale when the account changes before it arrives', async () => {
     let complete;
     const waitForResponse = new Promise(resolve => { complete = resolve; });
-    const { cash, submit } = await setupAccount(() => waitForResponse);
-    fireEvent.click(submit);
-    fireEvent.change(cash, { target: { value: '371' } });
+    await setupAccount(() => waitForResponse);
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_generate_cta }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_step1_label }));
+    fireEvent.change(screen.getByLabelText(t.monthly_cash_label), { target: { value: '371' } });
     await act(async () => complete(response(plan(370.01))));
-    expect(screen.getByText(t.workbench_plan_stale)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_step3_label }));
+    expect(screen.getByText(t.monthly_stale_banner)).toBeVisible();
     expect(screen.queryByRole('button', { name: t.export_report })).not.toBeInTheDocument();
-    expect(submit).toBeEnabled();
+    expect(screen.getByRole('button', { name: t.monthly_stale_cta })).toBeEnabled();
 });
 
 const plan = projectedCash => ({
@@ -283,6 +314,7 @@ async function setupAccount(recommend = inputs => response(plan(inputs.current_c
     const target = { weights: { A: 1 } };
     localStorage.setItem('fundCodes', JSON.stringify(['A']));
     localStorage.setItem('fundNames', JSON.stringify({ A: 'Fund A' }));
+    localStorage.setItem('confirmedTarget', JSON.stringify(target));
     localStorage.setItem('currentCash', '370');
     localStorage.setItem('monthlyInvestment', '240');
     localStorage.setItem('initialHoldings', JSON.stringify({ A: '6000' }));
@@ -293,7 +325,7 @@ async function setupAccount(recommend = inputs => response(plan(inputs.current_c
     ));
     const download = jest.spyOn(reports, 'downloadPortfolioReport').mockImplementation(() => {});
     renderInChinese(<App />);
-    fireEvent.click(screen.getByRole('button', { name: t.analyze_btn }));
-    const submit = await screen.findByRole('button', { name: t.start_analysis_btn });
-    return { cash: screen.getByLabelText(t.current_cash), submit, download };
+    fireEvent.click(screen.getByRole('button', { name: t.home_action_monthly_cta }));
+    fireEvent.click(screen.getByRole('button', { name: t.monthly_next_holdings }));
+    return { download };
 }

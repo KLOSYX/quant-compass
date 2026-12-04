@@ -224,6 +224,24 @@ export default function AgentDrawer({ workbench }) {
                             <span>{label('prompt_' + context.stage)}</span>
                         </button>
 
+                        {conversation.turns.length === 0 && (
+                            <div className="agent-quick-prompts">
+                                <span className="agent-quick-title">{t('agent_quick_prompts_title')}</span>
+                                <div className="agent-quick-list">
+                                    {['agent_quick_1', 'agent_quick_2', 'agent_quick_3'].map(key => (
+                                        <button
+                                            key={key}
+                                            type="button"
+                                            className="agent-quick-chip"
+                                            onClick={() => { setText(t(key)); input.current?.focus(); }}
+                                        >
+                                            {t(key)}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
                         <div className="agent-history" aria-label={label('history')}>
                             {conversation.turns.map(turn => {
                                 const stale = turn.hash && (context.plan.status !== 'current' || context.plan.decision_hash !== turn.hash || turn.planStatus === 'stale');

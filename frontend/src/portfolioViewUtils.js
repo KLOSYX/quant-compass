@@ -38,16 +38,17 @@ const formatMoney = (value) => {
 };
 
 const getAdviceActionMeta = (action, t) => {
-    if (action === 'Buy') {
+    const normalized = String(action || '').toLowerCase();
+    if (normalized === 'buy' || normalized === 'buy_overweight' || normalized === 'substitute_buy') {
         return { label: t('action_buy'), badgeClass: 'buy' };
     }
-    if (action === 'Sell') {
+    if (normalized === 'sell' || normalized === 'reduce') {
         return { label: t('action_sell'), badgeClass: 'sell' };
     }
-    if (action === '存入' || action === 'Deposit') {
+    if (action === '存入' || normalized === 'deposit') {
         return { label: t('action_deposit'), badgeClass: 'deposit' };
     }
-    if (action === '取用' || action === 'Withdraw') {
+    if (action === '取用' || normalized === 'withdraw') {
         return { label: t('action_withdraw'), badgeClass: 'withdraw' };
     }
     return { label: t('action_hold'), badgeClass: 'hold' };

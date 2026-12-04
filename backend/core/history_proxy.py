@@ -259,9 +259,10 @@ def build_history_window_summary(
         else min(starts.values(), default=first_requested_month)
     )
     limiting = []
-    latest = max(starts.values(), default=baseline_month)
-    for code, effective in starts.items():
-        if effective != latest or effective <= baseline_month:
+    for code, effective in sorted(
+        starts.items(), key=lambda item: (-item[1].to_period("M").ordinal, item[0])
+    ):
+        if effective <= baseline_month:
             continue
         inception = pd.Timestamp(real.get(code, effective))
         recover = max(

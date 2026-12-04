@@ -26,6 +26,7 @@ test.each(['zh', 'en'])('uses per-exposure hold reasons in the trade table and e
         ]
     };
     render(<LanguageProvider><MonthlyRecommendation recommendationResult={recommendationResult} /></LanguageProvider>);
+    screen.getByTestId('reconciliation-drawer').open = true;
     const html = createPortfolioReportHtml({ language, selectedPoint: { weights: { A: 1 } }, recommendationResult });
     for (const code of codes) {
         const key = `advice_reason_${code}`;
@@ -45,6 +46,7 @@ test('underweight-only breaches leave all exposures below the overweight sale tr
         rebalancing: { policy_decision: 'policy_hold', status: 'within_band',
             max_deviation_after_new_money: 0.12, triggered_exposures: [] }
     }} /></LanguageProvider>);
+    screen.getByTestId('reconciliation-drawer').open = true;
     expect(screen.getByText(translations.en.rebalance_within_band)).toHaveTextContent('No overweight exposure crossed the sale trigger');
 });
 
@@ -63,6 +65,7 @@ test.each(['zh', 'en'])('resolves full rebalance reason keys for each fund in th
         code: String(index), action: 'Hold', reason_code, reason
     })) };
     render(<LanguageProvider><MonthlyRecommendation recommendationResult={recommendationResult} /></LanguageProvider>);
+    screen.getByTestId('reconciliation-drawer').open = true;
     const html = createPortfolioReportHtml({ language, selectedPoint: { weights: { A: 1 } }, recommendationResult });
     for (const [, label] of reasons) {
         expect(screen.getByRole('cell', { name: label })).toBeVisible();
@@ -79,6 +82,7 @@ test.each([
 ])('renders the %s policy decision and its %s reason', (decision, status, warning) => {
     const result = { fund_advice: [], rebalancing: { policy_decision: decision, status } };
     render(<LanguageProvider><MonthlyRecommendation recommendationResult={result} /></LanguageProvider>);
+    screen.getByTestId('reconciliation-drawer').open = true;
     const label = screen.getByText(strategyTranslations.zh[`decision_${decision}`]);
     expect(label).toBeVisible();
     expect(label.closest('.recommendation-diagnostic').classList.contains('diagnostic-warning')).toBe(warning);
@@ -86,10 +90,10 @@ test.each([
 });
 
 test.each([
-    ['zh', 9.950199, '总交易费用: ¥9.95'],
-    ['en', 9.950199, 'Total Transaction Fees: ¥9.95'],
-    ['en', 0, 'Total Transaction Fees: ¥0.00'],
-    ['en', undefined, 'Total Transaction Fees: —']
+    ['zh', 9.950199, '¥9.95'],
+    ['en', 9.950199, '¥9.95'],
+    ['en', 0, '¥0.00'],
+    ['en', undefined, '—']
 ])('displays the API fee total in the %s monthly summary (%s)', (language, transactionFees, expected) => {
     localStorage.setItem('appLanguage', language);
     const result = {
@@ -99,7 +103,8 @@ test.each([
         fund_advice: [{ code: 'A', name: 'Planned fund', action: 'Buy', amount: 80, buy_fee: 2 }]
     };
     render(<LanguageProvider><MonthlyRecommendation recommendationResult={result} onExport={() => {}} /></LanguageProvider>);
-    expect(screen.getByText(expected)).toBeInTheDocument();
+    const feeCard = screen.getByText(language === 'zh' ? '预计交易费用' : 'Estimated fees').closest('.kpi-card');
+    expect(feeCard).toHaveTextContent(expected);
 });
 
 test('keeps pending proceeds and available cash as separate recommendation rows', () => {
@@ -112,8 +117,8 @@ test('keeps pending proceeds and available cash as separate recommendation rows'
         ]
     };
     render(<LanguageProvider><MonthlyRecommendation recommendationResult={result} onExport={() => {}} /></LanguageProvider>);
-    expect(screen.getByText('Available cash')).toBeInTheDocument();
-    expect(screen.getByText('Pending proceeds')).toBeInTheDocument();
+    expect(screen.getAllByText('Available cash').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Pending proceeds').length).toBeGreaterThan(0);
 });
 
 test('retains the monthly plan while showing a risk preference warning', () => {
@@ -124,7 +129,7 @@ test('retains the monthly plan while showing a risk preference warning', () => {
     };
     render(<LanguageProvider><MonthlyRecommendation recommendationResult={result} onExport={() => {}} /></LanguageProvider>);
     expect(screen.getByText(/模型估计风险仍超过所设偏好|Estimated risk still exceeds/)).toBeInTheDocument();
-    expect(screen.getByText('Planned fund')).toBeInTheDocument();
+    expect(screen.getAllByText('Planned fund').length).toBeGreaterThan(0);
 });
 
 

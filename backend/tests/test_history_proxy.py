@@ -165,6 +165,36 @@ def test_only_strategic_funds_limit_window_and_ties_are_not_recoverable(market):
         0,
         0,
     ]
+    # Staggered late-inception funds are ALL surfaced in one pass (newest first),
+    # rather than forcing the user through one-by-one recalculation rounds.
+    frame.attrs["history_window_raw"]["effective_starts"]["007339"] = "2023-06-15"
+    staggered = history.build_history_window_summary(
+        frame, names, market["start_date"], market["end_date"], market["fund_codes"]
+    )
+    assert [f["code"] for f in staggered["limiting_funds"]] == ["021189", "007339"]
+    assert staggered["limiting_funds"][0]["recovered_months_if_resolved"] > 0
+
+
+def test_check_history_prechecks_all_short_funds_without_frontier(market, monkeypatch):
+    from api import routes as api_routes
+
+    called_frontier = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called_frontier
+        called_frontier = True
+        raise AssertionError("check_history must not run frontier optimization")
+
+    monkeypatch.setattr(api_routes, "calculate_efficient_frontier", fail_if_called)
+    with TestClient(app) as client:
+        response = client.post("/api/check_history", json=market)
+        assert response.status_code == 200, response.text[:500]
+        payload = response.json()
+        assert not called_frontier
+        assert [f["code"] for f in payload["history_window"]["limiting_funds"]] == [
+            "021189"
+        ]
+        assert "021189" in payload["fund_names"]
 
 
 def test_late_substitute_preserves_research_window_and_discloses_executable_dates(

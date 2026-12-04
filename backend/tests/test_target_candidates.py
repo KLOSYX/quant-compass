@@ -188,14 +188,19 @@ def test_variance_and_stress_match_independent_market_arithmetic(market):
             obs.at[month, "E"] * 0.8 + obs.at[month, "F"] * 0.05
         )
         assert sum(row["category_impacts"].values()) == pytest.approx(total)
-    for row, pair in zip(
+    for row, (scenario_id, shocked) in zip(
         audit["deterministic_stress_scenarios"],
-        [("equity",), ("gold",), ("equity", "gold")],
+        [
+            ("equity_down_15", ("equity",)),
+            ("gold_down_15", ("gold",)),
+            ("equity_gold_down_15", ("equity", "gold")),
+            ("growth_down_15", ("equity", "gold", "commodity", "other")),
+        ],
         strict=True,
     ):
-        impact = -0.15 * sum(v for c, v in weights.items() if cats[c] in pair)
-        assert row["id"] == "_".join(pair) + "_down_15"
-        assert row["shocks"] == dict.fromkeys(pair, -0.15)
+        impact = -0.15 * sum(v for c, v in weights.items() if cats[c] in shocked)
+        assert row["id"] == scenario_id
+        assert row["shocks"] == dict.fromkeys(shocked, -0.15)
         assert row["portfolio_return_impact"] == pytest.approx(impact)
         assert row["loss_per_100k"] == pytest.approx(-100000 * impact)
 
@@ -241,15 +246,30 @@ def test_analyze_contract_normal_linked_and_fallback(monkeypatch, market):
         assert requests[-1] == ([c for c in nav if c != "copy"] if links else None)
         result = response.json()
         targets = result["target_candidates"]
-        assert targets["default_candidate_id"] == "hierarchical_correlation"
+        assert targets["default_candidate_id"] is None
+        assert targets["primary_candidate_ids"] == [
+            "path_conservative",
+            "path_balanced",
+            "path_growth",
+        ]
         assert set(targets["candidates"]) == {
+            "path_conservative",
+            "path_balanced",
+            "path_growth",
+        }
+        assert set(targets["legacy_candidates"]) == {
             "hierarchical_correlation",
             "mvo_minimum_variance",
             "erc_full_universe",
             "erc_risky_only",
         }
+        assert len(targets["allocation_path"]["points"]) == 41
         assert len(result["duplicate_exposure_warnings"]) == (0 if links else 1)
-        for point in [*targets["candidates"].values(), *result["efficient_frontier"]]:
+        for point in [
+            *targets["candidates"].values(),
+            *targets["legacy_candidates"].values(),
+            *result["efficient_frontier"],
+        ]:
             assert point["risk_audit"]["status"] == "ok"
             assert sum(point["weights"].values()) == pytest.approx(1)
             if links:
@@ -329,15 +349,18 @@ def test_analyze_quality_follows_strategic_exposure(
             nav, allow_degraded_research=False, required_codes=list(market[0])
         )
         candidates = payload["target_candidates"]["candidates"]
-        assert len(candidates) == 4
+        legacy = payload["target_candidates"]["legacy_candidates"]
+        assert payload["target_candidates"]["default_candidate_id"] is None
+        assert len(candidates) == 3
+        assert len(legacy) == 4
         assert all(
             c["optimality_verified"] and c["weights"]["copy"] == 0
-            for c in candidates.values()
+            for c in [*candidates.values(), *legacy.values()]
         )
         expected = build_hierarchical_correlation_candidate(*market)
         for code, weight in expected["weights"].items():
-            assert candidates["hierarchical_correlation"]["weights"][
-                code
-            ] == pytest.approx(weight)
+            assert legacy["hierarchical_correlation"]["weights"][code] == pytest.approx(
+                weight
+            )
         assert payload["strategy_frontier"] == []
         assert any("替代标的" in w and "copy" in w for w in payload["warnings"])

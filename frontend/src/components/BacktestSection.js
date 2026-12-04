@@ -56,7 +56,7 @@ function getStrategyChartOptions(strategy, fundNames, t) {
         tooltip: {
             ...chartTooltip,
             trigger: 'axis',
-            axisPointer: { type: 'cross', label: { backgroundColor: '#434a40' } },
+            axisPointer: { type: 'cross', label: { backgroundColor: '#1F2420' } },
             formatter: (params) => {
                 if (!params || params.length === 0) return '';
                 let result = `<div style="font-weight:bold;margin-bottom:8px;">${escapeHtml(params[0].axisValue)}</div>`;
@@ -67,16 +67,16 @@ function getStrategyChartOptions(strategy, fundNames, t) {
                 return result;
             }
         },
-        legend: { data: assetCodes.map(code => getAssetName(code)), top: 8, type: 'scroll', pageIconColor: '#d9a441', pageTextStyle: chartText, textStyle: { color: '#b1b5ab' } },
+        legend: { data: assetCodes.map(code => getAssetName(code)), top: 8, type: 'scroll', pageIconColor: '#3D6B59', pageTextStyle: chartText, textStyle: { color: '#5A5E56' } },
         grid: { top: 48, left: '3%', right: '4%', bottom: '3%', containLabel: true },
-        xAxis: { type: 'category', boundaryGap: false, data: dates, axisLabel: { color: '#b1b5ab' } },
+        xAxis: { type: 'category', boundaryGap: false, data: dates, axisLabel: { color: '#5A5E56' }, axisLine: { lineStyle: { color: '#D8D5CC' } } },
         yAxis: {
             type: 'value',
             axisLabel: {
                 formatter: (value) => `¥${formatMoney(value)}`,
-                color: '#b1b5ab'
+                color: '#5A5E56'
             },
-            splitLine: { lineStyle: { color: 'rgba(218,224,210,0.09)' } }
+            splitLine: { lineStyle: { color: 'rgba(28,30,27,0.08)' } }
         },
         series
     };

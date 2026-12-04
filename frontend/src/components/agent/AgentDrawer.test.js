@@ -64,8 +64,8 @@ test('stage-aware prompts work without per-message checkbox; Escape restores foc
     expect(button('Close assistant')).toHaveFocus();
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole('combobox', {name: 'Question context'}), {target: {value: 'frontier'}});
-    fireEvent.click(button(/Which weights/));
-    expect(screen.getByRole('textbox').value).toMatch(/Which weights/);
+    fireEvent.click(button(/How do these long-term target options/));
+    expect(screen.getByRole('textbox').value).toMatch(/How do these long-term target options/);
     expect(button('Send')).toBeDisabled();
     expect(screen.getByText(/not configured/)).toBeVisible();
     expect(button('Configure API')).toBeVisible();

@@ -92,7 +92,7 @@
 .metric-neutral { color: var(--info); }
 .metric-success { color: var(--success); }
 .metric-warning { color: var(--warning); }
-.metric-violet { color: #b5abc8; }
+.metric-violet { color: #6E4C78; }
 .evidence-caveat { margin-top: 0.55rem; color: var(--warning); font-size: 0.8125rem; }
 
 .state-notice { margin-block: 0.65rem; padding: 0.65rem 0.7rem; border-radius: var(--radius-sm); background: var(--info-soft); color: var(--info); }
@@ -104,8 +104,8 @@
 .detail-panel h4 { margin-bottom: 0.36rem; font-size: 0.84rem; }
 .detail-row { display: flex; justify-content: space-between; gap: 0.5rem; padding-block: 0.28rem; }
 
-.target-change-preview { margin-block: 1rem; padding: 0.95rem; border: 1px solid #806332; border-radius: var(--radius-md); background: var(--bg-surface); }
-.target-change-preview h4 { color: var(--accent-secondary); font-size: 1rem; }
+.target-change-preview { margin-block: 1rem; padding: 1rem 1.1rem; border: 1.5px solid var(--accent-primary); border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--shadow-card); }
+.target-change-preview h4 { color: var(--text-primary); font-size: 1rem; }
 .target-change-preview p { color: var(--text-secondary); margin-block: 0.55rem; }
 .target-change-preview .target-change-summary { color: var(--text-primary); font-weight: 650; }
 .target-change-table-wrap { overflow-x: auto; }

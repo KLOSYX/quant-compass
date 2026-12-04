@@ -22,24 +22,24 @@
 .recommendation-stat-label { color: var(--text-secondary); font-size: 0.8125rem; }
 .recommendation-stat p { color: var(--text-secondary); font-size: 0.75rem; }
 .recommendation-stat-value { font-size: clamp(1.15rem, 2vw, 1.65rem); font-variant-numeric: tabular-nums; line-height: 1.2; }
-.decision-primary { background: var(--warning-soft); border-color: #67542d; }
-.decision-primary .recommendation-stat-value { color: var(--accent-secondary); font-size: clamp(1.45rem, 3vw, 2.25rem); }
+.decision-primary { background: var(--warning-soft); border-color: rgb(138 90 0 / 0.32); }
+.decision-primary .recommendation-stat-value { color: var(--accent-primary); font-size: clamp(1.45rem, 3vw, 2.25rem); }
 
-.decision-notes { display: grid; gap: 0.6rem; margin-block: 1rem; }
-.decision-alert { display: flex; gap: 0.6rem; align-items: start; padding: 0.8rem; color: var(--warning); background: var(--warning-soft); border-left: 2px solid var(--accent-primary); border-radius: var(--radius-sm); }
-.decision-alert svg { margin-top: 0.13rem; }
+.decision-notes { display: grid; gap: 0.6rem; margin-block: 0.75rem; }
+.decision-alert { display: flex; gap: 0.65rem; align-items: start; padding: 0.85rem 1rem; color: var(--warning); background: var(--warning-soft); border: 1px solid rgb(138 90 0 / 0.26); border-left: 3px solid var(--warning); border-radius: var(--radius-sm); font-size: 0.86rem; }
+.decision-alert svg { margin-top: 0.16rem; }
 .decision-alert p + p { margin-top: 0.2rem; }
 .execution-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 0.6rem; }
 
 .recommendation-diagnostic {
-    padding: 0.72rem 0.85rem;
+    padding: 0.75rem 0.9rem;
     background: var(--bg-surface);
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
     overflow-wrap: anywhere;
 }
 
-.diagnostic-warning { border-color: #67542d; background: var(--warning-soft); }
+.diagnostic-warning { border-color: rgb(138 90 0 / 0.32); background: var(--warning-soft); }
 .diagnostic-title { font-size: 0.84rem; font-weight: 650; }
 .diagnostic-copy { font-size: 0.8125rem; color: var(--text-secondary); margin-top: 0.2rem; }
 .diagnostic-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 0.55rem; }

@@ -255,6 +255,35 @@ def _reject_implicit_legacy_risk_free(
         )
 
 
+@router.post("/check_history")
+async def check_history(request: AnalysisRequest):
+    if not request.fund_codes and request.risk_free_rate is None:
+        raise HTTPException(
+            status_code=400, detail="请至少选择一只基金或添加无风险资产。"
+        )
+    try:
+        universe = list(
+            dict.fromkeys(
+                [
+                    *request.fund_codes,
+                    *(["RiskFree"] if request.risk_free_rate is not None else []),
+                ]
+            )
+        )
+        strategic = strategic_fund_codes(universe, request.substitute_for)
+        _, fund_names, _, history_window = _load_research_data(
+            request, strategic, append_warnings=False
+        )
+        return {"fund_names": fund_names, "history_window": history_window}
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.post("/analyze")
 async def analyze_portfolio(request: AnalysisRequest):
     if not request.fund_codes and request.risk_free_rate is None:
@@ -436,6 +465,7 @@ async def analyze_portfolio(request: AnalysisRequest):
             normalized_substitute_for,
             fund_names,
             efficient_frontier_points[0],
+            annual_risk_free_rate=_benchmark_rate(request),
         )
         duplicate_warnings = detect_duplicate_exposures(
             nav_adjusted.pct_change(fill_method=None),

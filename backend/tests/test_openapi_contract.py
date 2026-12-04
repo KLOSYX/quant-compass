@@ -153,6 +153,7 @@ def observed_success_fields(client):
             "standard": analysis,
             "insufficient_history": {**analysis, "start_date": "2024-12-01"},
         },
+        "/api/check_history": {"standard": analysis},
         "/api/backtest_strategies": {
             "standard": {**analysis, "weights": weights, "monthly_investment": 100.0}
         },
@@ -329,8 +330,11 @@ def test_analysis_contract_distinguishes_candidates_and_confirmed_target(
     }
     result = contract_client.post("/api/analyze", json=request).json()
     bundle = result["target_candidates"]
-    assert bundle["default_candidate_id"] == "hierarchical_correlation"
+    assert bundle["default_candidate_id"] is None
+    assert "allocation_path" in bundle and "legacy_candidates" in bundle
     for key, candidate in bundle["candidates"].items():
+        assert candidate["id"] == key and candidate["risk_audit"]["status"] == "ok"
+    for key, candidate in bundle["legacy_candidates"].items():
         assert candidate["id"] == key and candidate["risk_audit"]["status"] == "ok"
     fallback = contract_client.post(
         "/api/analyze", json={**request, "start_date": "2024-12-01"}

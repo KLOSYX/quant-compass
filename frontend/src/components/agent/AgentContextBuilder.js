@@ -44,8 +44,14 @@ export function buildAgentContext(state) {
         : {status: 'missing', decision_hash: null, meta: null};
     const point = state.targetPreview?.point || confirmedPoint || analysisResult?.fallback_target;
     const period = analysisResult?.backtest_period;
-    const stage = strategyResult ? 'backtest' : current ? 'recommendation'
-        : analysisResult && target ? 'holdings_budget' : analysisResult ? 'frontier' : 'assets';
+    const inferStage = () => {
+        if (state.activeView === 'research') return 'backtest';
+        if (state.activeView === 'goal') return state.goalStep === 2 ? 'frontier' : 'assets';
+        if (state.activeView === 'monthly') return state.monthlyStep === 3 && current ? 'recommendation' : 'holdings_budget';
+        return strategyResult ? 'backtest' : current ? 'recommendation'
+            : analysisResult && target ? 'holdings_budget' : analysisResult ? 'frontier' : 'assets';
+    };
+    const stage = inferStage();
     return {
         version: 1, language: state.language, stage, assets, confirmed_target_weights: target, plan,
         analysis: analysisResult ? {status: analysisResult.analysis_status || 'available',

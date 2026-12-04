@@ -47,7 +47,7 @@ select.asset-input-small { text-overflow: ellipsis; }
 .btn-primary { background: var(--accent-primary); color: var(--accent-ink); border-color: var(--accent-primary); }
 .btn-primary:not(:disabled):hover { background: var(--accent-secondary); }
 .btn-secondary { background: var(--bg-surface); border-color: var(--border-strong); }
-.text-link-btn { color: var(--accent-secondary); font-size: 0.8125rem; padding-inline: 0.6rem; }
+.text-link-btn { color: var(--info); font-size: 0.84rem; padding-inline: 0.55rem; }
 :is(.btn-secondary, .text-link-btn, .icon-btn):not(:disabled):hover { background: var(--bg-elevated); }
 :is(.btn, .text-link-btn):disabled { opacity: 0.52; }
 .icon-btn { min-width: 2.15rem; padding: 0.35rem; color: var(--text-secondary); }
@@ -124,7 +124,7 @@ select.asset-input-small { text-overflow: ellipsis; }
 .date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
 .date-fields input { display: block; margin-top: 0.25rem; min-width: 8.4rem; }
 .date-presets .btn { font-size: 0.8125rem; padding-inline: 0.62rem; }
-.date-presets [aria-pressed="true"] { background: var(--warning-soft); color: var(--accent-secondary); border-color: #806332; }
+.date-presets [aria-pressed="true"] { background: var(--info-soft); color: var(--info); border-color: rgb(55 94 87 / 0.4); }
 .analyze-button { margin-inline-start: auto; }
 
 .strategy-callout, .settings-panel {
@@ -165,8 +165,9 @@ select.asset-input-small { text-overflow: ellipsis; }
 .exception-add { max-width: 23rem; }
 .exception-remove { min-width: 2.3rem; }
 .strategy-submit { display: flex; margin-block: 0.7rem 0; }
-.inline-alert { padding: 0.65rem 0.85rem; border-radius: var(--radius-sm); overflow-wrap: anywhere; }
-.inline-alert-danger { background: var(--danger-soft); color: var(--danger); border: 1px solid #775347; }
+.inline-alert { padding: 0.7rem 0.9rem; border-radius: var(--radius-sm); overflow-wrap: anywhere; display: grid; gap: 0.25rem; font-size: 0.86rem; }
+.inline-alert-danger { background: var(--danger-soft); color: var(--danger); border: 1px solid rgb(158 51 41 / 0.32); }
+.inline-alert-warning { background: var(--warning-soft); color: var(--warning); border: 1px solid rgb(138 90 0 / 0.32); }
 .strategy-submit + .inline-alert { margin-top: 0.65rem; }
 
 .loading-panel { padding: 1rem; background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: var(--text-secondary); }

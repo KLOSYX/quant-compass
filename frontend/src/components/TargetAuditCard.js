@@ -93,7 +93,8 @@ export default function TargetAuditCard({ candidates, point, duplicateWarnings =
                 ))}
             </div>}
             {point && <p className="panel-copy">{point.id ? t(`candidate_${point.id}`) :
-                t(point.target_source === 'manual' ? 'manual_target_editor' : 'frontier_fixed_statistics')}</p>}
+                (Number.isFinite(point.s) ? t('goal_slider_heading') : t(point.target_source === 'manual' ? 'manual_target_editor' : 'frontier_fixed_statistics'))}</p>}
+            {point?.legacy_limitation_code && <p className="panel-copy">{t(`legacy_limit_${point.legacy_limitation_code}`)}</p>}
             {point?.warnings?.map(reason => <p className="metric-warning" key={reason}>{t(`candidate_warning_${reason}`)}</p>)}
             {Number.isFinite(point?.max_kkt_residual) && <p className="panel-copy">
                 {t('candidate_kkt_residual')} {point.max_kkt_residual.toExponential(2)}

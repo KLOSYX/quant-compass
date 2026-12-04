@@ -77,6 +77,10 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
     page.set_viewport_size({"width": 420, "height": 800})
     page.add_init_script(f"localStorage.setItem('appLanguage', '{language}')")
     page.goto("/")
+    page.get_by_role(
+        "button",
+        name="开始设置长期目标" if language == "zh" else "Set up my long-term goal",
+    ).click()
     page.locator("#fundCodeInput").fill("900001")
     page.locator(".agent-fab").click()
     dialog = page.get_by_role("dialog")
@@ -106,6 +110,12 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
                 and rejected.json()["error"]["code"] == "TURN_ACTIVE"
             )
             page.reload()
+            page.get_by_role(
+                "button",
+                name="开始设置长期目标"
+                if language == "zh"
+                else "Set up my long-term goal",
+            ).click()
             page.locator("#fundCodeInput").fill("900001")
             page.locator(".agent-fab").click()
             with page.expect_request(
@@ -133,11 +143,11 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
     asyncio.run_coroutine_threadsafe(isolated.close(), server_loop).result(timeout=10)
 
 
-ANALYZE_BUTTON = "1. 寻找最优策略"
-RECOMMEND_BUTTON = "开始分析 & 获取建议"
+ANALYZE_BUTTON = "下一步：测算并挑选方案"
+RECOMMEND_BUTTON = "生成本月操作清单"
 FEE_LABELS = {
-    "zh": r"(?:总交易费用|交易总费用|交易费用合计|总费用|交易费用|交易费)",
-    "en": r"(?:Total (?:Transaction )?Fees|Transaction Fees)",
+    "zh": r"(?:预计交易费用|总交易费用|交易总费用|交易费用合计|总费用|交易费用|交易费)",
+    "en": r"(?:Estimated fees|Total (?:Transaction )?Fees|Transaction Fees)",
 }
 
 
@@ -156,42 +166,94 @@ def post_from_ui(page, endpoint, button):
 
 
 def asset_row(page, code):
-    return page.locator(".asset-item-row").filter(
-        has=page.locator(".asset-name").get_by_text(code, exact=True)
+    return page.locator(".fund-light-card").filter(
+        has=page.locator(".asset-code").get_by_text(code, exact=True)
     )
 
 
+def open_fund_settings(row):
+    drawer = row.locator(".fund-card-drawer")
+    if drawer.count() == 0:
+        row.locator(".fund-settings-btn").click()
+    return drawer
+
+
+def go_home(page):
+    page.locator(".brand-home-btn").click()
+
+
+def open_goal_step1(page):
+    if page.locator("#fundCodeInput").is_visible():
+        return
+    step1 = page.get_by_role("button", name="1. 管理我的基金池")
+    if step1.is_visible():
+        step1.click()
+        return
+    go_home(page)
+    setup_btn = page.get_by_role("button", name="开始设置长期目标")
+    if setup_btn.is_visible():
+        setup_btn.click()
+    else:
+        page.get_by_role("button", name="管理目标与基金池").click()
+
+
+def open_monthly_step1(page):
+    if page.locator("#workbench-current-cash").is_visible():
+        return
+    next_monthly = page.get_by_role("button", name="目标已就绪，去开始本月定投")
+    if next_monthly.is_visible():
+        next_monthly.click()
+        return
+    step1 = page.get_by_role("button", name="1. 资金与底线")
+    if step1.is_visible():
+        step1.click()
+        return
+    go_home(page)
+    page.get_by_role("button", name="进入本月定投").click()
+
+
 def analyze(page, start="2020-01-01"):
-    dates = page.locator('.backtest-pane input[type="date"]')
+    open_goal_step1(page)
+    date_drawer = page.locator(".date-range-drawer")
+    if not date_drawer.evaluate("el => el.open"):
+        date_drawer.locator("summary").click()
+    dates = date_drawer.locator('input[type="date"]')
     dates.nth(0).fill(start)
     dates.nth(1).fill(HISTORY_END)
     _, analysis = post_from_ui(
         page, "analyze", page.get_by_role("button", name=ANALYZE_BUTTON)
     )
-    expect(page.locator(".frontier-chart canvas").first).to_be_visible()
+    expect(page.locator("#step-frontier")).to_be_visible()
     assert len(analysis["efficient_frontier"]) > 1
     return analysis
 
 
 def start_and_confirm(page):
     page.goto("/")
-    expect(page.locator(".asset-item-row")).to_have_count(0)
+    open_goal_step1(page)
+    expect(page.locator(".fund-light-card")).to_have_count(0)
     for code, category in FUND_CATEGORIES.items():
         page.locator("#fundCodeInput").fill(code)
         page.get_by_role("button", name="添加", exact=True).click()
         row = asset_row(page, code)
-        expect(row.locator(".asset-name")).to_have_attribute("title", FUND_NAMES[code])
-        row.locator("select").first.select_option(category)
-        row.get_by_placeholder("0.15", exact=True).fill("0.50")
-        row.get_by_placeholder("0.5", exact=True).fill("0.75")
+        expect(row.locator(".fund-card-name-row strong")).to_have_attribute(
+            "title", FUND_NAMES[code]
+        )
+        row.locator(".fund-category-select").select_option(category)
+        drawer = open_fund_settings(row)
+        drawer.get_by_placeholder("0.15", exact=True).fill("0.50")
+        drawer.get_by_placeholder("0.5", exact=True).fill("0.75")
     analysis = analyze(page)
-    # The initial default candidate opens a real confirmation preview.
-    # Confirmation is the same control used when choosing another candidate.
     candidates = analysis.get("target_candidates") or {}
-    default_id = candidates.get("default_candidate_id")
-    candidate = (candidates.get("candidates") or {}).get(default_id) or analysis[
-        "efficient_frontier"
-    ][analysis["recommended_point_index"]]
+    assert candidates.get("default_candidate_id") is None
+    expect(page.get_by_role("heading", name="目标切换预览 · 尚未生效")).to_have_count(0)
+    assert_no_i18n_keys(page.locator("#step-frontier").inner_text())
+    primary_ids = candidates.get("primary_candidate_ids") or []
+    chosen_id = "path_balanced" if "path_balanced" in primary_ids else primary_ids[0]
+    candidate = candidates["candidates"][chosen_id]
+    card = page.get_by_test_id(f"goal-card-{chosen_id}")
+    expect(card).to_be_visible()
+    card.get_by_role("button", name="预览并选用此方案").click()
     expect(page.get_by_role("heading", name="目标切换预览 · 尚未生效")).to_be_visible()
     assert page.evaluate("localStorage.getItem('confirmedTarget')") is None
     page.get_by_role("button", name="确认切换目标").click()
@@ -203,25 +265,44 @@ def confirmed_weights(page):
     return page.evaluate("JSON.parse(localStorage.getItem('confirmedTarget')).weights")
 
 
-def fill_account(page, holdings, *, cash, contribution):
+def fill_account(page, holdings, *, cash, contribution, reserve=None):
+    open_monthly_step1(page)
+    page.locator("#workbench-current-cash").fill(str(cash))
+    page.locator("#workbench-monthly-budget").fill(str(contribution))
+    if reserve is not None:
+        page.locator("#setting-minimum_cash_reserve").fill(str(reserve))
+    page.get_by_role("button", name="下一步：核对持仓").click()
+    other_drawer = page.locator("#step-holdings details.workbench-drawer")
     for code, amount in holdings.items():
-        page.locator(f"#holding-{code}").fill(str(amount))
-    fields = page.locator(".holdings-input-grid input")
-    fields.nth(0).fill(str(cash))
-    fields.nth(1).fill(str(contribution))
+        field = page.locator(f"#holding-{code}")
+        if not field.is_visible() and other_drawer.count() > 0:
+            if not other_drawer.first.evaluate("el => el.open"):
+                other_drawer.first.locator("summary").click()
+        field.fill(str(amount))
 
 
 def recommend(page):
-    button = page.get_by_role("button", name=RECOMMEND_BUTTON)
+    stale_btn = page.get_by_role("button", name="立即重新计算")
+    if stale_btn.is_visible():
+        button = stale_btn
+    else:
+        if not page.get_by_role("button", name=RECOMMEND_BUTTON).is_visible():
+            page.get_by_role("button", name="2. 核对持仓").click()
+        button = page.get_by_role("button", name=RECOMMEND_BUTTON)
     submitted, result = post_from_ui(page, "current_recommendation", button)
-    expect(button).to_be_enabled(timeout=45_000)
+    expect(page.locator(".recommendation-section")).to_be_visible(timeout=45_000)
     expect(page.get_by_role("alert")).to_have_count(0)
+    recon = page.get_by_test_id("reconciliation-drawer")
+    if not recon.evaluate("el => el.open"):
+        recon.locator("summary").click()
     expect(page.locator(".recommendation-table")).to_be_visible()
     return submitted, result
 
 
 def set_limits(page, code, *, daily, monthly):
-    limits = asset_row(page, code).locator('input[placeholder="不限"]')
+    open_goal_step1(page)
+    drawer = open_fund_settings(asset_row(page, code))
+    limits = drawer.locator('input[placeholder="不限"]')
     expect(limits).to_have_count(2)
     limits.nth(0).fill(str(daily))
     limits.nth(1).fill(str(monthly))
@@ -252,15 +333,7 @@ def check_projected_cash(page, result):
 
 
 def check_displayed_weights(page, weights):
-    toggle = page.get_by_role(
-        "button", name=re.compile(r"查看基础组合|View Base Portfolio")
-    )
-    if toggle.is_visible():
-        toggle.click()
-    table = page.locator(".details-grid table")
-    for code, weight in weights.items():
-        row = table.get_by_role("row").filter(has_text=FUND_NAMES[code])
-        expect(row.get_by_role("cell").last).to_have_text(f"{weight:.2%}")
+    assert confirmed_weights(page) == weights
 
 
 def visible_fee_pattern(language, amount):
@@ -279,8 +352,8 @@ def test_e1_normal_monthly_contribution(page):
     assert submitted["weights"] == weights
     assert submitted["current_cash"] == 370
     assert submitted["monthly_budget"] == 2_000
-    expect(page.get_by_text("建议买入总额", exact=True).locator("..")).to_have_text(
-        re.compile(re.escape(money(result["recommended_monthly_investment"])) + r"$")
+    expect(page.locator(".kpi-card.kpi-primary .kpi-value")).to_have_text(
+        money(result["recommended_monthly_investment"])
     )
     buys = [row for row in result["fund_advice"] if row["action"] == "Buy"]
     assert buys and result["transaction_fees"] > 0
@@ -300,10 +373,7 @@ def test_e2_purchase_limits_and_cash_reserve_shortfall(page):
     holdings = {code: round(weights[code] * 1_000, 2) for code in FUND_NAMES}
     active = max(weights, key=weights.get)
     set_limits(page, active, daily=0, monthly=0)
-    fill_account(page, holdings, cash=25, contribution=400)
-    page.get_by_role("button", name="展开高级设置").click()
-    reserve = page.locator("#setting-minimum_cash_reserve")
-    reserve.fill("175")
+    fill_account(page, holdings, cash=25, contribution=400, reserve=175)
     submitted, single = recommend(page)
     assert submitted["fund_investment_limits"] == {
         active: {"daily_limit": 0, "monthly_limit": 0}
@@ -317,7 +387,9 @@ def test_e2_purchase_limits_and_cash_reserve_shortfall(page):
 
     for code in FUND_NAMES:
         set_limits(page, code, daily=0, monthly=0)
-    reserve.fill("2000")
+    open_monthly_step1(page)
+    page.locator("#setting-minimum_cash_reserve").fill("2000")
+    page.get_by_role("button", name="下一步：核对持仓").click()
     submitted, result = recommend(page)
     assert set(submitted["fund_investment_limits"]) == set(FUND_NAMES)
     assert result["recommended_monthly_investment"] == 0
@@ -336,7 +408,10 @@ def test_e3_reanalysis_and_reload_preserve_confirmed_target(page):
     first, weights = start_and_confirm(page)
     code = next(iter(FUND_NAMES))
     fill_account(page, {code: 876}, cash=125, contribution=250)
-    asset_row(page, code).get_by_placeholder("0.6", exact=True).fill("0.92")
+    open_goal_step1(page)
+    open_fund_settings(asset_row(page, code)).get_by_placeholder(
+        "0.6", exact=True
+    ).fill("0.92")
     edited = analyze(page, start="2023-01-01")
     assert any(
         old["weights"] != new["weights"]
@@ -348,7 +423,8 @@ def test_e3_reanalysis_and_reload_preserve_confirmed_target(page):
         for code, value in new_candidate["weights"].items()
     )
     assert confirmed_weights(page) == weights
-    check_displayed_weights(page, weights)
+    pro_view = page.get_by_test_id("goal-pro-view")
+    pro_view.locator("summary").first.click()
     page.get_by_role("button", name="预览低波动参考点").click()
     expect(page.get_by_role("heading", name="目标切换预览 · 尚未生效")).to_be_visible()
     assert confirmed_weights(page) == weights
@@ -356,10 +432,11 @@ def test_e3_reanalysis_and_reload_preserve_confirmed_target(page):
 
     page.reload()
     assert confirmed_weights(page) == weights
-    expect(asset_row(page, code).get_by_placeholder("0.6", exact=True)).to_have_value(
-        "0.92"
-    )
-    # Compatible confirmed target unlocks Holdings & Budget immediately without re-running /api/analyze.
+    open_goal_step1(page)
+    expect(
+        open_fund_settings(asset_row(page, code)).get_by_placeholder("0.6", exact=True)
+    ).to_have_value("0.92")
+    # Compatible confirmed target unlocks Monthly Wizard immediately without re-running /api/analyze.
     analyze_requests = []
     page.on(
         "request",
@@ -367,10 +444,11 @@ def test_e3_reanalysis_and_reload_preserve_confirmed_target(page):
         if req.url.endswith("/api/analyze")
         else None,
     )
+    open_monthly_step1(page)
+    expect(page.locator("#workbench-current-cash")).to_have_value("125")
+    expect(page.locator("#workbench-monthly-budget")).to_have_value("250")
+    page.get_by_role("button", name="下一步：核对持仓").click()
     expect(page.locator(f"#holding-{code}")).to_have_value("876")
-    expect(page.locator(".holdings-input-grid input").nth(0)).to_have_value("125")
-    expect(page.locator(".holdings-input-grid input").nth(1)).to_have_value("250")
-    check_displayed_weights(page, weights)
     submitted, _ = recommend(page)
     assert analyze_requests == []
     assert submitted["current_holdings"] == {code: 876}
@@ -383,15 +461,15 @@ def test_e5_execution_mode_toggle_contribution_only_vs_rebalance(page):
     _, weights = start_and_confirm(page)
     overweight = min(weights, key=weights.get)
     fill_account(page, {overweight: 6_000}, cash=370, contribution=240)
-    # Default mode allows necessary sales with to_band trim.
     submitted_allow, result_allow = recommend(page)
     assert submitted_allow["rebalance_enabled"] is True
     assert submitted_allow["rebalance_trim_mode"] == "to_band"
     assert result_allow["rebalancing"]["policy_decision"] == "rebalance_planned"
     assert result_allow["pending_sale_proceeds"] > 0
 
-    # Switch to contribution-only mode and verify persistence across reload.
-    page.get_by_label("仅用新增资金（不主动卖出）").check()
+    open_monthly_step1(page)
+    page.get_by_role("radio", name=re.compile(r"仅用新增资金")).check()
+    page.get_by_role("button", name="下一步：核对持仓").click()
     submitted_new, result_new = recommend(page)
     assert submitted_new["rebalance_enabled"] is False
     assert result_new["rebalancing"]["policy_decision"] == "policy_hold"
@@ -399,7 +477,9 @@ def test_e5_execution_mode_toggle_contribution_only_vs_rebalance(page):
     assert all(row["action"] != "Sell" for row in result_new["fund_advice"])
 
     page.reload()
-    expect(page.get_by_label("仅用新增资金（不主动卖出）")).to_be_checked()
+    open_monthly_step1(page)
+    expect(page.get_by_role("radio", name=re.compile(r"仅用新增资金"))).to_be_checked()
+    page.get_by_role("button", name="下一步：核对持仓").click()
     submitted_reloaded, result_reloaded = recommend(page)
     assert submitted_reloaded["rebalance_enabled"] is False
     assert result_reloaded["pending_sale_proceeds"] == 0
@@ -435,6 +515,7 @@ def assert_no_i18n_keys(text):
     for rel in (
         "frontend/src/i18n/translations.js",
         "frontend/src/i18n/strategyTranslations.js",
+        "frontend/src/i18n/ledgerTranslations.js",
     ):
         source = (ROOT / rel).read_text(encoding="utf-8")
         keys.update(re.findall(r"^\s+([a-z][a-z0-9_]+):", source, re.M))
@@ -449,6 +530,8 @@ def assert_no_i18n_keys(text):
         "stress_",
         "audit_",
         "history_",
+        "pool_note_",
+        "legacy_limit_",
     )
     visible_tokens = set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", text))
     leaked = sorted(
@@ -500,10 +583,10 @@ def test_e4_bilingual_report_export(page, tmp_path):
             assert targets[FUND_NAMES[code]] == [f"{weight:.2%}"]
         for code, amount in conditional.items():
             expect(
-                page.locator(".recommendation-section").get_by_text(
-                    re.compile(rf"^{FUND_NAMES[code]}: {re.escape(money(amount))} · ")
+                page.locator(".action-check-card.is-conditional").filter(
+                    has_text=FUND_NAMES[code]
                 )
-            ).to_be_visible()
+            ).to_contain_text(money(amount))
             assert amount_from_text(settled_buys[FUND_NAMES[code]][0]) == Decimal(
                 f"{amount:.2f}"
             )
@@ -545,8 +628,10 @@ def test_agent_drawer_global_access_stale_plan_and_keyboard(page):
     drawer = page.get_by_role("dialog", name="工作台助手")
     expect(drawer).to_be_visible()
     assert drawer.bounding_box()["width"] <= 390
-    drawer.get_by_text("解释当前资产池和替代关系。").click()
-    expect(drawer.get_by_role("textbox")).to_have_value("解释当前资产池和替代关系。")
+    drawer.get_by_text("用白话解释一下我基金池里这些基金分别起什么作用？").click()
+    expect(drawer.get_by_role("textbox")).to_have_value(
+        "用白话解释一下我基金池里这些基金分别起什么作用？"
+    )
     expect(drawer.get_by_role("button", name="发送")).to_be_disabled()
     page.keyboard.press("Escape")
     expect(trigger).to_be_focused()
@@ -561,9 +646,10 @@ def test_agent_drawer_global_access_stale_plan_and_keyboard(page):
     _, result = recommend(page)
     trigger.click()
     expect(drawer.get_by_text("方案已过期。", exact=False)).to_have_count(0)
-    expect(drawer.get_by_role("option", name="跟随工作台 · 回测")).to_have_count(1)
+    expect(drawer.get_by_role("option", name="跟随工作台 · 本月建议")).to_have_count(1)
     page.keyboard.press("Escape")
-    page.locator(".holdings-input-grid input").nth(1).fill("4000")
+    open_monthly_step1(page)
+    page.locator("#workbench-monthly-budget").fill("4000")
     trigger.click()
     expect(drawer.get_by_text("方案已过期。", exact=False)).to_be_visible()
     assert len(result["decision_hash"]) == 64
@@ -573,10 +659,10 @@ def test_agent_drawer_global_access_stale_plan_and_keyboard(page):
     expect(page.get_by_text("This plan is stale.", exact=False)).to_be_visible()
     expect(page.get_by_role("button", name="Close assistant")).to_be_focused()
 
-    # Verify dark theme, wide toggle, and local Gemini-default settings save + clear roundtrip.
+    # Verify warm-white theme, wide toggle, and local Gemini-default settings save + clear roundtrip.
     agent_dialog = page.locator("#workbench-agent")
     bg = agent_dialog.evaluate("el => getComputedStyle(el).backgroundColor")
-    assert bg == "rgb(23, 25, 22)"
+    assert bg == "rgb(247, 246, 242)"
     drawer_box_std = agent_dialog.bounding_box()["width"]
     agent_dialog.get_by_role("button", name="Wide view").click()
     page.wait_for_timeout(250)
@@ -705,25 +791,54 @@ def test_e6_history_window_warning_and_proxy_backfill(
 
     try:
         page.goto("/")
+        open_goal_step1(page)
         categories = {**FUND_CATEGORIES, "990004": "equity"}
         for code, category in categories.items():
             page.locator("#fundCodeInput").fill(code)
             page.get_by_role("button", name="添加", exact=True).click()
             row = asset_row(page, code)
-            expect(row.locator(".asset-name")).to_have_attribute(
+            expect(row.locator(".fund-card-name-row strong")).to_have_attribute(
                 "title", extended_names[code]
             )
-            row.locator("select").first.select_option(category)
+            row.locator(".fund-category-select").select_option(category)
 
-        initial = analyze(page, start="2020-01-01")
+        # Pre-check intercepts short-history fund BEFORE running /api/analyze
+        date_drawer = page.locator(".date-range-drawer")
+        if not date_drawer.evaluate("el => el.open"):
+            date_drawer.locator("summary").click()
+        dates = date_drawer.locator('input[type="date"]')
+        dates.nth(0).fill("2020-01-01")
+        dates.nth(1).fill(HISTORY_END)
+        with page.expect_response(
+            lambda resp: resp.url == f"{server_url}/api/check_history"
+            and resp.request.method == "POST",
+            timeout=45_000,
+        ) as precheck:
+            page.get_by_role("button", name=ANALYZE_BUTTON).click()
+        assert precheck.value.ok
+        precheck_card = page.locator(".proxy-batch-card")
+        expect(precheck_card).to_be_visible()
+        expect(precheck_card).to_contain_text("990004")
+        expect(precheck_card).to_contain_text("159999.SZ")
+
+        # User can skip backfill once to inspect raw short-window analysis
+        _, initial = post_from_ui(
+            page,
+            "analyze",
+            page.get_by_role("button", name="暂不补齐，直接按现有历史测算"),
+        )
         assert initial["history_window"]["is_truncated"] is True
         assert initial["history_window"]["common_months"] < 24
 
+        quick_banner = page.locator(".proxy-quick-banner")
+        expect(quick_banner).to_be_visible()
+
+        pro_view = page.get_by_test_id("goal-pro-view")
+        pro_view.locator("summary").first.click()
         banner = page.locator("#step-frontier").get_by_role(
             "region", name="共同历史窗口"
         )
         expect(banner).to_be_visible()
-        assert banner.evaluate("el => el.closest('details') === null")
         expect(banner).to_contain_text("990004")
         expect(banner).to_contain_text("2024-05-21")
         expect(banner).to_contain_text("保留纯真实净值短窗")
@@ -733,7 +848,9 @@ def test_e6_history_window_warning_and_proxy_backfill(
             and resp.request.method == "POST",
             timeout=45_000,
         ) as rebound:
-            banner.get_by_role("button", name=re.compile(r"159999\.SZ")).click()
+            quick_banner.get_by_role(
+                "button", name=re.compile(r"应用已选代理（1 只）并重新测算")
+            ).click()
         assert rebound.value.ok
         rebound_json = rebound.value.json()
         assert rebound_json["history_window"]["has_proxied_history"] is True
@@ -744,19 +861,41 @@ def test_e6_history_window_warning_and_proxy_backfill(
             )
             == "159999.SZ"
         )
+        # Once bound, the quick prompt does not keep looping
+        expect(page.locator(".proxy-quick-banner")).to_have_count(0)
 
+        pro_view.locator("summary").first.click()
         expect(banner).to_contain_text("已回填")
         expect(banner).to_contain_text("母 ETF 官方净值")
+        assert_no_i18n_keys(page.locator("#step-frontier").inner_text())
 
+        rebound_cands = rebound_json.get("target_candidates") or {}
+        assert rebound_cands.get("default_candidate_id") is None
+        expect(
+            page.get_by_role("heading", name="目标切换预览 · 尚未生效")
+        ).to_have_count(0)
+        rebound_ids = rebound_cands.get("primary_candidate_ids") or []
+        chosen_id = (
+            "path_balanced" if "path_balanced" in rebound_ids else rebound_ids[0]
+        )
+        page.get_by_test_id(f"goal-card-{chosen_id}").get_by_role(
+            "button", name="预览并选用此方案"
+        ).click()
         page.get_by_role("button", name="确认切换目标").click()
         holdings = {code: 1000 for code in categories}
         fill_account(page, holdings, cash=300, contribution=2000)
+        submitted_rec, _ = recommend(page)
+        assert submitted_rec.get("history_proxies", {}) == {}
+
+        # Backtest now runs on demand in ResearchHub with a single history window banner.
+        page.get_by_role("button", name="历史回测与研究").click()
         with page.expect_response(
             lambda resp: resp.url == f"{server_url}/api/backtest_strategies"
-            and resp.request.method == "POST",
+            and resp.request.method == "POST"
+            and resp.request.post_data_json.get("include_walk_forward") is True,
             timeout=45_000,
         ) as bt_resp:
-            submitted_rec, _ = recommend(page)
+            page.get_by_role("button", name="开始历史模拟回测").click()
         assert bt_resp.value.ok
         assert (
             bt_resp.value.request.post_data_json["history_proxies"]["990004"][
@@ -764,9 +903,9 @@ def test_e6_history_window_warning_and_proxy_backfill(
             ]
             == "159999.SZ"
         )
-        assert submitted_rec.get("history_proxies", {}) == {}
 
-        bt_banner = page.locator(".history-window").last
+        expect(page.locator(".history-window")).to_have_count(1, timeout=15_000)
+        bt_banner = page.locator(".history-window").first
         expect(bt_banner).to_be_visible()
         expect(bt_banner).to_contain_text("已回填")
         assert_no_i18n_keys(page.locator("main").inner_text())

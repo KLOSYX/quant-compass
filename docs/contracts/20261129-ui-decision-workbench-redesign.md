@@ -1,6 +1,6 @@
 # Sprint Contract — Quant Compass 月度决策工作台
 
-- 状态 `Accepted`
+- 状态 `Superseded`（已由 [2026-12-05-minimalist-ledger-ui-redesign.md](2026-12-05-minimalist-ledger-ui-redesign.md) 替代）
 - 基线提交 `326ab2d` · Planner @coordinator · Generator @ui-coder · Evaluator @verifier
 - 验收记录：主工作区 `feat/ui-decision-workbench-redesign` 零跳过运行 `pwsh -NoProfile -File scripts/verify.ps1 -WithE2E` 退出码 `0`（卫生 5/5、Ruff 68 文件、后端 338 项含 `hypothesis==6.170.24` 属性测试与 OpenAPI 4/4、前端 Jest 6 套件 43 项、生产构建、Chromium E2E 4/4 PASS）；独立 Evaluator `@verifier` 完成两轮打回修复（修改账户后隐藏旧建议与导出 E5、移动端 390px 冻结首列及英文表头 `0 px` 重叠）与 1440/1280/390 三分辨率视觉截图核对。
 - 关联 [AGENTS.md](../../AGENTS.md)、[Harness](../harness/README.md)、[Evaluator Rubric](../harness/EVALUATOR_RUBRIC.md) 与已批准的 Quant Compass UI 优化实施计划
