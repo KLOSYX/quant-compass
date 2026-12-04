@@ -1,5 +1,6 @@
 import { translations } from './i18n/translations';
-import { localizedAdviceReason } from './i18n/strategyTranslations';
+import { localizedAdviceReason, strategyTranslations } from './i18n/strategyTranslations';
+import { formatPercentValue, formatRatio } from './portfolioViewUtils';
 
 const escapeHtml = value => String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -26,9 +27,49 @@ const renderTable = (headers, body) => (
     `<table><thead><tr>${headers.map(header => `<th>${escapeHtml(header)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>`
 );
 
+const knownProxyReasons = new Set(['overlap_quality_failed', 'overlap_quality_passed']);
+
+function renderHistoryWindow(window, section, language) {
+    if (!window) return '';
+    const labels = strategyTranslations[language];
+    const t = key => labels[`history_${key}`];
+    const reasonLabel = reason => knownProxyReasons.has(reason) ? t(`reason_${reason}`) : reason;
+    const fields = entries => entries.map(([key, value]) =>
+        `<dt>${escapeHtml(t(key))}</dt><dd>${escapeHtml(value ?? '—')}</dd>`).join('');
+    const tableRow = values => `<tr>${values.map(value => `<td>${escapeHtml(value ?? '—')}</td>`).join('')}</tr>`;
+    const seen = new Set((window.limiting_funds || []).map(fund => fund.code));
+    const limitingAll = [
+        ...(window.limiting_funds || []),
+        ...(window.replay_limiting_funds || []).filter(fund => !seen.has(fund.code))
+    ];
+    const rows = limitingAll.map(fund => tableRow([
+        `${fund.name || ''} ${fund.code}`, fund.earliest_daily_date, fund.recovered_start_date_if_resolved, fund.recovered_months_if_resolved
+    ])).join('');
+    const records = (window.proxy_splices || []).map(row => {
+        const applied = row.status === 'applied';
+        const status = t(row.status);
+        return `<h4>${escapeHtml(row.fund_code)} ← ${escapeHtml(row.proxy_name)} ${escapeHtml(row.proxy_code)} · ${escapeHtml(status)}</h4>`
+            + '<dl>' + fields([
+                ['source', t(row.selected_source || row.requested_source)],
+                ...(applied ? [['proxy_start', row.proxy_start_date], ['real_start', row.fund_real_start_date]] : []),
+                ['overlap', row.overlap_months], ['correlation', formatRatio(row.monthly_correlation, 3)],
+                ['tracking', formatPercentValue(row.monthly_tracking_error)]
+            ]) + '</dl>' + (applied ? '' : `<p>${t('no_splice')} ${escapeHtml(reasonLabel(row.reason))}</p>`);
+    }).join('');
+    const replayTruncated = Boolean(window.replay_truncated);
+    const effectiveMonths = replayTruncated ? Math.min(window.common_months, window.replay_months) : window.common_months;
+    return `<h2>${t(section)} · ${t('title')}</h2><dl>${fields([
+        ['requested', window.requested_start_date], ['actual', window.actual_start_date], ['common', window.common_months],
+        ...(replayTruncated ? [['replay_start', window.replay_start_date], ['replay_months', window.replay_months]] : [])
+    ])}</dl>` + (replayTruncated ? `<p>${t('replay_truncated_note')}</p>` : '')
+        + (effectiveMonths < 36 ? `<p>${t('cycle')}</p>` : '')
+        + (rows ? renderTable(['limiting', 'real_start', 'recovered', 'recovered_months'].map(t), rows) : '')
+        + (records ? `<h3>${t('provenance')}</h3>${records}` : '');
+}
+
 export const createPortfolioReportHtml = ({
     language = 'zh', generatedAt = new Date(), selectedPoint, fundNames = {},
-    initialHoldings = {}, currentCash = 0, recommendationResult
+    initialHoldings = {}, currentCash = 0, recommendationResult, analysisHistoryWindow, backtestHistoryWindow
 }) => {
     if (!selectedPoint || !recommendationResult) throw Error('Missing calculated portfolio results');
     const isChinese = language !== 'en';
@@ -98,7 +139,9 @@ export const createPortfolioReportHtml = ({
         `<tr><td>${escapeHtml(fundNames[code] || code)}</td><td>${escapeHtml(money(amount, locale))}</td></tr>`
     ).join('');
     const conditionalSection = conditionalRows.length ? `<h2>${isChinese ? '到账后条件买入' : 'Conditional purchases after settlement'}</h2><p>${isChinese ? '卖出款实际到账后，更新账户并重新核验可购日期、资格和剩余额度；不计入本次可用现金。' : 'After proceeds settle, update the account and recheck dates, eligibility and remaining limits; these are not funded by current available cash.'}</p>${renderTable([labels.asset, labels.amount], conditionalRows)}` : '';
-    const curve = `<p class="note">${isChinese ? '历史收益不是未来收益预测；未建立独立验证的长期预测模型，不生成十年复利预测。' : 'Historical returns are not forecasts. No ten-year projection is generated without an independently validated forecasting model.'}</p>`;
+    const curve = `<p class="note">${isChinese ? '历史收益不是未来收益预测；未建立独立验证的长期预测模型，不生成十年复利预测。' : 'Historical returns are not forecasts. No ten-year projection is generated without an independently validated forecasting model.'}</p>`
+        + renderHistoryWindow(analysisHistoryWindow, 'analysis', language)
+        + renderHistoryWindow(backtestHistoryWindow, 'backtest', language);
     return `<!doctype html><html lang="${isChinese ? 'zh-CN' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(labels.title)}</title><style>body{color:#172033;background:#f8fafc;font:15px/1.55 system-ui}main{max-width:1040px;margin:auto;padding:40px 24px}h2{margin-top:30px;border-bottom:2px solid #0ea5e9}.meta,.note{color:#64748b}.summary{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}.pill{padding:10px;background:#e0f2fe;border-radius:8px}table{width:100%;border-collapse:collapse;background:white}th,td{padding:10px;border:1px solid #dbe4ee;text-align:left}th{background:#eaf5fb}svg{width:100%;background:white;border:1px solid #dbe4ee}@media print{main{padding:0}table,svg{break-inside:avoid}}</style></head><body><main><h1>${escapeHtml(labels.title)}</h1><p class="meta">${labels.time}: ${escapeHtml(generatedAt.toLocaleString(locale))}</p><h2>${labels.allocation}</h2>${renderTable([labels.asset, labels.value], currentRows)}<h2>${labels.target}</h2><p class="pill">${labels.metrics}: <b>${percent(selectedPoint.return, locale)} / ${percent(selectedPoint.risk, locale)}</b></p>${renderTable([labels.asset, labels.weight], targetRows)}${categorySection}<h2>${labels.plan}</h2><div class="summary"><span class="pill">${labels.budget}: <b>${money(recommendationResult.monthly_budget, locale)}</b></span><span class="pill">${labels.monthly}: <b>${money(monthly, locale)}</b></span>${feeSummary}<span class="pill">${labels.fundRatio}: <b>${percent(fundRatio, locale)}</b></span><span class="pill">${labels.equityExposure}: <b>${percent(recommendationResult.target_equity_exposure, locale)}</b></span><span class="pill">${labels.riskExposure}: <b>${percent(recommendationResult.target_risk_asset_exposure, locale)}</b></span></div>${renderTable(planHeaders, adviceRows)}${conditionalSection}<h2>${labels.curve}</h2>${curve}<p class="note">${labels.note}</p></main></body></html>`;
 };
 

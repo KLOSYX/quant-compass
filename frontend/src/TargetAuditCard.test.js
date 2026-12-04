@@ -78,7 +78,6 @@ test.each(['zh', 'en'])('previews and audits candidates, then links duplicates w
     expect(screen.getByRole('alert')).toHaveTextContent(t.target_positive_substitute.replace('{code}', 'B').replace('{primary}', 'A'));
     expect(screen.queryByLabelText(t.monthly_budget)).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: t.audit_title })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: t.review_candidates }));
     await screen.findByRole('region', { name: t.audit_title });
     expect(JSON.parse(fetchMock.mock.calls.at(-1)[1].body).substitute_for).toEqual({ B: 'A' });
 });

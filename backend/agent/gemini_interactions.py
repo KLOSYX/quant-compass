@@ -40,14 +40,15 @@ def gemini_tool_definition(tool):
 
 
 def open_interactions(config, *, transport=None):
-    options = {"trust_env": False}
+    options = {"trust_env": bool(getattr(config, "use_system_proxy", False))}
     if transport is not None:
         options["transport"] = transport
+    base_url = (getattr(config, "base_url", None) or HOST).rstrip("/")
     client = genai.Client(
         vertexai=False,
         api_key=config.api_key,
         http_options={
-            "base_url": HOST,
+            "base_url": base_url,
             "api_version": "v1beta",
             "timeout": 90000,
             "client_args": options,

@@ -33,7 +33,7 @@ CONFIG = AgentConfig("fixture", "synthetic")
         (False, False, None, None),
         (False, True, None, "gemini"),
         (True, False, None, "openai"),
-        (True, True, None, "openai"),
+        (True, True, None, "gemini"),
         (True, True, "gemini", "gemini"),
         (True, False, "gemini", None),
         (True, True, "other", None),

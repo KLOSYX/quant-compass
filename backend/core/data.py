@@ -11,6 +11,7 @@ import pandas as pd
 import requests
 
 from core.domain import CorporateAction, ReturnQuality
+from core.history_proxy import apply_history_proxies_to_loaded_data, history_window_raw
 from core.errors import (
     FundListUnavailableError,
     FundNavUnavailableError,
@@ -714,10 +715,10 @@ def get_fund_data(
     risk_free_rate: Optional[float],
     *,
     align_codes: Optional[Sequence[str]] = None,
+    history_proxies: Optional[dict] = None,
 ) -> (pd.DataFrame, Dict[str, str], List[str]):
     fund_list = _get_fund_list()
 
-    fund_data = {}
     daily_fund_data = {}
     daily_total_return_data = {}
     corporate_actions: list[CorporateAction] = []
@@ -738,7 +739,6 @@ def get_fund_data(
 
                 fund_nav = _get_fund_nav(code, fund_type)
                 daily_fund_data[code] = fund_nav
-                fund_data[code] = fund_nav.resample("ME").last()
                 quality = fund_nav.attrs.get("return_quality")
                 if not isinstance(quality, ReturnQuality):
                     quality = ReturnQuality(
@@ -761,9 +761,10 @@ def get_fund_data(
                     f"获取基金 {code} 的净值数据时发生错误: {e}"
                 ) from e
 
-    df = pd.DataFrame(fund_data).sort_index()
-    daily_df = pd.DataFrame(daily_fund_data).sort_index()
-    daily_total_return_df = pd.DataFrame(daily_total_return_data).sort_index()
+    panels = apply_history_proxies_to_loaded_data(
+        daily_fund_data, daily_total_return_data, history_proxies, end_date
+    )
+    df, daily_df, daily_total_return_df, history_raw = panels
 
     anchor_codes: list[str] = []
     synthetic_risk_free_only = False
@@ -817,9 +818,7 @@ def get_fund_data(
     if risk_free_rate is not None:
         if risk_free_rate <= -1:
             raise InvalidInputError("risk_free_rate must be greater than -1")
-        # Single calendar-day compounding convention (actual days / 365.25),
-        # sampled into monthly NAV from the exact same daily series so daily
-        # and monthly valuations agree on every valuation date.
+        # Sample the same actual-days/365.25 daily series for monthly valuations.
         if synthetic_risk_free_only:
             rf_daily_index = pd.bdate_range(start=actual_start, end=actual_end)
             elapsed_years = (rf_daily_index - actual_start).days / 365.25
@@ -944,6 +943,9 @@ def get_fund_data(
 
     if align_codes is not None and anchor_codes:
         df_processed.attrs["alignment_codes"] = tuple(anchor_codes)
+    df_processed.attrs["history_window_raw"] = history_window_raw(
+        history_raw, daily_total_return_df, df_processed.index[0]
+    )
     df_processed.attrs["daily_nav"] = daily_processed
     df_processed.attrs["daily_total_return"] = daily_total_return_processed
     df_processed.attrs["daily_total_return_observed"] = daily_total_return_window

@@ -232,6 +232,7 @@ def test_agent_http_stream_recovery_owner_and_delete(
     chat = "/api/agent/chat"
     request = {
         "mode": "send",
+        "provider": "openai",
         "session_id": None,
         "request_id": str(uuid4()),
         "message": "Test",

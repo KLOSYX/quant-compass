@@ -61,6 +61,10 @@ def patched_app(audit_path):
         from core.domain import ReturnQuality
 
         patch.setenv("QUANT_COMPASS_AUDIT_DB", str(audit_path))
+        patch.setenv(
+            "QUANT_COMPASS_AGENT_SETTINGS_PATH",
+            str(audit_path.with_name("agent_settings.json")),
+        )
         navs = offline_navs()
         fund_list = pd.DataFrame(
             {

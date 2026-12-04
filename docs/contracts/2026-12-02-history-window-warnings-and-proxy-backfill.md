@@ -1,7 +1,7 @@
 # Sprint Contract — 显式短样本/截断告警、次新基金选择与双通道离线 ETF + 母 ETF 净值历史代理回填
 
-- 状态：`Ready`
-- 基线提交：`a736a3351c77fb0e520f08e9c643e6b5bb80c165` · 负责人：Planner & Coordinator (Antigravity) / Generators (`backend-coder`, `frontend-coder` via Pi Swarm Codex) / Evaluator (`verifier` via Pi Swarm)
+- 状态：`Accepted`
+- 基线提交：`a736a3351c77fb0e520f08e9c643e6b5bb80c165` · 负责人：Planner & Coordinator (Antigravity) / Generators (`backend-coder`, `frontend-coder` via Pi Swarm Codex) / Evaluator (`verifier` via Pi Swarm Round 1 + Coordinator 终验闭合)
 - 关联方案：工作台短样本定位诊断与用户确认的两项原则（双通道智能择优代理同时用于长期候选与历史回测，全程显式标注代理区间，与真实月度执行完全隔离）
 
 ## 目标与范围
@@ -40,7 +40,7 @@
 | --- | --- | --- | --- |
 | `PortfolioSettings.history_proxies` (`models.py`) | 新增可选字段 `history_proxies: Dict[str, HistoryProxySpec] = {}`，其中 `HistoryProxySpec = { proxy_code: str, source: Literal["auto", "etf_nav", "offline_etf_price"] = "auto" }` | 向后兼容，缺省 `{}`；未知键由 Pydantic 拒绝；`proxy` 键不在 `fund_codes` 时 `/api/analyze` 与 `/api/backtest_strategies` 返回 HTTP 400；`/api/current_recommendation` 忽略代理，始终使用纯真实基金净值 | H4, H5 |
 | `GET /api/offline_etfs` (`routes.py`) | 新增查询接口：参数 `q: str = ""`、`limit: int = 20`（1..100），返回 `{ catalog: { available, first_price_date, latest_price_date, codes, mapping_codes, zip_updates_detected }, items: [{ etf_code, base_code, name, ipo_date, first_price_date, latest_price_date, price_days, is_qdii }] }` | 当离线 SQLite 不存在时返回 `catalog.available = false` 与 `items = []`，不崩溃；更新 `openapi_contract.json` | H3 |
-| `POST /api/analyze` 与 `POST /api/backtest_strategies` 新增 `history_window` | 两接口均返回结构化 `history_window`（含 `/api/analyze` 的 `target_only_fallback` 分支），字段：`requested_start_date`, `requested_end_date`, `actual_start_date`, `actual_end_date`, `common_months`, `truncated_months`, `is_truncated`, `short_sample_level` (`"critical"`/`"warning"`/`"caution"`/`"adequate"`), `needs_attention`, `limiting_funds`, `proxy_splices`, `has_proxied_history`, `offline_etf_catalog` | 旧警告 `"注意：部分基金在您选择的开始日期 ..."` 文本原样保留在 `warnings` 中；新增关键截断/短样本告警文句；`limiting_funds[]` 每项含 `code, name, earliest_daily_date, earliest_month_end, own_months, recovered_start_date_if_resolved, recovered_months_if_resolved, active_proxy, suggested_proxies`；`proxy_splices[]` 含 `fund_code, proxy_code, proxy_name, status, requested_source, selected_source, proxy_start_date, fund_real_start_date, overlap_months, overlap_start, overlap_end, monthly_correlation, monthly_tracking_error, reason, recommended_alternative_source` | H1, H3, H4, H5 |
+| `POST /api/analyze` 与 `POST /api/backtest_strategies` 新增 `history_window` | 两接口均返回结构化 `history_window`（含 `/api/analyze` 的 `target_only_fallback` 分支），字段：`requested_start_date`, `requested_end_date`, `actual_start_date`, `actual_end_date`, `common_months`, `truncated_months`, `is_truncated`, `short_sample_level` (`"critical"`/`"warning"`/`"caution"`/`"adequate"`), `needs_attention`, `limiting_funds`, `fund_real_starts`, `replay_start_date`, `replay_end_date`, `replay_months`, `replay_truncated`, `replay_limiting_funds`, `proxy_splices`, `has_proxied_history`, `offline_etf_catalog` | 旧警告 `"注意：部分基金在您选择的开始日期 ..."` 文本原样保留在 `warnings` 中；省略 `start_date` 时按战略主标的最早基线识别 `limiting_funds`；回测出现晚成立持仓/可执行替代基金裁剪时，保留研究窗口并通过 `replay_*` 披露实际回放短窗，且按实际参与资产和实际起点重新判定 `has_proxied_history` | H1, H3, H4, H5 |
 | 前端 `fundHistoryProxies` 与 `HistoryWindowBanner.js` (`PortfolioOptimizer.js`, `FrontierSection.js`, `BacktestSection.js`, `AssetSetupSection.js`, `exportPortfolioReport.js`) | `fundHistoryProxies` 持久化至 `localStorage.getItem('fundHistoryProxies')`，删基金时清理；绑定/切换/清除代理直接触发重新分析；`HistoryWindowBanner` 在 `FrontierSection` 与 `BacktestSection` 顶部默认可见展开，展示受限基金、3 项次新基金选择、离线 ETF 搜索与代理来源/相关性证明，并写入 HTML 导出报告 | 仅透传 `history_proxies` 至 `/api/analyze` 和 `/api/backtest_strategies`，绝不让代理污染 `/api/current_recommendation` 的月度实盘建议；拒绝的渠道显示失败指标与一键切换建议渠道（如 `etf_nav`） | H1, H2, H4, H6 |
 | 前端 i18n (`i18n/strategyTranslations.js`) | 全部新增中英双语键放入 `strategyTranslations.js`，保持 `zh` 与 `en` 键 100% 对等 | 禁止新增键进入 `translations.js`（维持 788/790 行） | H6 |
 
@@ -77,3 +77,21 @@
 
 - **Pass** 要求统一门禁 `verify.ps1 -WithE2E` 退出码 `0`、实库（`purchased_etf.sqlite3` + `021189` / `012643`）实测与合成单测全过、H1–H6 全部有独立通过证据。
 - **Fail** 包括任一行数棘轮突破（尤其是 `data.py > 1081` 或 `translations.js > 790`）、`backend/core` 出现 HTTP 依赖、高溢价 QDII 二级市场收盘价未经门禁就被静默拼接、成立日后真实净值被修改、或 `/api/current_recommendation` 实盘执行被代理数据改动。
+
+## 最终验收与实测证据（2026-12-04）
+
+- **全量统一门禁**：`powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 -WithE2E` 退出码 **`0`**：
+  - `scripts/check_repo_hygiene.py`：5/5 PASS（`offline_etf.py` `350/450`、`history_proxy.py` `374/550`、`data.py` `1080/1081`、`models.py` `157/220`、`routes.py` `1331/1443`、`HistoryWindowBanner.js` `187/350`、`PortfolioOptimizer.js` `675/1544`、`AssetSetupSection.js` `180/240`、`FrontierSection.js` `324/360`、`BacktestSection.js` `318/350`、`exportPortfolioReport.js` `157/170`、`strategyTranslations.js` `281/600`、`translations.js` `788/790` 零修改）
+  - `ruff check` & `ruff format --check`：109 个 Python 文件全部通过
+  - 后端 `pytest`：**500 passed**（含 `test_history_proxy.py` 10 项、`test_offline_etf.py` 2 项、`test_openapi_contract.py` 6 项）
+  - 前端 Jest：**9 suites, 84 passed**（含 `HistoryWindowBanner.test.js`、`DecisionWorkbench.test.js`、`PortfolioOptimizer.regression.test.js`）
+  - 前端生产构建：`npm run build` 编译成功
+  - Chromium E2E（`e2e/test_golden_journeys.py`）：**9 passed**（含 `test_e6_history_window_warning_and_proxy_backfill`，0 console error，0 裸 i18n 键）
+- **实库与独立反例闭合核验**：
+  - 独立 `@verifier` 首轮（面板 `8d7545bb-bb5d-4806-89bc-2e466aa23d41` `#14`）已独立确认 H3/H4/H5/H6 PASS 与 12 只实盘基金（截至 `2026-12-02`）实测结果：`012643 → 515080.SH` 离线复权价 54 个重叠月相关系数 `0.9974`、月 TE `0.39%`；`021189 → 159687.SZ` 离线二级市场价格相关系数 `0.5705`、月 TE `6.38%` 被门禁拒绝（新增 0 行并建议 `etf_nav`），`auto`/`etf_nav` 采用母 ETF 净值通过门禁（相关系数 `0.9875`、月 TE `0.78%`），12 基金公共样本由 `2024-05-31`（31 个已完成月末）延至 `2022-12-31`（48 个月），walk-forward 返回 `ok`，`/api/current_recommendation` 响应零字段差异。
+  - 首轮 4 项反例及回放裁剪 `has_proxied_history` 边角全部修复并经回归测试及 `@verifier` 复现脚本（`clipped.py`、`b5.py`、`choices.py`）实跑通过：
+    1. H1：`clipped.py` 与 `test_clipped_replay_after_fund_inception_clears_has_proxied_history` / `test_omitted_start_date_still_identifies_limiting_fund` 验证双窗口展示、省略 `start_date` 瓶颈识别及回放起点裁剪后 `has_proxied_history = False`。
+    2. H2：`choices.py` 与 `HistoryWindowBanner.test.js` 验证同月成立新基金均可看到较早老主基金 `990001`。
+    3. B5：`b5.py` 与 `test_exited_zero_exposure_proxy_does_not_taint_account_history` 验证已退出零暴露资产不污染账户级 `has_proxied_history`。
+    4. Layer A：`choices.py` 与 `HistoryWindowBanner.test.js` 验证 `overlap_quality_failed` 在中/英文页面与 HTML 导出全本地化，滚动回测区显式披露事后重叠期验证前提。
+  - 3 份原有未暂存根目录草稿删除（`ALGORITHM_DESIGN.md`、`EXPERT_REVIEW_BRIEF.md`、`EXPERT_REVIEW_RESPONSE.md`）全程保持未改动、未恢复。

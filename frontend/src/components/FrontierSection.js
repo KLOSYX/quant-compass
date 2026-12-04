@@ -6,6 +6,7 @@ import { useLanguage } from '../LanguageContext';
 import { formatPercentValue, formatRatio, getRecommendedFrontierPoint, getRecommendationEvidence } from '../portfolioViewUtils';
 import TargetChangePreview, { sameTargetWeights } from '../TargetChangePreview';
 import TargetAuditCard from './TargetAuditCard';
+import HistoryWindowBanner from './HistoryWindowBanner';
 import ManualTargetEditor from './ManualTargetEditor';
 import { chartPalette, chartText, chartTooltip } from './workbenchChartTheme';
 
@@ -99,7 +100,7 @@ function getFrontierOptions(analysisResult, selectedPoint, targetPreview, t) {
 export default function FrontierSection({
     analysisResult, selectedPoint, fundNames, loading, previousTarget, targetPreview, targetNotice,
     previewTarget, confirmTargetChange, cancelPreview, canUndoTarget, hasConfirmedTarget,
-    fundCodes, incompatible, onReview, onSubstituteChange, substitutes
+    fundCodes, incompatible, onReview, onSubstituteChange, substitutes, historyActions
 }) {
     const { t } = useLanguage();
     const recommendedPoint = getRecommendedFrontierPoint(analysisResult);
@@ -128,6 +129,7 @@ export default function FrontierSection({
                     <h3 id="frontier-heading" className="card-title"><TrendingUp size={20} className="card-icon" /> {t('step_2_title')}</h3>
                 </div>
 
+                <HistoryWindowBanner historyWindow={analysisResult?.history_window} {...historyActions} />
                 {incompatible && (
                     <div role="alert" className="recommendation-diagnostic diagnostic-warning">
                         <strong>{t('incompatible_saved_target')}</strong>

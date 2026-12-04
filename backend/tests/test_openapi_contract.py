@@ -73,7 +73,9 @@ def serialize(contract):
 
 
 @pytest.fixture
-def contract_client(monkeypatch):
+def contract_client(monkeypatch, tmp_path):
+    monkeypatch.setenv("QUANT_COMPASS_ETF_DB_PATH", str(tmp_path / "absent.sqlite3"))
+    monkeypatch.setenv("QUANT_COMPASS_ETF_ZIP_DIR", str(tmp_path))
     dates = pd.date_range("2023-01-31", periods=24, freq="ME")
     nav = pd.DataFrame(
         {
@@ -167,7 +169,11 @@ def observed_success_fields(client):
         "/api/fund_names": {"standard": funds},
     }
 
-    observed = {}
+    catalog = client.get("/api/offline_etfs")
+    assert catalog.status_code == 200
+    observed = {
+        "/api/offline_etfs": {"missing_catalog": response_field_types(catalog.json())}
+    }
     for path, scenarios in cases.items():
         observed[path] = {}
         for scenario, request in scenarios.items():
@@ -296,6 +302,8 @@ def test_agent_openapi_surface_and_discriminated_stream():
     }
     assert agent == {
         "/api/agent/status": {"get"},
+        "/api/agent/settings": {"put"},
+        "/api/agent/test": {"post"},
         "/api/agent/chat": {"post"},
         "/api/agent/sessions/{session_id}/cancel": {"post"},
         "/api/agent/sessions/{session_id}": {"delete"},

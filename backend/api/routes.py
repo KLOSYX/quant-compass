@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from api.recommendation_summary import recommendation_response_fields
 from api.models import (
@@ -59,6 +59,12 @@ from core.frontier import (
     evaluate_covariance_shrinkage_ablation,
 )
 from core.market_data import build_market_snapshot
+from core.history_proxy import (
+    align_research_opening_month,
+    apply_replay_window_to_summary,
+    build_history_window_summary,
+)
+from core.offline_etf import get_offline_etf_metadata, search_offline_etfs
 from core.portfolio import (
     append_fee_warnings,
     decompose_selected_weights,
@@ -79,6 +85,63 @@ from core.strategy import (
 from core.walk_forward import evaluate_executable_walk_forward
 
 router = APIRouter()
+
+
+@router.get("/offline_etfs")
+def offline_etfs(q: str = "", limit: int = Query(20, ge=1, le=100)):
+    return {
+        "catalog": get_offline_etf_metadata(),
+        "items": search_offline_etfs(q, limit),
+    }
+
+
+def _append_history_warnings(warnings, window):
+    if window["needs_attention"]:
+        codes = ", ".join(f["code"] for f in window["limiting_funds"])
+        message = f"共同历史样本为 {window['common_months']} 个月。"
+        if codes:
+            message += f"受 {codes} 的可用历史限制，窗口缩短 {window['truncated_months']} 个月。"
+        warnings.append(message)
+    if window["has_proxied_history"]:
+        warnings.append(
+            "成立前区间使用事后重叠期验证的代理历史，包括滚动回测；该区间属于模拟历史。"
+        )
+
+
+def _load_research_data(request, anchors, *, append_warnings=True, account_codes=None):
+    unknown = request.history_proxies.keys() - set(request.fund_codes)
+    if unknown:
+        raise ValueError(
+            "history_proxies contains codes outside fund_codes: "
+            + ", ".join(sorted(unknown))
+        )
+    options = {}
+    if request.history_proxies:
+        options["history_proxies"] = {
+            code: spec.model_dump() for code, spec in request.history_proxies.items()
+        }
+    if set(request.fund_codes) - set(anchors):
+        options["align_codes"] = anchors
+    frame, names, warnings = get_fund_data(
+        request.fund_codes,
+        request.start_date,
+        request.end_date,
+        request.risk_free_rate,
+        **options,
+    )
+    align_research_opening_month(frame)
+    window = build_history_window_summary(
+        frame,
+        names,
+        request.start_date,
+        request.end_date,
+        anchors,
+        request.asset_categories,
+        account_codes=account_codes,
+    )
+    if append_warnings:
+        _append_history_warnings(warnings, window)
+    return frame, names, warnings, window
 
 
 def _shanghai_timezone():
@@ -220,15 +283,8 @@ async def analyze_portfolio(request: AnalysisRequest):
             )
         )
         strategic = strategic_fund_codes(universe, request.substitute_for)
-        alignment = (
-            {"align_codes": strategic} if len(strategic) != len(universe) else {}
-        )
-        fund_df, fund_names, warnings = get_fund_data(
-            request.fund_codes,
-            request.start_date,
-            request.end_date,
-            request.risk_free_rate,
-            **alignment,
+        fund_df, fund_names, warnings, history_window = _load_research_data(
+            request, strategic
         )
         daily_nav = fund_df.attrs.get("daily_nav")
         append_fee_warnings(
@@ -289,6 +345,7 @@ async def analyze_portfolio(request: AnalysisRequest):
             )
             return {
                 "analysis_status": "target_only_fallback",
+                "history_window": history_window,
                 "target_candidates": None,
                 "duplicate_exposure_warnings": [],
                 "fallback_message": message,
@@ -486,6 +543,7 @@ async def analyze_portfolio(request: AnalysisRequest):
 
         return {
             "target_candidates": target_candidates,
+            "history_window": history_window,
             "duplicate_exposure_warnings": duplicate_warnings,
             "efficient_frontier": efficient_frontier_points,
             "strategy_frontier": strategy_frontier_points,
@@ -1067,28 +1125,26 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
                 and float(request.weights.get(code, 0.0)) <= 1e-12
             )
         ]
-        if align_codes != list(request.fund_codes) and (
-            align_codes or request.risk_free_rate is not None
-        ):
-            fund_df, _, _ = get_fund_data(
-                request.fund_codes,
-                request.start_date,
-                request.end_date,
-                request.risk_free_rate,
-                align_codes=align_codes,
+        universe = list(
+            dict.fromkeys(
+                [
+                    *request.fund_codes,
+                    *(["RiskFree"] if request.risk_free_rate is not None else []),
+                ]
             )
-        else:
-            fund_df, _, _ = get_fund_data(
-                request.fund_codes,
-                request.start_date,
-                request.end_date,
-                request.risk_free_rate,
-            )
+        )
+        strategic = strategic_fund_codes(universe, request.substitute_for)
+        anchors = [
+            code for code in strategic if code in align_codes or code == "RiskFree"
+        ]
+        fund_df, fund_names, data_warnings, history_window = _load_research_data(
+            request, anchors, append_warnings=False
+        )
         daily_nav = fund_df.attrs.get("daily_nav")
         daily_total_return_nav = fund_df.attrs.get("daily_total_return")
-        fund_df, _ = ensure_risk_free_column(
+        fund_df, fund_names = ensure_risk_free_column(
             fund_df,
-            {},
+            fund_names,
             weights_dict=request.weights,
             holdings_dict=request.initial_holdings,
         )
@@ -1107,6 +1163,37 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
             )
         ]
         participating_set = set(participating_codes)
+        account_active = [c for c in participating_codes if c != "RiskFree"]
+        history_window = build_history_window_summary(
+            fund_df,
+            fund_names,
+            request.start_date,
+            request.end_date,
+            anchors,
+            request.asset_categories,
+            account_codes=account_active,
+        )
+        # Keep the strategic sample intact. Account replay also values the user's
+        # initial holdings and may actually buy substitutes, which requires quotes.
+        executable_substitutes = participating_set.intersection(request.substitute_for)
+        if executable_substitutes:
+            replay_frame = fund_df.dropna(subset=sorted(executable_substitutes))
+            if replay_frame.empty:
+                raise ValueError("指定回测区间内没有所有可执行替代标的均有净值的月份。")
+            if len(replay_frame) < len(fund_df):
+                fund_df = replay_frame
+                history_window = apply_replay_window_to_summary(
+                    history_window,
+                    fund_df,
+                    executable_substitutes,
+                    fund_names,
+                    account_codes=account_active,
+                )
+                data_warnings.append(
+                    f"主标的研究窗口从 {history_window['actual_start_date']} 起；"
+                    f"账户回放需要替代标的报价，从 {fund_df.index[0]:%Y-%m-%d} 起。"
+                )
+        _append_history_warnings(data_warnings, history_window)
         account_actions = tuple(
             action
             for action in fund_df.attrs.get("corporate_actions", ())
@@ -1228,11 +1315,12 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
 
         return {
             "lump_sum": lump_sum_results,
+            "history_window": history_window,
             "dca": dca_results,
             "fixed_target": fixed_target_results,
             "asset_categories": asset_categories,
             "walk_forward": walk_forward,
-            "warnings": quality_warnings,
+            "warnings": [*data_warnings, *quality_warnings],
         }
     except HTTPException:
         raise

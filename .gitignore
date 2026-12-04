@@ -28,6 +28,7 @@ yarn-error.log
 # Generated Assets
 backend/static/
 backend/data/*.sqlite3
+backend/data/agent_settings.json
 /quant-compass-investment-plan-*.html
 .codex
 

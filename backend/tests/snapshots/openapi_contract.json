@@ -61,6 +61,32 @@
         "title": "AgentError",
         "type": "object"
       },
+      "AgentSettingsUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "default_provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "gemini",
+                  "openai"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Provider"
+          },
+          "providers": {
+            "$ref": "#/components/schemas/ProvidersSettingsPatch",
+            "default": {}
+          }
+        },
+        "title": "AgentSettingsUpdate",
+        "type": "object"
+      },
       "AgentStatus": {
         "additionalProperties": false,
         "properties": {
@@ -72,8 +98,8 @@
             "anyOf": [
               {
                 "enum": [
-                  "openai",
-                  "gemini"
+                  "gemini",
+                  "openai"
                 ],
                 "type": "string"
               },
@@ -116,6 +142,72 @@
           "retention"
         ],
         "title": "AgentStatus",
+        "type": "object"
+      },
+      "AgentTestRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "default": "gemini",
+            "enum": [
+              "gemini",
+              "openai"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "title": "AgentTestRequest",
+        "type": "object"
+      },
+      "AgentTestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "provider": {
+            "enum": [
+              "gemini",
+              "openai"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "provider",
+          "detail"
+        ],
+        "title": "AgentTestResult",
         "type": "object"
       },
       "Analysis": {
@@ -272,6 +364,13 @@
             },
             "default": {},
             "title": "Fund Investment Limits",
+            "type": "object"
+          },
+          "history_proxies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/HistoryProxySpec"
+            },
+            "title": "History Proxies",
             "type": "object"
           },
           "include_strategy_frontier": {
@@ -879,6 +978,13 @@
             "title": "Fund Investment Limits",
             "type": "object"
           },
+          "history_proxies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/HistoryProxySpec"
+            },
+            "title": "History Proxies",
+            "type": "object"
+          },
           "max_drawdown_limit": {
             "default": 0.2,
             "title": "Max Drawdown Limit",
@@ -1203,6 +1309,31 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HistoryProxySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "proxy_code": {
+            "pattern": "^\\d{6}(?:\\.(?:SH|SZ))?$",
+            "title": "Proxy Code",
+            "type": "string"
+          },
+          "source": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "etf_nav",
+              "offline_etf_price"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proxy_code"
+        ],
+        "title": "HistoryProxySpec",
+        "type": "object"
+      },
       "Plan": {
         "additionalProperties": false,
         "properties": {
@@ -1246,12 +1377,108 @@
         "title": "Plan",
         "type": "object"
       },
+      "ProviderSettingsPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "maxLength": 320,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "clear_api_key": {
+            "default": false,
+            "title": "Clear Api Key",
+            "type": "boolean"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "use_system_proxy": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Use System Proxy"
+          }
+        },
+        "title": "ProviderSettingsPatch",
+        "type": "object"
+      },
       "ProviderStatus": {
         "additionalProperties": false,
         "properties": {
+          "api_key_masked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Masked"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
           "configured": {
             "title": "Configured",
             "type": "boolean"
+          },
+          "default_model": {
+            "default": "",
+            "title": "Default Model",
+            "type": "string"
+          },
+          "key_source": {
+            "default": "none",
+            "enum": [
+              "local",
+              "env",
+              "none"
+            ],
+            "title": "Key Source",
+            "type": "string"
           },
           "model": {
             "anyOf": [
@@ -1271,6 +1498,11 @@
             ],
             "title": "Retention",
             "type": "string"
+          },
+          "use_system_proxy": {
+            "default": false,
+            "title": "Use System Proxy",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1296,6 +1528,33 @@
           "gemini"
         ],
         "title": "Providers",
+        "type": "object"
+      },
+      "ProvidersSettingsPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "gemini": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderSettingsPatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "openai": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderSettingsPatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ProvidersSettingsPatch",
         "type": "object"
       },
       "RecoverMessage": {
@@ -1503,6 +1762,13 @@
             },
             "default": {},
             "title": "Fund Investment Limits",
+            "type": "object"
+          },
+          "history_proxies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/HistoryProxySpec"
+            },
+            "title": "History Proxies",
             "type": "object"
           },
           "include_walk_forward": {
@@ -1852,6 +2118,32 @@
         "fallback_target.weights.{fund_code}": "number",
         "fund_names": "object",
         "fund_names.{fund_code}": "string",
+        "history_window": "object",
+        "history_window.actual_end_date": "string",
+        "history_window.actual_start_date": "string",
+        "history_window.common_months": "number",
+        "history_window.fund_real_starts": "object",
+        "history_window.has_proxied_history": "boolean",
+        "history_window.is_truncated": "boolean",
+        "history_window.limiting_funds": "array",
+        "history_window.needs_attention": "boolean",
+        "history_window.offline_etf_catalog": "object",
+        "history_window.offline_etf_catalog.available": "boolean",
+        "history_window.offline_etf_catalog.codes": "number",
+        "history_window.offline_etf_catalog.first_price_date": "null",
+        "history_window.offline_etf_catalog.latest_price_date": "null",
+        "history_window.offline_etf_catalog.mapping_codes": "number",
+        "history_window.offline_etf_catalog.zip_updates_detected": "boolean",
+        "history_window.proxy_splices": "array",
+        "history_window.replay_end_date": "string",
+        "history_window.replay_limiting_funds": "array",
+        "history_window.replay_months": "number",
+        "history_window.replay_start_date": "string",
+        "history_window.replay_truncated": "boolean",
+        "history_window.requested_end_date": "string",
+        "history_window.requested_start_date": "string",
+        "history_window.short_sample_level": "string",
+        "history_window.truncated_months": "number",
         "recommended_point_index": "null",
         "recommended_point_selection": "null",
         "return_quality": "object",
@@ -1977,6 +2269,32 @@
         "efficient_frontier[].weights.{fund_code}": "number",
         "fund_names": "object",
         "fund_names.{fund_code}": "string",
+        "history_window": "object",
+        "history_window.actual_end_date": "string",
+        "history_window.actual_start_date": "string",
+        "history_window.common_months": "number",
+        "history_window.fund_real_starts": "object",
+        "history_window.has_proxied_history": "boolean",
+        "history_window.is_truncated": "boolean",
+        "history_window.limiting_funds": "array",
+        "history_window.needs_attention": "boolean",
+        "history_window.offline_etf_catalog": "object",
+        "history_window.offline_etf_catalog.available": "boolean",
+        "history_window.offline_etf_catalog.codes": "number",
+        "history_window.offline_etf_catalog.first_price_date": "null",
+        "history_window.offline_etf_catalog.latest_price_date": "null",
+        "history_window.offline_etf_catalog.mapping_codes": "number",
+        "history_window.offline_etf_catalog.zip_updates_detected": "boolean",
+        "history_window.proxy_splices": "array",
+        "history_window.replay_end_date": "string",
+        "history_window.replay_limiting_funds": "array",
+        "history_window.replay_months": "number",
+        "history_window.replay_start_date": "string",
+        "history_window.replay_truncated": "boolean",
+        "history_window.requested_end_date": "string",
+        "history_window.requested_start_date": "string",
+        "history_window.short_sample_level": "string",
+        "history_window.truncated_months": "number",
         "recommended_point_index": "number",
         "recommended_point_selection": "object",
         "recommended_point_selection.annual_risk_free_rate": "number",
@@ -2391,6 +2709,32 @@
         "fixed_target.unit_nav_history": "object",
         "fixed_target.unit_nav_history.{month}": "number",
         "fixed_target.xirr": "number",
+        "history_window": "object",
+        "history_window.actual_end_date": "string",
+        "history_window.actual_start_date": "string",
+        "history_window.common_months": "number",
+        "history_window.fund_real_starts": "object",
+        "history_window.has_proxied_history": "boolean",
+        "history_window.is_truncated": "boolean",
+        "history_window.limiting_funds": "array",
+        "history_window.needs_attention": "boolean",
+        "history_window.offline_etf_catalog": "object",
+        "history_window.offline_etf_catalog.available": "boolean",
+        "history_window.offline_etf_catalog.codes": "number",
+        "history_window.offline_etf_catalog.first_price_date": "null",
+        "history_window.offline_etf_catalog.latest_price_date": "null",
+        "history_window.offline_etf_catalog.mapping_codes": "number",
+        "history_window.offline_etf_catalog.zip_updates_detected": "boolean",
+        "history_window.proxy_splices": "array",
+        "history_window.replay_end_date": "string",
+        "history_window.replay_limiting_funds": "array",
+        "history_window.replay_months": "number",
+        "history_window.replay_start_date": "string",
+        "history_window.replay_truncated": "boolean",
+        "history_window.requested_end_date": "string",
+        "history_window.requested_start_date": "string",
+        "history_window.short_sample_level": "string",
+        "history_window.truncated_months": "number",
         "lump_sum": "object",
         "lump_sum.allocation_signal": "string",
         "lump_sum.annualized_return": "number",
@@ -2488,7 +2832,8 @@
         "lump_sum.unit_nav_history.{month}": "number",
         "lump_sum.xirr": "number",
         "walk_forward": "null",
-        "warnings": "array"
+        "warnings": "array",
+        "warnings[]": "string"
       }
     },
     "/api/current_recommendation": {
@@ -2802,6 +3147,18 @@
       "standard": {
         "fund_names": "object",
         "fund_names.{fund_code}": "string"
+      }
+    },
+    "/api/offline_etfs": {
+      "missing_catalog": {
+        "catalog": "object",
+        "catalog.available": "boolean",
+        "catalog.codes": "number",
+        "catalog.first_price_date": "null",
+        "catalog.latest_price_date": "null",
+        "catalog.mapping_codes": "number",
+        "catalog.zip_updates_detected": "boolean",
+        "items": "array"
       }
     }
   },
@@ -3292,6 +3649,143 @@
         }
       }
     },
+    "/api/agent/settings": {
+      "put": {
+        "operationId": "save_agent_settings_api_agent_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        }
+      }
+    },
     "/api/agent/status": {
       "get": {
         "operationId": "status_api_agent_status_get",
@@ -3301,6 +3795,143 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AgentStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentError"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        }
+      }
+    },
+    "/api/agent/test": {
+      "post": {
+        "operationId": "test_agent_connection_api_agent_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTestResult"
                 }
               }
             },
@@ -3537,6 +4168,55 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        }
+      }
+    },
+    "/api/offline_etfs": {
+      "get": {
+        "operationId": "offline_etfs_api_offline_etfs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

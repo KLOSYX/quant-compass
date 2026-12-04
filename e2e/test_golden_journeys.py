@@ -80,10 +80,9 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
     page.locator("#fundCodeInput").fill("900001")
     page.locator(".agent-fab").click()
     dialog = page.get_by_role("dialog")
+    expect(dialog.locator(".agent-compose input[type='checkbox']")).to_have_count(0)
     provider = dialog.get_by_role("combobox").first
     expect(provider).to_have_value("gemini")
-    checkbox = dialog.get_by_role("checkbox")
-    checkbox.check()
     dialog.get_by_role("textbox").fill("synthetic question")
     with page.expect_request(lambda req: req.url.endswith("/api/agent/chat")) as posted:
         dialog.locator("button[type=submit]").click()
@@ -96,7 +95,6 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
         try:
             other.goto(server_url)
             other.locator(".agent-fab").click()
-            expect(other.get_by_role("checkbox")).not_to_be_checked()
             second = {
                 **posted.value.post_data_json,
                 "provider": "openai",
@@ -110,7 +108,6 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
             page.reload()
             page.locator("#fundCodeInput").fill("900001")
             page.locator(".agent-fab").click()
-            expect(checkbox).not_to_be_checked()
             with page.expect_request(
                 lambda req: req.url.endswith("/api/agent/chat")
             ) as recovery:
@@ -121,11 +118,9 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
             other.close()
     expect(dialog.get_by_text("Synthetic Google reply")).to_be_visible()
     provider.select_option("openai")
-    expect(checkbox).not_to_be_checked()
     expect(dialog.get_by_text("Synthetic Google reply")).to_have_count(0)
     provider.select_option("gemini")
     expect(dialog.get_by_text("Synthetic Google reply")).to_be_visible()
-    expect(checkbox).not_to_be_checked()
     dialog.get_by_role(
         "button", name="清空对话" if language == "zh" else "Clear conversation"
     ).click()
@@ -453,6 +448,7 @@ def assert_no_i18n_keys(text):
         "candidate_",
         "stress_",
         "audit_",
+        "history_",
     )
     visible_tokens = set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", text))
     leaked = sorted(
@@ -461,6 +457,8 @@ def assert_no_i18n_keys(text):
         if token in keys or token.startswith(dynamic_prefixes)
     )
     assert leaked == [], f"Bare i18n keys: {leaked}"
+    agent_leaked = sorted(set(re.findall(r"\bagent_[a-z0-9_]+\b", text)))
+    assert agent_leaked == [], f"Bare agent i18n keys: {agent_leaked}"
 
 
 def test_e4_bilingual_report_export(page, tmp_path):
@@ -574,3 +572,210 @@ def test_agent_drawer_global_access_stale_plan_and_keyboard(page):
     page.get_by_role("button", name="Workbench assistant").click()
     expect(page.get_by_text("This plan is stale.", exact=False)).to_be_visible()
     expect(page.get_by_role("button", name="Close assistant")).to_be_focused()
+
+    # Verify dark theme, wide toggle, and local Gemini-default settings save + clear roundtrip.
+    agent_dialog = page.locator("#workbench-agent")
+    bg = agent_dialog.evaluate("el => getComputedStyle(el).backgroundColor")
+    assert bg == "rgb(23, 25, 22)"
+    drawer_box_std = agent_dialog.bounding_box()["width"]
+    agent_dialog.get_by_role("button", name="Wide view").click()
+    page.wait_for_timeout(250)
+    drawer_box_wide = agent_dialog.bounding_box()["width"]
+    assert drawer_box_wide > drawer_box_std + 100
+    agent_dialog.get_by_role("button", name="Standard view").click()
+    agent_dialog.get_by_role("button", name="Settings", exact=True).click()
+    agent_dialog.locator("#agent-api-key").fill("AIzaSyntheticE2EKey9999")
+    agent_dialog.get_by_role("button", name="Save settings").click()
+    expect(agent_dialog.get_by_text("AIza••••9999")).to_be_visible()
+    agent_dialog.get_by_role("button", name="Clear saved key").click()
+    agent_dialog.get_by_role("button", name="Save settings").click()
+    expect(agent_dialog.get_by_text("Source: not set")).to_be_visible()
+    assert_no_i18n_keys(agent_dialog.inner_text())
+    page.keyboard.press("Escape")
+
+
+def test_e6_history_window_warning_and_proxy_backfill(
+    page, server_url, monkeypatch, tmp_path
+):
+    import sqlite3
+    import numpy as np
+    import pandas as pd
+    from core import data, offline_etf
+    from core.domain import ReturnQuality
+    from server_fixture import offline_navs
+
+    assert server_url
+    base_navs = offline_navs()
+    parent_series = base_navs["990001"].copy() * 1.0005
+    # Newly-established QDII feeder starting 2024-05-21 (< 24 months before 2025-12-31).
+    feeder_dates = parent_series.index[
+        parent_series.index >= pd.Timestamp("2024-05-21")
+    ]
+    feeder_series = (
+        parent_series.loc[feeder_dates] / parent_series.loc[feeder_dates[0]]
+    ).rename("990004")
+
+    # Offline catalog ETF 159999.SZ with distorted secondary-market price (tests auto fallback to etf_nav).
+    etf_db = tmp_path / "offline_etf.sqlite3"
+    rng = np.random.default_rng(7)
+    distorted_px = parent_series.values * (
+        1.0
+        + 0.15 * np.sin(np.arange(len(parent_series)) / 5.0)
+        + rng.normal(0, 0.04, len(parent_series))
+    )
+    with sqlite3.connect(etf_db) as conn:
+        conn.execute(
+            "create table prices(code text not null, date text not null, open real, high real, low real, close real, volume real, amount real, upper_limit real, lower_limit real, previous_close real, vendor_factor real)"
+        )
+        conn.execute(
+            "create table mapping(代码 text primary key, 名称 text, 上市日期 text, 退市日期 text, 更新时间 text)"
+        )
+        conn.execute("create table metadata(payload text not null)")
+        conn.execute(
+            "insert into mapping values(?,?,?,?,?)",
+            (
+                "159999.SZ",
+                "离线亚太精选ETF(QDII)",
+                "2020-01-02",
+                "2200-01-01",
+                "2025-12-31",
+            ),
+        )
+        rows = [
+            (
+                "159999.SZ",
+                dt.strftime("%Y-%m-%d"),
+                float(px),
+                float(px),
+                float(px),
+                float(px),
+                1000.0,
+                1000.0,
+                float(px) * 1.1,
+                float(px) * 0.9,
+                float(px),
+                1.0,
+            )
+            for dt, px in zip(parent_series.index, distorted_px, strict=True)
+        ]
+        conn.executemany("insert into prices values(?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        conn.execute(
+            "insert into metadata values(?)",
+            (
+                '{"first_price_date":"2016-12-01","latest_price_date":"2025-12-31","codes":1,"mapping_codes":1}',
+            ),
+        )
+
+    monkeypatch.setenv("QUANT_COMPASS_ETF_DB_PATH", str(etf_db))
+    offline_etf._catalog.cache_clear()
+    offline_etf._metadata.cache_clear()
+
+    extended_names = {
+        **FUND_NAMES,
+        "990004": "离线亚太精选ETF联接(QDII)A",
+        "159999": "离线亚太精选ETF(QDII)",
+    }
+    extended_list = pd.DataFrame(
+        {
+            "基金简称": list(extended_names.values()),
+            "基金类型": ["股票型", "债券型", "货币型", "指数型-海外股票", "ETF"],
+        },
+        index=pd.Index(extended_names, name="基金代码"),
+    )
+    all_navs = {
+        **base_navs,
+        "990004": feeder_series,
+        "159999": parent_series.rename("159999"),
+    }
+
+    def patched_nav(code, _fund_type):
+        nav = all_navs[code].copy()
+        nav.attrs["return_quality"] = ReturnQuality(
+            status="verified",
+            corporate_action_coverage_complete=True,
+            reconciliation_tolerance=0.0,
+            availability_quality="observed",
+        )
+        nav.attrs["total_return_reconciled"] = True
+        nav.attrs["corporate_actions"] = ()
+        return nav
+
+    monkeypatch.setattr(data, "_get_fund_list", lambda: extended_list)
+    monkeypatch.setattr(data, "_get_fund_nav", patched_nav)
+
+    try:
+        page.goto("/")
+        categories = {**FUND_CATEGORIES, "990004": "equity"}
+        for code, category in categories.items():
+            page.locator("#fundCodeInput").fill(code)
+            page.get_by_role("button", name="添加", exact=True).click()
+            row = asset_row(page, code)
+            expect(row.locator(".asset-name")).to_have_attribute(
+                "title", extended_names[code]
+            )
+            row.locator("select").first.select_option(category)
+
+        initial = analyze(page, start="2020-01-01")
+        assert initial["history_window"]["is_truncated"] is True
+        assert initial["history_window"]["common_months"] < 24
+
+        banner = page.locator("#step-frontier").get_by_role(
+            "region", name="共同历史窗口"
+        )
+        expect(banner).to_be_visible()
+        assert banner.evaluate("el => el.closest('details') === null")
+        expect(banner).to_contain_text("990004")
+        expect(banner).to_contain_text("2024-05-21")
+        expect(banner).to_contain_text("保留纯真实净值短窗")
+
+        with page.expect_response(
+            lambda resp: resp.url == f"{server_url}/api/analyze"
+            and resp.request.method == "POST",
+            timeout=45_000,
+        ) as rebound:
+            banner.get_by_role("button", name=re.compile(r"159999\.SZ")).click()
+        assert rebound.value.ok
+        rebound_json = rebound.value.json()
+        assert rebound_json["history_window"]["has_proxied_history"] is True
+        assert rebound_json["history_window"]["common_months"] > 60
+        assert (
+            page.evaluate(
+                "JSON.parse(localStorage.getItem('fundHistoryProxies'))['990004'].proxy_code"
+            )
+            == "159999.SZ"
+        )
+
+        expect(banner).to_contain_text("已回填")
+        expect(banner).to_contain_text("母 ETF 官方净值")
+
+        page.get_by_role("button", name="确认切换目标").click()
+        holdings = {code: 1000 for code in categories}
+        fill_account(page, holdings, cash=300, contribution=2000)
+        with page.expect_response(
+            lambda resp: resp.url == f"{server_url}/api/backtest_strategies"
+            and resp.request.method == "POST",
+            timeout=45_000,
+        ) as bt_resp:
+            submitted_rec, _ = recommend(page)
+        assert bt_resp.value.ok
+        assert (
+            bt_resp.value.request.post_data_json["history_proxies"]["990004"][
+                "proxy_code"
+            ]
+            == "159999.SZ"
+        )
+        assert submitted_rec.get("history_proxies", {}) == {}
+
+        bt_banner = page.locator(".history-window").last
+        expect(bt_banner).to_be_visible()
+        expect(bt_banner).to_contain_text("已回填")
+        assert_no_i18n_keys(page.locator("main").inner_text())
+
+        page.locator(".language-button").click()
+        expect(
+            page.get_by_role("region", name="Common history window").first
+        ).to_be_visible()
+        assert_no_i18n_keys(page.locator("main").inner_text())
+    finally:
+        offline_etf._catalog.cache_clear()
+        offline_etf._metadata.cache_clear()

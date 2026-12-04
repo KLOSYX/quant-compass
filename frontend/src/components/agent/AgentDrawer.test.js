@@ -39,11 +39,11 @@ async function open(props = workbench) {
 }
 function submit(message) {
     fireEvent.change(screen.getByRole('textbox'), {target: {value: message}});
-    fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('Send'));
 }
 beforeEach(() => {
     sessionStorage.clear();
+    localStorage.clear();
     localStorage.setItem('appLanguage', 'en');
     global.TextDecoder = TextDecoder;
     global.crypto = {randomUUID: () => request};
@@ -51,15 +51,24 @@ beforeEach(() => {
 });
 afterEach(() => { delete global.fetch; });
 
-test('stage-aware prompts require consent and submission; Escape restores focus even offline', async () => {
-    global.fetch.mockResolvedValue(asJson({enabled: true, configured: false}));
+test('stage-aware prompts work without per-message checkbox; Escape restores focus even offline', async () => {
+    global.fetch.mockResolvedValue(asJson({
+        enabled: true,
+        default_provider: null,
+        providers: {
+            gemini: {configured: false, model: null, default_model: 'gemini-2.5-flash', key_source: 'none'},
+            openai: {configured: false, model: null, default_model: 'gpt-4.1-mini', key_source: 'none'}
+        }
+    }));
     await open();
     expect(button('Close assistant')).toHaveFocus();
-    fireEvent.change(screen.getByRole('combobox'), {target: {value: 'frontier'}});
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', {name: 'Question context'}), {target: {value: 'frontier'}});
     fireEvent.click(button(/Which weights/));
     expect(screen.getByRole('textbox').value).toMatch(/Which weights/);
     expect(button('Send')).toBeDisabled();
     expect(screen.getByText(/not configured/)).toBeVisible();
+    expect(button('Configure API')).toBeVisible();
     expect(fetch).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(screen.getByRole('textbox'), {key: 'Escape'});
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -152,7 +161,7 @@ test('Chinese and English labels have the same keys and substitutions', () => {
     }
 });
 
-test('provider switch clears consent and draft, isolates history, and validates the SSE recipient', async () => {
+test('provider switch clears draft, isolates history, and validates the SSE recipient', async () => {
     const both = asJson({enabled: true, default_provider: 'gemini', providers: {
         openai: {configured: true, model: 'oa'}, gemini: {configured: true, model: 'gm'}
     }});
@@ -161,7 +170,7 @@ test('provider switch clears consent and draft, isolates history, and validates 
     await open();
     const selector = screen.getByRole('combobox', {name: 'Cloud provider'});
     expect(selector.value).toBe('gemini');
-    expect(screen.getByText(/Google stores interactions/)).toBeVisible();
+    expect(screen.getByText(/Google stores interactions/)).toBeInTheDocument();
     submit('For Google');
     await screen.findByText('Gemini only');
     expect(JSON.parse(fetch.mock.calls[1][1].body).provider).toBe('gemini');
@@ -169,11 +178,9 @@ test('provider switch clears consent and draft, isolates history, and validates 
     fireEvent.change(selector,{target:{value:'openai'}});
     expect(screen.queryByText('Gemini only')).toBeNull();
     expect(screen.getByRole('textbox')).toHaveValue('');
-    expect(screen.getByRole('checkbox')).not.toBeChecked();
-    expect(screen.getByText(/OpenAI hosts and stores/)).toBeVisible();
+    expect(screen.getByText(/OpenAI hosts and stores/)).toBeInTheDocument();
     fireEvent.change(selector,{target:{value:'gemini'}});
     expect(screen.getByText('Gemini only')).toBeVisible();
-    expect(screen.getByRole('checkbox')).not.toBeChecked();
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(savedConversation('gemini').session).toBe(session);
     expect(savedConversation('openai').session).toBeNull();
@@ -194,8 +201,59 @@ test('legacy pointers migrate to OpenAI and an outstanding turn pins the recipie
     expect(savedConversation('openai')).toEqual({session,pending:request});
     expect(savedConversation('gemini')).toEqual({session:null,pending:null});
     expect(sessionStorage.getItem('quantCompass.agent.pending')).toBeNull();
-    expect(screen.getByRole('checkbox')).not.toBeChecked();
     expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test('settings panel saves local API key with mask, tests connection, and supports wide toggle & Enter send', async () => {
+    const unconfigured = {
+        enabled: true,
+        default_provider: null,
+        providers: {
+            gemini: {configured: false, model: null, default_model: 'gemini-2.5-flash', key_source: 'none', base_url: null, use_system_proxy: false},
+            openai: {configured: false, model: null, default_model: 'gpt-4.1-mini', key_source: 'none', base_url: null, use_system_proxy: false}
+        }
+    };
+    const configured = {
+        enabled: true,
+        default_provider: 'gemini',
+        providers: {
+            gemini: {configured: true, model: 'gemini-2.5-flash', default_model: 'gemini-2.5-flash', key_source: 'local', api_key_masked: 'AIza••••9876', base_url: 'https://proxy.example.com', use_system_proxy: true},
+            openai: unconfigured.providers.openai
+        }
+    };
+    global.fetch
+        .mockResolvedValueOnce(asJson(unconfigured))
+        .mockResolvedValueOnce(asJson(configured))
+        .mockResolvedValueOnce(asJson({ok: true, provider: 'gemini', model: 'gemini-2.5-flash', latency_ms: 42, detail: 'ok'}))
+        .mockResolvedValueOnce(chunks(first('send').replace('"mode":"send"', '"mode":"send","provider":"gemini"') + text(2, 'replace', 'Ready reply') + end(3)));
+
+    await open();
+    const drawer = screen.getByRole('dialog');
+    expect(drawer).not.toHaveClass('is-wide');
+    fireEvent.click(button('Wide view'));
+    expect(drawer).toHaveClass('is-wide');
+    expect(localStorage.getItem('quantCompass.agent.wide')).toBe('true');
+
+    fireEvent.click(button('Configure API'));
+    fireEvent.change(screen.getByLabelText('API Key'), {target: {value: 'AIzaTestKey9876'}});
+    fireEvent.change(screen.getByLabelText(/Custom Base URL/), {target: {value: 'https://proxy.example.com'}});
+    fireEvent.click(screen.getByRole('checkbox', {name: /Use system/}));
+    fireEvent.click(button('Test connection'));
+
+    expect(await screen.findByText(/Connected · gemini-2\.5-flash \(42 ms\)/)).toBeVisible();
+    const putPayload = JSON.parse(fetch.mock.calls[1][1].body);
+    expect(putPayload.default_provider).toBe('gemini');
+    expect(putPayload.providers.gemini.api_key).toBe('AIzaTestKey9876');
+    expect(putPayload.providers.gemini.use_system_proxy).toBe(true);
+    expect(screen.getByText(/AIza••••9876/)).toBeVisible();
+
+    fireEvent.click(button('Chat'));
+    const textbox = screen.getByRole('textbox');
+    fireEvent.change(textbox, {target: {value: 'Line 1'}});
+    fireEvent.keyDown(textbox, {key: 'Enter', shiftKey: true});
+    expect(fetch).toHaveBeenCalledTimes(3);
+    fireEvent.keyDown(textbox, {key: 'Enter'});
+    expect(await screen.findByText('Ready reply')).toBeVisible();
 });
 
 test('a queued stop for a rejected request cannot cancel its successor', async () => {

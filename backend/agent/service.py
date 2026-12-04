@@ -4,11 +4,14 @@ import asyncio
 import hashlib
 import hmac
 import secrets
+from time import monotonic
+
+import httpx
 
 from agent.bridge import AgentBridge
 from agent.config import AgentConfig
 from agent.gemini_bridge import GeminiBridge
-from agent.gemini_interactions import GeminiSession
+from agent.gemini_interactions import HOST as GEMINI_HOST, GeminiSession
 from agent.turn import BridgeError, ManagedSession, TERMINAL_STATES
 from agent.tools import encode_json
 
@@ -77,6 +80,86 @@ class AgentService:
         self.bridge = self.gemini_bridge = None
         self.by_owner.clear()
         self._requests.clear()
+
+    async def reset_bridges(self):
+        if any(
+            s.active or s.deleting or s.delete_attempted for s in self.by_owner.values()
+        ):
+            raise BridgeError(
+                "TURN_ACTIVE",
+                "Finish active or pending turns before updating settings.",
+            )
+        for bridge in self._owned:
+            await bridge.close()
+        self._owned.clear()
+        self.bridge = self.gemini_bridge = None
+
+    async def test_connection(self, provider: str, *, transport=None) -> dict:
+        config = AgentConfig.from_environment(provider)
+        if not config.configured:
+            return dict(
+                ok=False,
+                provider=provider,
+                model=config.model,
+                latency_ms=None,
+                detail="not_configured",
+            )
+        started = monotonic()
+        if provider == "gemini":
+            base = (config.base_url or GEMINI_HOST).rstrip("/")
+            url = f"{base}/v1beta/models/{config.model}"
+            headers = {"x-goog-api-key": config.api_key}
+        else:
+            base = (config.base_url or "https://api.openai.com/v1").rstrip("/")
+            if config.base_url and not base.endswith("/v1"):
+                base += "/v1"
+            url = f"{base}/models/{config.model}"
+            headers = {"Authorization": f"Bearer {config.api_key}"}
+        try:
+            async with httpx.AsyncClient(
+                trust_env=config.use_system_proxy,
+                timeout=15.0,
+                transport=transport,
+            ) as client:
+                response = await client.get(url, headers=headers)
+        except httpx.TimeoutException:
+            return dict(
+                ok=False,
+                provider=provider,
+                model=config.model,
+                latency_ms=int((monotonic() - started) * 1000),
+                detail="timeout",
+            )
+        except httpx.HTTPError as exc:
+            return dict(
+                ok=False,
+                provider=provider,
+                model=config.model,
+                latency_ms=int((monotonic() - started) * 1000),
+                detail=type(exc).__name__,
+            )
+        latency_ms = int((monotonic() - started) * 1000)
+        if response.status_code == 200:
+            return dict(
+                ok=True,
+                provider=provider,
+                model=config.model,
+                latency_ms=latency_ms,
+                detail="ok",
+            )
+        if response.status_code in {401, 403}:
+            detail = "auth_failed"
+        elif response.status_code == 404:
+            detail = "model_not_found"
+        else:
+            detail = f"http_{response.status_code}"
+        return dict(
+            ok=False,
+            provider=provider,
+            model=config.model,
+            latency_ms=latency_ms,
+            detail=detail,
+        )
 
     def session(self, owner, session_id):
         for provider in ("openai", "gemini"):

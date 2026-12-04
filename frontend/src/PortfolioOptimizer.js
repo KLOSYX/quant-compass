@@ -60,6 +60,13 @@ function PortfolioOptimizer({ onProgressChange }) {
     const [fundSellFees, setFundSellFees] = useState(() => getStoredJson('fundSellFees', {}));
     const [fundInvestmentLimits, setFundInvestmentLimits] = useState(() => getStoredJson('fundInvestmentLimits', {}));
     const [fundSubstituteFor, setFundSubstituteFor] = useState(() => getStoredJson('fundSubstituteFor', {}));
+    const [fundHistoryProxies, setFundHistoryProxies] = useState(() => getStoredJson('fundHistoryProxies', {}));
+    const activeHistoryProxiesPayload = (proxies = fundHistoryProxies, relationships = fundSubstituteFor) =>
+        Object.fromEntries(Object.entries(proxies).filter(([code]) => fundCodes.includes(code) && !relationships[code]));
+    const saveHistoryProxies = next => {
+        setFundHistoryProxies(next);
+        localStorage.setItem('fundHistoryProxies', JSON.stringify(next));
+    };
     const [fundNames, setFundNames] = useState(() => getStoredJson('fundNames', {}));
     const [fundAssetCategories, setFundAssetCategories] = useState(() => getStoredJson('fundAssetCategories', {}));
     const [startDate, setStartDate] = useState(() => {
@@ -151,6 +158,8 @@ function PortfolioOptimizer({ onProgressChange }) {
     const [recommendationResult, setRecommendationResult] = useState(null);
     const [submittedPlan, setSubmittedPlan] = useState(null);
     const activeSubmission = useRef(null);
+    const analysisRevision = useRef(0);
+    const backtestRevision = useRef(0);
     const [agentBinding, setAgentBinding] = useState(null);
     const [error, setError] = useState(null);
     const [loading, setLoading] = useState({ analysis: false, strategy: false, recommendation: false });
@@ -158,6 +167,9 @@ function PortfolioOptimizer({ onProgressChange }) {
     const [showPortfolioDetails, setShowPortfolioDetails] = useState(false);
 
     const clearAnalysisOutputs = () => {
+        analysisRevision.current++;
+        backtestRevision.current++;
+        setLoading(prev => ({ ...prev, analysis: false, strategy: false }));
         setAnalysisResult(null);
         setTargetPreview(null);
         setTargetNotice('');
@@ -221,6 +233,9 @@ function PortfolioOptimizer({ onProgressChange }) {
 
     const handleRemoveAsset = (codeToRemove) => {
         clearAnalysisOutputs();
+        const proxies = { ...fundHistoryProxies };
+        delete proxies[codeToRemove];
+        saveHistoryProxies(proxies);
         const newFundCodes = fundCodes.filter(code => code !== codeToRemove);
         const newFundFees = { ...fundFees };
         const newFundInvestmentLimits = { ...fundInvestmentLimits };
@@ -282,16 +297,32 @@ function PortfolioOptimizer({ onProgressChange }) {
         localStorage.setItem('fundAssetCategories', JSON.stringify(newCategories));
     };
 
-    const handleSubstituteForChange = (code, primary) => {
+    const handleSubstituteForChange = (code, primary, refresh = false) => {
         const newRelationships = { ...fundSubstituteFor };
         if (primary) {
             newRelationships[code] = primary;
         } else {
             delete newRelationships[code];
         }
-        clearAnalysisOutputs();
+        const proxies = activeHistoryProxiesPayload(fundHistoryProxies, newRelationships);
+        saveHistoryProxies(proxies);
         setFundSubstituteFor(newRelationships);
         localStorage.setItem('fundSubstituteFor', JSON.stringify(newRelationships));
+        if (refresh) runAnalysisWithProxies(proxies, newRelationships);
+        else clearAnalysisOutputs();
+    };
+
+    const onBindHistoryProxy = (fundCode, proxyCode, source = 'auto') => {
+        const next = { ...fundHistoryProxies, [fundCode]: { proxy_code: proxyCode, source } };
+        saveHistoryProxies(next);
+        runAnalysisWithProxies(next);
+    };
+
+    const onRemoveHistoryProxy = fundCode => {
+        const next = { ...fundHistoryProxies };
+        delete next[fundCode];
+        saveHistoryProxies(next);
+        runAnalysisWithProxies(next);
     };
 
     const buildFundInvestmentLimitsPayload = () => {
@@ -328,11 +359,11 @@ function PortfolioOptimizer({ onProgressChange }) {
         localStorage.setItem(field, value);
     };
 
-    const analysisSettings = () => ({
+    const analysisSettings = (relationships = fundSubstituteFor) => ({
         fund_codes: fundCodes,
         fund_fees: parseFees(fundFees),
         asset_categories: buildAssetCategoriesPayload(fundCodes, fundAssetCategories),
-        substitute_for: buildSubstituteForPayload(fundCodes, fundSubstituteFor),
+        substitute_for: buildSubstituteForPayload(fundCodes, relationships),
         planning_period_days: Number(planningPeriodDays) || 30,
         planned_purchase_days: Number(plannedPurchaseDays) || 21,
         strategy_mode: 'fixed_weight',
@@ -388,60 +419,77 @@ function PortfolioOptimizer({ onProgressChange }) {
         const { current_holdings, current_cash } = JSON.parse(submittedPlan.inputs);
         downloadPortfolioReport({
             language, selectedPoint: submittedPlan.target, fundNames, recommendationResult,
-            initialHoldings: current_holdings, currentCash: current_cash
+            initialHoldings: current_holdings, currentCash: current_cash,
+            analysisHistoryWindow: analysisResult?.history_window,
+            backtestHistoryWindow: strategyResult?.inputs === planInputs ? strategyResult.history_window : null
         });
     };
 
-    const handleAnalysisSubmit = async (e) => {
+    const handleAnalysisSubmit = e => {
         e.preventDefault();
+        clearAnalysisOutputs();
+        return runAnalysisWithProxies(fundHistoryProxies, fundSubstituteFor, false);
+    };
+
+    const runAnalysisWithProxies = async (nextProxies, relationships = fundSubstituteFor, refreshBacktest = true) => {
+        const revision = ++analysisRevision.current;
+        backtestRevision.current++;
+        const researchSettings = {
+            ...analysisSettings(relationships),
+            history_proxies: activeHistoryProxiesPayload(nextProxies, relationships)
+        };
+        const compatible = confirmedPoint && !targetProblem(confirmedPoint, fundCodes, relationships, t);
         setTargetPreview(null);
         setTargetNotice('');
-        setLoading(prev => ({ ...prev, analysis: true }));
+        setLoading(prev => ({ ...prev, analysis: true, strategy: false }));
         setError(null);
         setAnalysisResult(null);
         setStrategyResult(null);
-        setRecommendationResult(null);
-        activeSubmission.current = null;
-        setSubmittedPlan(null);
 
         try {
             const result = await postPortfolioRequest('analyze', {
-                ...analysisSettings(),
+                ...researchSettings,
                 // Strategic analysis can compare only the requested fund series. Monthly execution also accepts RiskFree.
-                target_weights: hasConfirmedTarget && Object.keys(confirmedPoint.weights).every(code => fundCodes.includes(code))
+                target_weights: compatible && Object.keys(confirmedPoint.weights).every(code => fundCodes.includes(code))
                     ? confirmedPoint.weights : undefined,
                 start_date: startDate,
                 end_date: endDate
             });
+            if (analysisRevision.current !== revision) return;
             rememberFundNames(result.fund_names);
             setAnalysisResult(result);
-            if (hasConfirmedTarget) {
+            if (compatible) {
                 setConfirmedPoint({ ...confirmedPoint, return: null, risk: null });
             } else {
                 const candidates = result.target_candidates;
                 const initialTarget = candidates?.candidates[candidates.default_candidate_id]
                     ?? getRecommendedFrontierPoint(result) ?? (confirmedPoint ? result.fallback_target : null);
-                if (initialTarget && !problemWith(initialTarget)) setTargetPreview({ point: initialTarget, undo: false });
+                if (initialTarget && !targetProblem(initialTarget, fundCodes, relationships, t)) setTargetPreview({ point: initialTarget, undo: false });
             }
             setShowPortfolioDetails(false);
+            if (refreshBacktest && compatible && planInputs && monthlyInvestment && result.analysis_status !== 'target_only_fallback') {
+                const inputs = JSON.stringify({ ...JSON.parse(planInputs), substitute_for: researchSettings.substitute_for });
+                runBacktests(confirmedPoint.weights, inputs, researchSettings, result);
+            }
         } catch (err) {
-            setError(err.message);
+            if (analysisRevision.current === revision) setError(err.message);
         } finally {
-            setLoading(prev => ({ ...prev, analysis: false }));
+            if (analysisRevision.current === revision) setLoading(prev => ({ ...prev, analysis: false }));
         }
     };
 
-    const runBacktests = async (weights, submission) => {
+    const runBacktests = async (weights, inputs, researchSettings, analysis) => {
+        const revision = ++backtestRevision.current;
         setLoading(prev => ({ ...prev, strategy: true }));
 
         try {
             const basePayload = {
-                ...analysisSettings(),
+                ...researchSettings,
                 ...executionSettings(),
                 ...transactionFeeInputs(),
                 weights,
-                start_date: analysisResult.backtest_period.start_date,
-                end_date: analysisResult.backtest_period.end_date,
+                start_date: analysis.history_window?.requested_start_date ?? analysis.backtest_period.start_date,
+                end_date: analysis.history_window?.requested_end_date ?? analysis.backtest_period.end_date,
                 monthly_investment: parseFloat(monthlyInvestment)
             };
 
@@ -455,16 +503,17 @@ function PortfolioOptimizer({ onProgressChange }) {
                 })
             ]);
 
-            if (activeSubmission.current !== submission) return;
+            if (backtestRevision.current !== revision) return;
             setStrategyResult({
                 ...actual,
+                inputs,
                 ideal_fixed_target: reference.fixed_target,
                 actual_fixed_target: actual.fixed_target
             });
         } catch (err) {
-            setError(err.message);
+            if (backtestRevision.current === revision) setError(err.message);
         } finally {
-            setLoading(prev => ({ ...prev, strategy: false }));
+            if (backtestRevision.current === revision) setLoading(prev => ({ ...prev, strategy: false }));
         }
     };
 
@@ -499,7 +548,8 @@ function PortfolioOptimizer({ onProgressChange }) {
         if (!analysisResult || analysisResult.analysis_status === 'target_only_fallback') {
             await getRecommendation(submission);
         } else {
-            await Promise.all([runBacktests(selectedPoint.weights, submission), getRecommendation(submission)]);
+            const researchSettings = { ...analysisSettings(), history_proxies: activeHistoryProxiesPayload() };
+            await Promise.all([runBacktests(selectedPoint.weights, planInputs, researchSettings, analysisResult), getRecommendation(submission)]);
         }
     };
 
@@ -544,6 +594,10 @@ function PortfolioOptimizer({ onProgressChange }) {
     };
 
     const canUndoTarget = previousTarget && !problemWith(previousTarget) && !sameTargetWeights(previousTarget, selectedPoint);
+    const historyActions = {
+        fundCodes, fundNames, substitutes: fundSubstituteFor, onBindHistoryProxy, onRemoveHistoryProxy,
+        onSubstituteChange: (code, primary) => handleSubstituteForChange(code, primary, true)
+    };
 
     const settings = {
         rebalanceEnabled, setRebalanceEnabled, rebalanceTrimMode, setRebalanceTrimMode,
@@ -567,6 +621,7 @@ function PortfolioOptimizer({ onProgressChange }) {
                 fundCodes={fundCodes} fundNames={fundNames} fundFees={fundFees}
                 fundBuyFees={fundBuyFees} fundSellFees={fundSellFees}
                 fundAssetCategories={fundAssetCategories} fundSubstituteFor={fundSubstituteFor}
+                fundHistoryProxies={fundHistoryProxies} onRemoveHistoryProxy={onRemoveHistoryProxy}
                 fundInvestmentLimits={fundInvestmentLimits} startDate={startDate} endDate={endDate}
                 onAdd={handleAddFundCode} onRemove={handleRemoveAsset} onCategoryChange={handleAssetCategoryChange}
                 onSubstituteChange={handleSubstituteForChange} onBuyFeeChange={handleBuyFeeChange}
@@ -579,7 +634,7 @@ function PortfolioOptimizer({ onProgressChange }) {
             {hasReview && (
                 <FrontierSection analysisResult={analysisResult} selectedPoint={selectedPoint} fundNames={fundNames} fundCodes={fundCodes}
                     incompatible={confirmedPoint ? incompatibility : ''} onReview={handleAnalysisSubmit}
-                    onSubstituteChange={handleSubstituteForChange} substitutes={fundSubstituteFor}
+                    onSubstituteChange={historyActions.onSubstituteChange} substitutes={fundSubstituteFor} historyActions={historyActions}
                     loading={loading} previousTarget={previousTarget} targetPreview={targetPreview} targetNotice={targetNotice}
                     previewTarget={previewTarget} confirmTargetChange={confirmTargetChange} hasConfirmedTarget={hasConfirmedTarget}
                     cancelPreview={() => setTargetPreview(null)} canUndoTarget={canUndoTarget}
@@ -600,8 +655,9 @@ function PortfolioOptimizer({ onProgressChange }) {
             )}
             {isCurrentPlan && loading.recommendation && <LoadingPanel label={t('workbench_loading_recommendation')} />}
             {hasRecommendation && <MonthlyRecommendation recommendationResult={recommendationResult} onExport={handleExport} />}
-            {isCurrentPlan && loading.strategy && <LoadingPanel label={t('workbench_loading_backtest')} />}
-            {isCurrentPlan && strategyResult && <BacktestSection strategyResult={strategyResult} fundNames={fundNames} />}
+            {loading.strategy && <LoadingPanel label={t('workbench_loading_backtest')} />}
+            {strategyResult && strategyResult.inputs === planInputs && <BacktestSection strategyResult={strategyResult}
+                fundNames={fundNames} historyActions={historyActions} />}
         </div>
     );
 }

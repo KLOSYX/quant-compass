@@ -3,6 +3,7 @@
 import json
 from contextlib import asynccontextmanager
 from typing import Annotated
+from urllib.parse import urlparse
 from uuid import UUID
 from fastapi import APIRouter, Body, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -13,10 +14,14 @@ from openai import APIError
 from agent.bridge import upstream_error
 from agent.config import provider_status
 from agent.service import AgentService, event_stream
+from agent.settings_store import update_settings
 from agent.turn import BridgeError
 from api.agent_models import (
     AgentError,
+    AgentSettingsUpdate,
     AgentStatus,
+    AgentTestRequest,
+    AgentTestResult,
     CancelRequest,
     CancelStatus,
     DeleteStatus,
@@ -65,16 +70,27 @@ def _invalid_json(_):
     raise ValueError("Invalid JSON number")
 
 
+def _allowed_origin(request: Request, origin: str) -> bool:
+    if origin in LOCAL_ORIGINS:
+        return True
+    parsed = urlparse(origin)
+    return (
+        parsed.scheme == "http"
+        and parsed.hostname in {"localhost", "127.0.0.1"}
+        and origin == str(request.base_url).rstrip("/")
+    )
+
+
 async def check_request(request):
     origin = request.headers.get("origin")
-    if origin is not None and origin not in LOCAL_ORIGINS:
+    if origin is not None and not _allowed_origin(request, origin):
         raise BridgeError(
             "ORIGIN_FORBIDDEN", "This origin is outside the local workbench."
         )
-    if request.method not in {"POST", "DELETE"}:
+    if request.method not in {"POST", "PUT", "DELETE"}:
         return
     if (
-        request.method == "POST"
+        request.method in {"POST", "PUT"}
         and request.headers.get("content-type", "").split(";")[0].strip().lower()
         != "application/json"
     ):
@@ -125,7 +141,9 @@ class LocalAgentRoute(APIRoute):
                 fields = (
                     set(SendMessage.model_fields)
                     | set(RecoverMessage.model_fields)
-                    | {"body", "path"}
+                    | set(AgentSettingsUpdate.model_fields)
+                    | set(AgentTestRequest.model_fields)
+                    | {"gemini", "openai", "api_key", "base_url", "body", "path"}
                 )
                 locations = [
                     ".".join(str(k) for k in error["loc"] if k in fields)
@@ -183,6 +201,40 @@ async def status(request: Request, response: Response):
         )
     response.headers["Cache-Control"] = "no-store"
     return AgentStatus(**provider_status())
+
+
+@router.put("/settings", response_model=AgentStatus)
+async def save_agent_settings(
+    payload: AgentSettingsUpdate, request: Request, response: Response
+):
+    if not owner(request):
+        response.set_cookie(
+            COOKIE,
+            SERVICE.issue_owner(),
+            httponly=True,
+            samesite="strict",
+            path="/api/agent",
+        )
+    await SERVICE.reset_bridges()
+    update_settings(payload.model_dump(exclude_none=True))
+    response.headers["Cache-Control"] = "no-store"
+    return AgentStatus(**provider_status())
+
+
+@router.post("/test", response_model=AgentTestResult)
+async def test_agent_connection(
+    payload: AgentTestRequest, request: Request, response: Response
+):
+    if not owner(request):
+        response.set_cookie(
+            COOKIE,
+            SERVICE.issue_owner(),
+            httponly=True,
+            samesite="strict",
+            path="/api/agent",
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return AgentTestResult(**(await SERVICE.test_connection(payload.provider)))
 
 
 @router.post(

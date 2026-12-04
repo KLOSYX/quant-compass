@@ -53,12 +53,20 @@ class ActualFillRequest(FiniteBaseModel):
     fees: Dict[str, StrictFloat] = {}
 
 
+class HistoryProxySpec(FiniteBaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proxy_code: str = Field(pattern=r"^\d{6}(?:\.(?:SH|SZ))?$")
+    source: Literal["auto", "etf_nav", "offline_etf_price"] = "auto"
+
+
 class PortfolioSettings(FiniteBaseModel):
     """Shared account, strategy and execution settings across all entry points."""
 
     model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
 
     fund_codes: List[str]
+    history_proxies: Dict[str, HistoryProxySpec] = Field(default_factory=dict)
     asset_categories: Dict[str, str] = {}
     substitute_for: Dict[str, str] = {}
     planning_period_days: int = Field(default=30, ge=1)
@@ -131,6 +139,15 @@ class StrategyBacktestRequest(PortfolioSettings):
 
 
 class CurrentRecommendationRequest(PortfolioSettings):
+    @model_validator(mode="before")
+    @classmethod
+    def discard_research_proxies(cls, values):
+        if isinstance(values, dict) and "history_proxies" in values:
+            return {
+                key: value for key, value in values.items() if key != "history_proxies"
+            }
+        return values
+
     fund_fees: Dict[str, StrictFloat] = {}
     weights: Dict[str, StrictFloat]
     current_holdings: Dict[str, StrictFloat] = {}

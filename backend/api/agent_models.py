@@ -46,6 +46,41 @@ class ProviderStatus(StrictModel):
     configured: bool
     model: str | None
     retention: Literal["openai_hosted_session", "gemini_stored_interactions"]
+    base_url: str | None = None
+    use_system_proxy: bool = False
+    api_key_masked: str | None = None
+    key_source: Literal["local", "env", "none"] = "none"
+    default_model: str = ""
+
+
+class ProviderSettingsPatch(StrictModel):
+    api_key: Annotated[str, Field(max_length=512)] | None = None
+    clear_api_key: bool = False
+    model: Annotated[str, Field(max_length=160)] | None = None
+    base_url: Annotated[str, Field(max_length=320)] | None = None
+    use_system_proxy: bool | None = None
+
+
+class ProvidersSettingsPatch(StrictModel):
+    gemini: ProviderSettingsPatch | None = None
+    openai: ProviderSettingsPatch | None = None
+
+
+class AgentSettingsUpdate(StrictModel):
+    default_provider: Literal["gemini", "openai"] | None = None
+    providers: ProvidersSettingsPatch = ProvidersSettingsPatch()
+
+
+class AgentTestRequest(StrictModel):
+    provider: Literal["gemini", "openai"] = "gemini"
+
+
+class AgentTestResult(StrictModel):
+    ok: bool
+    provider: Literal["gemini", "openai"]
+    model: str | None = None
+    latency_ms: int | None = None
+    detail: str
 
 
 class Providers(StrictModel):

@@ -31,7 +31,7 @@ function dateRange(years) {
 
 function AssetRow({
     code, fundCodes, fundNames, category, substitutes, fees, feeHandlers, limits,
-    onCategoryChange, onSubstituteChange, onLimitChange, onRemove
+    onCategoryChange, onSubstituteChange, onLimitChange, onRemove, historyProxy, onRemoveHistoryProxy
 }) {
     const { t } = useLanguage();
     const fundName = fundNames[code];
@@ -41,6 +41,10 @@ function AssetRow({
             <span className="asset-name" title={fundName || code}>
                 <span className="asset-name-label">{fundName || t('fund_name_loading')}</span>
                 <span className="asset-code">{code}</span>
+                {historyProxy && <span className="history-badge">{t('history_proxy')} · {historyProxy.proxy_code}
+                    <button type="button" className="icon-btn" aria-label={`${t('history_remove')} · ${code}`}
+                        onClick={() => onRemoveHistoryProxy(code)}><X size={13} /></button>
+                </span>}
             </span>
             <label className="asset-field">
                 <span className="asset-mobile-label">{t('header_asset_category')}</span>
@@ -88,7 +92,7 @@ export default function AssetSetupSection({
     fundCodes, fundNames, fundAssetCategories, fundSubstituteFor, fundInvestmentLimits,
     fundFees, fundBuyFees, fundSellFees, startDate, endDate, onDateChange, onAdd, onRemove,
     onCategoryChange, onSubstituteChange, onBuyFeeChange, onSellFeeChange, onFeeChange,
-    onLimitChange, onSubmit, loading
+    onLimitChange, onSubmit, loading, fundHistoryProxies = {}, onRemoveHistoryProxy
 }) {
     const { t } = useLanguage();
     const [currentInput, setCurrentInput] = useState('');
@@ -125,6 +129,7 @@ export default function AssetSetupSection({
                                     <AssetRow key={code} code={code} fundCodes={fundCodes} fundNames={fundNames}
                                         category={ASSET_CATEGORY_OPTIONS.includes(fundAssetCategories[code]) ? fundAssetCategories[code] : 'other'}
                                         substitutes={fundSubstituteFor} limits={fundInvestmentLimits[code]}
+                                        historyProxy={fundHistoryProxies[code]} onRemoveHistoryProxy={onRemoveHistoryProxy}
                                         fees={[fundBuyFees[code], fundSellFees[code], fundFees[code]]}
                                         feeHandlers={[onBuyFeeChange, onSellFeeChange, onFeeChange]}
                                         onCategoryChange={onCategoryChange} onSubstituteChange={onSubstituteChange}

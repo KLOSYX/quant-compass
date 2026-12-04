@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import ReactECharts from 'echarts-for-react';
 import { Info } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
+import HistoryWindowBanner from './HistoryWindowBanner';
 import { formatDD, formatMoney, formatPercentValue, formatRatio } from '../portfolioViewUtils';
 import { chartPalette, chartText, chartTooltip } from './workbenchChartTheme';
 
@@ -81,7 +82,7 @@ function getStrategyChartOptions(strategy, fundNames, t) {
     };
 }
 
-export default function BacktestSection({ strategyResult, fundNames }) {
+export default function BacktestSection({ strategyResult, fundNames, historyActions }) {
     const { t } = useLanguage();
     const [showBacktestNote, setShowBacktestNote] = useState(false);
     const [backtestNotePinned, setBacktestNotePinned] = useState(false);
@@ -150,6 +151,7 @@ export default function BacktestSection({ strategyResult, fundNames }) {
                         </div>
                     </div>
                 </div>
+                <HistoryWindowBanner historyWindow={strategyResult.history_window} {...historyActions} />
                 <div className="stat-grid">
                     {[
                         ['lump_sum_annual', strategyResult.lump_sum, ''],
@@ -183,6 +185,9 @@ export default function BacktestSection({ strategyResult, fundNames }) {
                     <div className="audit-panel">
                         <h4 className="text-lg font-semibold text-sky-400 mb-2">{t('executable_walk_forward_title')}</h4>
                         <p className="text-xs text-slate-400 mb-2">{t('executable_walk_forward_note')}</p>
+                        {strategyResult.history_window?.has_proxied_history && (
+                            <p className="text-xs text-amber-300 mb-2">{t('history_wf_proxy_caveat')}</p>
+                        )}
                         <p className="text-xs text-emerald-300 mb-4">{t('wf_unit_nav_basis')}</p>
                         {full?.evidence_quality?.status === 'low' && (
                             <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-900/10 p-3 text-xs text-amber-200">

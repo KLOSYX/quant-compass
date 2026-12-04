@@ -16,6 +16,65 @@ const response = body => ({ ok: true, json: async () => body });
 beforeEach(() => localStorage.clear());
 afterEach(() => jest.restoreAllMocks());
 
+test('binds, restores and clears history proxies with research-only requests', async () => {
+    const target = { weights: { OLD: 1, NEW: 0 } };
+    const spec = { proxy_code: '159687.SZ', source: 'etf_nav' };
+    localStorage.setItem('fundCodes', JSON.stringify(['OLD', 'NEW']));
+    localStorage.setItem('fundNames', JSON.stringify({ OLD: 'Original Fund', NEW: 'New Fund' }));
+    localStorage.setItem('confirmedTarget', JSON.stringify(target));
+    localStorage.setItem('monthlyInvestment', '120');
+    const requests = [];
+    jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+        const body = JSON.parse(options.body);
+        requests.push({ url, body });
+        if (url === '/api/current_recommendation') return response(plan(0));
+        const proxy = body.history_proxies.NEW;
+        const history = {
+            requested_start_date: '2021-12-02', requested_end_date: '2026-12-02', actual_start_date: '2024-05-31',
+            common_months: 32, needs_attention: true, short_sample_level: 'warning',
+            limiting_funds: body.substitute_for.NEW ? [] : [{ code: 'NEW', name: 'New Fund', earliest_daily_date: '2024-05-21',
+                recovered_start_date_if_resolved: '2022-12-31', suggested_proxies: [{ ...spec, name: 'Global ETF', estimated_extension_months: 16 }] }],
+            proxy_splices: proxy ? [{ ...proxy, fund_code: 'NEW', status: 'applied', selected_source: proxy.source,
+                requested_source: proxy.source, proxy_name: 'Global ETF' }] : []
+        };
+        if (url === '/api/backtest_strategies') return response({ fixed_target: {}, history_window: history });
+        return response({ efficient_frontier: [], history_window: history,
+            backtest_period: { start_date: history.actual_start_date, end_date: history.requested_end_date } });
+    });
+    const byEndpoint = url => requests.filter(req => req.url === '/api/' + url).map(req => req.body);
+    const analyze = () => fireEvent.click(screen.getByRole('button', { name: t.analyze_btn }));
+    const first = renderInChinese(<App />);
+    analyze();
+    fireEvent.click(await screen.findByRole('button', { name: /Global ETF/ }));
+    await screen.findByRole('heading', { name: t.backtest_compare });
+    expect(screen.getAllByRole('region', { name: strategy.history_title })).toHaveLength(2);
+    expect(JSON.parse(localStorage.getItem('fundHistoryProxies'))).toEqual({ NEW: spec });
+    expect(byEndpoint('analyze').at(-1).history_proxies).toEqual({ NEW: spec });
+    expect(byEndpoint('backtest_strategies')).toHaveLength(2);
+    for (const request of byEndpoint('backtest_strategies')) {
+        expect(request).toMatchObject({ history_proxies: { NEW: spec }, start_date: '2021-12-02' });
+    }
+    expect(byEndpoint('current_recommendation')).toHaveLength(0);
+    first.unmount();
+    renderInChinese(<App />);
+    analyze();
+    await screen.findByRole('region', { name: strategy.history_title });
+    expect(byEndpoint('analyze').at(-1).history_proxies).toEqual({ NEW: spec });
+    fireEvent.click(screen.getByRole('button', { name: t.start_analysis_btn }));
+    await screen.findByRole('region', { name: t.recommend_title });
+    expect(byEndpoint('current_recommendation')).toHaveLength(1);
+    expect(byEndpoint('current_recommendation')[0]).not.toHaveProperty('history_proxies');
+    const history = within(await screen.findByRole('heading', { name: t.backtest_compare }).then(h => h.closest('section')));
+    fireEvent.change(history.getByLabelText(strategy.history_primary), { target: { value: 'OLD' } });
+    fireEvent.click(history.getByRole('button', { name: strategy.history_link }));
+    await screen.findByRole('heading', { name: t.backtest_compare });
+    expect(byEndpoint('analyze').at(-1)).toMatchObject({ history_proxies: {}, substitute_for: { NEW: 'OLD' } });
+    expect(byEndpoint('backtest_strategies').at(-1)).toMatchObject({ history_proxies: {}, substitute_for: { NEW: 'OLD' } });
+    expect(byEndpoint('current_recommendation')).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem('fundHistoryProxies'))).toEqual({});
+    expect(JSON.parse(localStorage.getItem('confirmedTarget'))).toEqual(target);
+});
+
 test('opens the saved budget and sends only the monthly request, restoring both execution settings on reload', async () => {
     const weights = { A: 0.7, RiskFree: 0.3 };
     localStorage.setItem('fundCodes', JSON.stringify(['A']));
