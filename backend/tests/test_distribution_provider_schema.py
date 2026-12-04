@@ -58,6 +58,63 @@ def test_actual_provider_columns_reconcile_and_keep_payment_date(monkeypatch):
     assert "无法解析分红字段" in bad.attrs["return_quality"].warnings[0]
 
 
+def test_silent_empty_dividend_drop_retries_and_reconciles(monkeypatch):
+    dates = pd.to_datetime(["2026-09-04", "2026-09-07", "2026-09-08"])
+    real_div = pd.DataFrame(
+        [
+            {
+                "年份": "2026年",
+                "权益登记日": "2026-09-07",
+                "除息日": "2026-09-07",
+                "每10份分红": "每10份派现金0.0500元",
+                "分红发放日": "2026-09-08",
+            }
+        ]
+    )
+    div_calls = 0
+
+    def fake_em(symbol, indicator):
+        nonlocal div_calls
+        if indicator == "单位净值走势":
+            return pd.DataFrame({"净值日期": dates, "单位净值": [1.0, 0.995, 0.996]})
+        if indicator == "累计净值走势":
+            return pd.DataFrame({"净值日期": dates, "累计净值": [1.0, 1.0, 1.001]})
+        if indicator == "分红送配详情":
+            div_calls += 1
+            return pd.DataFrame() if div_calls == 1 else real_div.copy()
+        return pd.DataFrame()
+
+    monkeypatch.setattr("core.nav_reconciliation.time.sleep", lambda _s: None)
+    monkeypatch.setattr("core.data.ak.fund_open_fund_info_em", fake_em)
+    nav = _get_fund_nav("006662", "债券")
+    assert div_calls == 2
+    assert nav.attrs["return_quality"].status == "reconciled"
+    assert len(nav.attrs["corporate_actions"]) == 1
+
+
+def test_persistent_unexplained_cumulative_gap_still_fails_verification(monkeypatch):
+    dates = pd.to_datetime(["2026-09-04", "2026-09-07", "2026-09-08"])
+    div_calls = 0
+
+    def fake_em(symbol, indicator):
+        nonlocal div_calls
+        if indicator == "单位净值走势":
+            return pd.DataFrame({"净值日期": dates, "单位净值": [1.0, 0.995, 0.996]})
+        if indicator == "累计净值走势":
+            return pd.DataFrame({"净值日期": dates, "累计净值": [1.0, 1.0, 1.001]})
+        if indicator == "分红送配详情":
+            div_calls += 1
+            return pd.DataFrame()
+        return pd.DataFrame()
+
+    monkeypatch.setattr("core.nav_reconciliation.time.sleep", lambda _s: None)
+    monkeypatch.setattr("core.data.ak.fund_open_fund_info_em", fake_em)
+    nav = _get_fund_nav("006662", "债券")
+    assert div_calls == 3
+    assert nav.attrs["return_quality"].status == "partial"
+    assert nav.attrs["total_return_reconciled"] is False
+
+
 def test_completed_dividend_before_replay_does_not_block_current_holdings():
     from core.domain import CorporateAction
     from core.ledger import AccountUnitLedger
