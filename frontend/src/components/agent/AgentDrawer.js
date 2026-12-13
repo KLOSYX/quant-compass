@@ -37,7 +37,7 @@ export default function AgentDrawer({
     const [scope, setScope] = useState('auto');
     const [text, setText] = useState('');
     const [deferredTrigger, setDeferredTrigger] = useState(null);
-    const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null), bodyRef = useRef(null);
+    const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null), bodyRef = useRef(null), prevTurnsLen = useRef(0);
     const openai = useAgentConversation('openai'), gemini = useAgentConversation('gemini');
     const [provider, setSelection] = useState(() => {
         if (gemini.ids.pending) return 'gemini';
@@ -87,13 +87,16 @@ export default function AgentDrawer({
     }, [conversation.latestBriefHash, onBriefStateChange]);
 
     useEffect(() => {
-        if (!open || view !== 'chat' || !bodyRef.current || conversation.turns.length === 0) return;
+        const count = conversation.turns.length;
+        const addedTurn = count > prevTurnsLen.current;
+        prevTurnsLen.current = count;
+        if (!open || view !== 'chat' || !bodyRef.current || count === 0) return;
         const el = bodyRef.current;
         const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-        if (nearBottom || conversation.busy) {
+        if (addedTurn || nearBottom) {
             el.scrollTop = el.scrollHeight;
         }
-    }, [open, view, conversation.turns, conversation.busy]);
+    }, [open, view, conversation.turns]);
 
     useEffect(() => {
         if (!pendingTrigger) return;
@@ -128,7 +131,9 @@ export default function AgentDrawer({
             if (event.key === 'Escape') { event.preventDefault(); close(); return; }
             if (event.key !== 'Tab' || !dialog.current) return;
             const focusable = [...dialog.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select,textarea,summary,[tabindex="0"]')]
-                .filter(element => !element.closest('details:not([open])') || element.tagName === 'SUMMARY');
+                .filter(element => element.tagName === 'SUMMARY'
+                    ? !element.closest('details')?.parentElement?.closest('details:not([open])')
+                    : !element.closest('details:not([open])'));
             const first = focusable[0], last = focusable[focusable.length - 1];
             if (!dialog.current.contains(document.activeElement)) {
                 event.preventDefault();

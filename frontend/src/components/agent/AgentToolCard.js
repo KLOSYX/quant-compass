@@ -86,12 +86,12 @@ export function AgentToolSteps({ cards, turnStatus }) {
         const label = t('agent_' + card.tool);
         if (!uniqueLabels.includes(label)) uniqueLabels.push(label);
     }
-    const preview = uniqueLabels.slice(0, 2).join('、') + (uniqueLabels.length > 2 ? ' …' : '');
+    const preview = uniqueLabels.slice(0, 2).join(language === 'zh' ? '、' : ', ') + (uniqueLabels.length > 2 ? ' …' : '');
 
     let headline;
     if (active) {
         headline = `${t('agent_stepsRunning').replace('{count}', String(cards.length))} · ${t('agent_' + active.tool)}`;
-    } else if (turnStatus === 'failed' || allFailed) {
+    } else if (turnStatus === 'failed' || turnStatus === 'cancelled' || allFailed) {
         headline = t('agent_stepsFailed').replace('{count}', String(cards.length));
     } else if (cards.length === 1) {
         headline = t('agent_stepsDoneOne');

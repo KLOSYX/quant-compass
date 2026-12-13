@@ -267,3 +267,51 @@ test('intermediate tool steps collapse into a single ChatGPT-style summary group
     expect(screen.getByText(/本轮工具调用次数已达上限，请缩小提问范围后重试。/)).toBeVisible();
     expect(screen.getByText(/失败 · TOOL_LIMIT/)).toBeVisible();
 });
+
+test('mixed simulation and intermediate tools keep comparison inline while cancelled steps report interrupted in English', async () => {
+    localStorage.setItem('appLanguage', 'en');
+    const wb = makePlanWorkbench();
+    const projection = value => ({ rows: [{ code: 'Z', gross_buy: value }], cash: {}, fees: {}, settlement: {}, deviations: {} });
+    global.fetch
+        .mockResolvedValueOnce(asJson({
+            enabled: true,
+            default_provider: 'gemini',
+            providers: {
+                gemini: { configured: true, model: 'gemini-2.5-flash', retention: 'local_session' },
+                openai: { configured: false, model: null, retention: 'local_session' }
+            }
+        }))
+        .mockResolvedValueOnce(sseStream(
+            sseEvent('session', 1, { mode: 'send', provider: 'gemini', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })
+            + sseEvent('tool_start', 2, { tool: 'explain_plan_reconciliation', tool_id: 't1' })
+            + sseEvent('tool_result', 3, { tool: 'explain_plan_reconciliation', tool_id: 't1', status: 'ok', error: null, data: { scope: 'cash' } })
+            + sseEvent('tool_start', 4, { tool: 'get_workbench_snapshot', tool_id: 't2' })
+            + sseEvent('tool_result', 5, { tool: 'get_workbench_snapshot', tool_id: 't2', status: 'ok', error: null, data: { section: 'assets' } })
+            + sseEvent('tool_start', 6, { tool: 'simulate_what_if', tool_id: 't3' })
+            + sseEvent('tool_result', 7, {
+                tool: 'simulate_what_if',
+                tool_id: 't3',
+                status: 'ok',
+                error: null,
+                data: {
+                    kind: 'simulation',
+                    as_of: '2026-12-13',
+                    assumptions: { monthly_budget_delta: 2000 },
+                    baseline: projection(100),
+                    scenario: projection(125.5),
+                    delta: { rows: [{ code: 'Z', gross_buy: 25.5 }] }
+                }
+            })
+            + sseEvent('done', 8, { status: 'cancelled' })
+        ));
+
+    render(
+        <LanguageProvider>
+            <AgentDrawer workbench={wb} pendingTrigger={buildCioBriefRequest(k => k)} onTriggerConsumed={jest.fn()} />
+        </LanguageProvider>
+    );
+
+    expect(await screen.findByText('Interrupted · 2 tool calls')).toBeInTheDocument();
+    expect(screen.getByText('Plan reconciliation, Workbench snapshot')).toBeInTheDocument();
+    expect(screen.getByText(/¥25\.50/)).toBeVisible();
+});
