@@ -20,6 +20,10 @@ function cleanUnmatchedBold(text) {
     return trimmed;
 }
 
+function stripLeadingMarker(text) {
+    return String(text || '').replace(/^[①②③④]\s*/u, '').trim();
+}
+
 export function parseBriefSections(fullText) {
     const trimmed = String(fullText || '').trim();
     if (!trimmed) return null;
@@ -30,13 +34,17 @@ export function parseBriefSections(fullText) {
     const chunks = normalized.split(SPLIT_REGEX).map(part => part.trim()).filter(Boolean);
     const intro = [];
     const sections = [];
-    for (const chunk of chunks) {
+    for (let idx = 0; idx < chunks.length; idx += 1) {
+        const chunk = chunks[idx];
         const marker = MARKERS.find(item => chunk.startsWith(item));
         if (!marker) {
             intro.push(chunk);
             continue;
         }
         const withoutMarker = chunk.slice(marker.length).trim();
+        if (!stripHeadingSyntaxLength(withoutMarker) && chunks[idx + 1]?.startsWith(marker)) {
+            continue;
+        }
         const lines = withoutMarker.split(/\r?\n/);
         const firstLine = lines[0] || '';
         const colonIdx = firstLine.search(/[：:]/);
@@ -53,10 +61,10 @@ export function parseBriefSections(fullText) {
             } else if (!headingOddBold && restOddBold && rawRest.startsWith('**')) {
                 rawRest = rawRest.slice(2).trim();
             }
-            heading = cleanUnmatchedBold(rawHeading);
+            heading = stripLeadingMarker(cleanUnmatchedBold(rawHeading));
             body = [rawRest, ...lines.slice(1)].filter(Boolean).join('\n');
         } else if (lines.length > 1 && stripHeadingSyntaxLength(firstLine) <= 40) {
-            heading = cleanUnmatchedBold(firstLine);
+            heading = stripLeadingMarker(cleanUnmatchedBold(firstLine));
             body = lines.slice(1).join('\n').trim();
         } else {
             body = withoutMarker;
@@ -108,10 +116,10 @@ export default function AgentBriefRenderer({
     }
 
     const fallbackTitles = {
-        '①': t('agent_cio_pillar_1'),
-        '②': t('agent_cio_pillar_2'),
-        '③': t('agent_cio_pillar_3'),
-        '④': t('agent_cio_pillar_4')
+        '①': stripLeadingMarker(t('agent_cio_pillar_1')),
+        '②': stripLeadingMarker(t('agent_cio_pillar_2')),
+        '③': stripLeadingMarker(t('agent_cio_pillar_3')),
+        '④': stripLeadingMarker(t('agent_cio_pillar_4'))
     };
 
     return (

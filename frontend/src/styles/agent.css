@@ -272,12 +272,13 @@
 
 /* ChatGPT-style collapsed intermediate tool steps */
 .agent-steps-group { border: 0; background: transparent; }
-.agent-steps-summary, .agent-step-summary, .agent-shortcuts-summary {
+.agent-steps-summary, .agent-step-summary, .agent-shortcuts-summary, .agent-card-summary {
     list-style: none; display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer;
 }
 .agent-steps-summary::-webkit-details-marker,
 .agent-step-summary::-webkit-details-marker,
-.agent-shortcuts-summary::-webkit-details-marker { display: none; }
+.agent-shortcuts-summary::-webkit-details-marker,
+.agent-card-summary::-webkit-details-marker { display: none; }
 
 .agent-steps-summary {
     padding: 0.34rem 0.68rem; border-radius: 999px; background: var(--bg-surface);
@@ -291,7 +292,8 @@
 .agent-steps-chevron, .agent-step-chevron { flex: none; color: var(--text-muted); transition: rotate 180ms ease; }
 .agent-steps-group[open] > .agent-steps-summary .agent-steps-chevron,
 .agent-step-item[open] > .agent-step-summary .agent-step-chevron,
-.agent-shortcuts-bar[open] > .agent-shortcuts-summary .agent-steps-chevron { rotate: 90deg; }
+.agent-shortcuts-bar[open] > .agent-shortcuts-summary .agent-steps-chevron,
+.agent-card[open] > .agent-card-summary .agent-steps-chevron { rotate: 90deg; }
 
 .agent-steps-list {
     margin: 0.45rem 0 0.15rem 0.55rem; padding-left: 0.78rem;
@@ -327,8 +329,22 @@
 .agent-shortcuts-summary:hover { color: var(--text-primary); background: var(--bg-surface); }
 .agent-shortcuts-body { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.45rem; }
 
-.agent-card { border: 1px solid var(--border-color); padding: 0.65rem 0.8rem; background: var(--bg-card-soft); border-radius: var(--radius-md); overflow-wrap: anywhere; }
-.agent-card summary { cursor: pointer; font-weight: 600; font-size: 0.84rem; color: var(--accent-secondary); }
+.agent-card { border: 1px solid var(--border-color); background: var(--bg-card-soft); border-radius: var(--radius-md); overflow-wrap: anywhere; }
+.agent-card-summary {
+    display: flex; padding: 0.48rem 0.78rem; border-radius: var(--radius-md);
+    font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);
+    transition: background 140ms ease, color 140ms ease;
+}
+.agent-card-summary:hover { background: var(--bg-surface); color: var(--text-primary); }
+.agent-card-title { font-weight: 600; color: var(--text-primary); }
+.agent-card-body {
+    padding: 0.52rem 0.78rem 0.72rem; border-top: 1px solid var(--border-color);
+    font-size: 0.8rem;
+}
+.agent-card-body > :first-child { margin-top: 0; }
+.agent-card-body > :last-child { margin-bottom: 0; }
+.agent-sim-meta { margin: 0 0 0.35rem; font-size: 0.76rem; color: var(--text-secondary); }
+.agent-sim-note { margin: 0.48rem 0 0.35rem; font-size: 0.75rem; color: var(--text-muted); line-height: 1.45; }
 .agent-table-scroll { overflow: auto; max-height: 23rem; margin-top: 0.5rem; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-card); }
 .agent-table-scroll table { border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.8rem; white-space: nowrap; width: 100%; }
 .agent-table-scroll th, .agent-table-scroll td { padding: 0.4rem 0.55rem; text-align: end; border-bottom: 1px solid var(--border-color); color: var(--text-primary); }
@@ -346,14 +362,16 @@
 
 @media (prefers-reduced-motion: no-preference) {
     details.agent-steps-group::details-content,
-    details.agent-step-item::details-content {
+    details.agent-step-item::details-content,
+    details.agent-card::details-content {
         interpolate-size: allow-keywords;
         overflow: clip;
         contain: layout;
         transition: block-size 0.22s ease, content-visibility 0.22s allow-discrete;
     }
     details.agent-steps-group:not([open])::details-content,
-    details.agent-step-item:not([open])::details-content {
+    details.agent-step-item:not([open])::details-content,
+    details.agent-card:not([open])::details-content {
         block-size: 0;
     }
 }

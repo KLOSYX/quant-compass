@@ -164,3 +164,22 @@ test('parseBriefSections cleans markdown prefixes and colon-inside-bold headings
         body: '收窄 5%。'
     });
 });
+
+test('CIO brief cards never duplicate circled numbers in headings when falling back or repeated', () => {
+    const reply = [
+        '① 本月生成的方案属于“再平衡 + 增量定投”执行（目前实际成交为 0 笔，以下均为基于已确认目标的测算）。',
+        '② ② **相比上月漂移变化：** 收窄 1.5%。',
+        '③ **③ 滞留资金拆解：** 暂留 Cash 100 元。'
+    ].join('\n');
+
+    const { container } = renderBrief(reply);
+
+    const headings = screen.getAllByRole('heading', { level: 4 });
+    expect(headings.map(el => el.textContent)).toEqual([
+        '本月为何这样买/卖',
+        '相比上月漂移变化',
+        '滞留资金拆解'
+    ]);
+    expect(document.querySelectorAll('.ic-brief-num')).toHaveLength(3);
+    expect(container.textContent).not.toContain('**');
+});

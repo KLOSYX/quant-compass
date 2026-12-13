@@ -89,6 +89,7 @@ const labels = {
     Risk: ['风险资产', 'Risk assets'], RiskFree: ['货币基金仓位', 'RiskFree fund'], Cash: ['现金', 'Cash'], PendingCash: ['待到账', 'Pending cash'],
     assumptions: ['试算假设', 'Assumptions'], constraints: ['约束状态', 'Constraint status'], details: ['详细数据', 'Details'],
     monthly_budget: ['本月预算', 'Monthly budget'], monthly_budget_delta: ['预算增量', 'Additional budget'],
+    rebalance_enabled: ['允许卖出再平衡', 'Rebalancing sales'],
     cash: ['资金', 'Cash flows'], fees: ['费用', 'Fees'], settlement: ['结算', 'Settlement'], deviations: ['配置偏差', 'Allocation deviations'],
     actual_fills: ['实际成交', 'Actual fills'], records: ['已生成方案', 'Recorded plans'], comparison: ['方案对比', 'Plan comparison'],
     rows: ['明细', 'Rows'], source: ['数据来源', 'Source'], status: ['状态', 'Status'], value: ['数值', 'Value'],

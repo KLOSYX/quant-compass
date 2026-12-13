@@ -314,4 +314,10 @@ test('mixed simulation and intermediate tools keep comparison inline while cance
     expect(await screen.findByText('Interrupted · 2 tool calls')).toBeInTheDocument();
     expect(screen.getByText('Plan reconciliation, Workbench snapshot')).toBeInTheDocument();
     expect(screen.getByText(/¥25\.50/)).toBeVisible();
+    const simCard = document.querySelector('details.agent-card');
+    expect(simCard).toHaveAttribute('open');
+    expect(simCard.querySelector('summary.agent-card-summary .agent-steps-chevron')).toBeInTheDocument();
+    expect(simCard.querySelector('summary.agent-card-summary .agent-step-ok')).toBeInTheDocument();
+    expect(simCard.querySelector('.agent-card-body')).toBeInTheDocument();
+    expect(document.querySelector('details.agent-steps-group')).not.toHaveAttribute('open');
 });

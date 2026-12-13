@@ -31,7 +31,7 @@ function Simulation({ data, t, language }) {
     const after = Object.fromEntries(data.scenario.rows.map(row => [row.code, row]));
     const line = (code, key, first, last, diff) => <tr key={code + '/' + key}><th scope="row">{code}</th>
         <td>{t('agent_' + key)}</td>{[first, last, diff].map((value, i) => <td key={i}>{render(key, value)}</td>)}</tr>;
-    return <><p>{t('agent_as_of')} · {data.as_of}</p><DataView value={data.assumptions} t={t} />
+    return <><p className="agent-sim-meta">{t('agent_as_of')} · {data.as_of}</p><DataView value={data.assumptions} t={t} />
         {['baseline', 'scenario'].map((side, index) => data[side].fallback_used && <p key={side} className="agent-notice">
             {t(index ? 'agent_after' : 'agent_before')} · {t('agent_allocationFallback')} ({data[side].allocation_status})
         </p>)}
@@ -43,7 +43,7 @@ function Simulation({ data, t, language }) {
                 key => line(row.code, key, before[row.code]?.[key], after[row.code]?.[key], row[key])))}
             {Object.entries(data.delta.group_target_deviations || {}).map(([code, change]) => line(code, 'group_target_deviations',
                 data.baseline.deviations.group_target_deviations?.[code], data.scenario.deviations.group_target_deviations?.[code], change))}
-        </tbody></table></div><p>{t('agent_noRisk')}</p>
+        </tbody></table></div><p className="agent-sim-note">{t('agent_noRisk')}</p>
         <details className="agent-step-constraints"><summary>{t('agent_constraints')}</summary><DataView value={{
             before: data.baseline.constraint_residuals,
             after: data.scenario.constraint_residuals,
@@ -73,6 +73,12 @@ function StepStatusIcon({ status }) {
     if (!status) return <Loader2 size={13} className="agent-spin" aria-hidden="true" />;
     if (status === 'ok') return <CheckCircle2 size={13} className="agent-step-ok" aria-hidden="true" />;
     return <AlertCircle size={13} className="agent-step-err" aria-hidden="true" />;
+}
+
+function ToolCardContent({ card, t, language }) {
+    if (card.error) return <p className="agent-step-error">{t('agent_unavailable')} · {card.error.code}</p>;
+    if (card.data?.kind === 'simulation') return <Simulation data={card.data} t={t} language={language} />;
+    return card.data ? <DataView value={card.data} t={t} /> : null;
 }
 
 export function AgentToolSteps({ cards, turnStatus }) {
@@ -120,9 +126,7 @@ export function AgentToolSteps({ cards, turnStatus }) {
                                 {!card.status && <span className="agent-step-state">{t('agent_running')}</span>}
                             </summary>
                             <div className="agent-step-body">
-                                {card.error ? <p className="agent-step-error">{t('agent_unavailable')} · {card.error.code}</p>
-                                    : card.data?.kind === 'simulation' ? <Simulation data={card.data} t={t} language={language} />
-                                    : card.data && <DataView value={card.data} t={t} />}
+                                <ToolCardContent card={card} t={t} language={language} />
                             </div>
                         </details>
                     );
@@ -134,10 +138,20 @@ export function AgentToolSteps({ cards, turnStatus }) {
 
 export default function AgentToolCard({ card }) {
     const { language, t } = useLanguage();
-    return <details className="agent-card" open={card.status === 'ok' && card.tool === 'simulate_what_if' ? true : undefined}>
-        <summary>{t('agent_' + card.tool)}{!card.status && ' · ' + t('agent_running')}</summary>
-        {card.error ? <p>{t('agent_unavailable')} · {card.error.code}</p>
-            : card.data?.kind === 'simulation' ? <Simulation data={card.data} t={t} language={language} />
-            : card.data && <DataView value={card.data} t={t} />}
-    </details>;
+    const meta = stepMeta(card, t);
+    const openByDefault = card.status === 'ok' && card.tool === 'simulate_what_if';
+    return (
+        <details className="agent-card" open={openByDefault ? true : undefined}>
+            <summary className="agent-card-summary">
+                <ChevronRight size={14} className="agent-steps-chevron" aria-hidden="true" />
+                <StepStatusIcon status={card.status} />
+                <span className="agent-card-title">{t('agent_' + card.tool)}</span>
+                {meta && <span className="agent-step-tag">{meta}</span>}
+                {!card.status && <span className="agent-step-state">{t('agent_running')}</span>}
+            </summary>
+            <div className="agent-card-body">
+                <ToolCardContent card={card} t={t} language={language} />
+            </div>
+        </details>
+    );
 }
