@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+import httpx
+from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from agent.bridge import LocalAgentRuntime
@@ -462,3 +464,123 @@ def test_trim_history_aligns_on_user_turn_boundary_and_gemini_omits_synthetic_id
         assert contents[2].parts[0].function_response.id is None
 
     asyncio.run(run())
+
+
+def test_gemini_from_config_avoids_aiohttp_streaming_bug_and_honors_proxy_setting():
+    async def run():
+        cfg_direct = AgentConfig(
+            model="gemini-2.5-flash", api_key="test-key-direct", use_system_proxy=False
+        )
+        adapter_direct = GeminiGenerateAdapter.from_config(cfg_direct)
+        try:
+            api_client = adapter_direct._client._api_client
+            assert api_client._use_aiohttp() is False
+            assert api_client._async_httpx_client._trust_env is False
+        finally:
+            await adapter_direct.close()
+
+        cfg_proxy = AgentConfig(
+            model="gemini-2.5-flash", api_key="test-key-proxy", use_system_proxy=True
+        )
+        adapter_proxy = GeminiGenerateAdapter.from_config(cfg_proxy)
+        try:
+            api_client = adapter_proxy._client._api_client
+            assert api_client._use_aiohttp() is False
+            assert api_client._async_httpx_client._trust_env is True
+        finally:
+            await adapter_proxy.close()
+
+        # Verify real google-genai SSE streaming through httpx.MockTransport
+        sse_body = (
+            'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Brief ready"}]}}]}\n\n'
+        ).encode("utf-8")
+
+        async def mock_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream; charset=utf-8"},
+                content=sse_body,
+            )
+
+        adapter_stream = GeminiGenerateAdapter.from_config(
+            cfg_direct, transport=httpx.MockTransport(mock_handler)
+        )
+        try:
+            deltas = []
+            outcome = await adapter_stream.stream_step(
+                [{"role": "user", "content": "brief"}],
+                instructions="sys",
+                tools=WORKBENCH_TOOLS,
+                on_text=deltas.append,
+            )
+            assert deltas == ["Brief ready"]
+            assert outcome.text == "Brief ready"
+        finally:
+            await adapter_stream.close()
+
+    asyncio.run(run())
+
+
+def test_upstream_error_provides_actionable_safe_details_and_runtime_logs_failure(
+    common_recommendation, caplog
+):
+    from agent.model_adapters import upstream_error
+    from agent.turn import ManagedSession
+
+    conn_err = upstream_error(httpx.ConnectError("connection refused"))
+    assert conn_err.code == "UPSTREAM_ERROR"
+    assert conn_err.retryable is True
+    assert "network" in str(conn_err).lower() or "proxy" in str(conn_err).lower()
+
+    not_found = upstream_error(
+        genai_errors.ClientError(404, {"error": {"message": "secret-body"}})
+    )
+    assert not_found.code == "UPSTREAM_ERROR"
+    assert not_found.retryable is False
+    assert "404" in str(not_found)
+    assert "secret-body" not in str(not_found)
+
+    server_err = upstream_error(
+        genai_errors.ServerError(503, {"error": {"message": "overloaded"}})
+    )
+    assert server_err.code == "UPSTREAM_ERROR"
+    assert server_err.retryable is True
+    assert "503" in str(server_err)
+
+    internal_err = upstream_error(
+        TypeError("StreamReader.readline() got an unexpected keyword argument")
+    )
+    assert internal_err.code == "UPSTREAM_ERROR"
+    assert internal_err.retryable is False
+    assert "StreamReader" not in str(internal_err)
+
+    class _ExplodingAdapter:
+        provider = "gemini"
+
+        async def close(self):
+            return None
+
+        async def stream_step(self, history, *, instructions, tools, on_text):
+            raise TypeError(
+                "StreamReader.readline() got an unexpected keyword argument"
+            )
+
+    _, _, _, context, _ = common_recommendation
+
+    async def run():
+        runtime = LocalAgentRuntime(_ExplodingAdapter())
+        session = ManagedSession(provider="gemini")
+        turn = runtime.start(session, uuid4(), context, "sensitive-user-prompt-text")
+        await turn.task
+        assert turn.status == "failed"
+
+    with caplog.at_level("WARNING", logger="agent.bridge"):
+        asyncio.run(run())
+
+    assert any(
+        "UPSTREAM_ERROR" in rec.message and "TypeError" in rec.message
+        for rec in caplog.records
+    )
+    assert all(
+        "sensitive-user-prompt-text" not in rec.message for rec in caplog.records
+    )

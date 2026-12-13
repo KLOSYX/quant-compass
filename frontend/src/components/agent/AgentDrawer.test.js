@@ -277,3 +277,20 @@ test('a queued stop for a rejected request cannot cancel its successor', async (
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(button('Workbench assistant')).toHaveFocus();
 });
+
+test('SSE turn error surfaces localized guidance and sanitized detail instead of bare UPSTREAM_ERROR', async () => {
+    const sseError = content('error', 2, {
+        code: 'UPSTREAM_ERROR',
+        message: 'The configured model or endpoint was not found (HTTP 404). <b>Check model</b>',
+        retryable: false
+    });
+    global.fetch
+        .mockResolvedValueOnce(status())
+        .mockResolvedValueOnce(chunks(first('send') + sseError + end(3, 'failed')));
+    await open();
+    submit('Generate CIO brief');
+    expect(await screen.findByText(/Failed · UPSTREAM_ERROR/)).toBeVisible();
+    const detail = screen.getByText(/HTTP 404/);
+    expect(detail).toBeVisible();
+    expect(detail.querySelector('b')).toBeNull();
+});

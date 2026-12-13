@@ -21,6 +21,7 @@ export default function useAgentConversation(provider) {
     const [busy, setBusy] = useState(false);
     const [stopping, setStopping] = useState(false);
     const [error, setError] = useState('');
+    const [errorDetail, setErrorDetail] = useState('');
     const [lost, setLost] = useState(false);
     const reader = useRef(null);
     const queuedStop = useRef(null);
@@ -59,6 +60,7 @@ export default function useAgentConversation(provider) {
         } catch (failure) {
             if (current.current.pending !== id) return;
             setError(failure.code || 'UPSTREAM_ERROR');
+            setErrorDetail(failure.detail || '');
             setStopping(false);
         }
     }
@@ -74,7 +76,7 @@ export default function useAgentConversation(provider) {
         const id = payload.request_id;
         const controller = new AbortController();
         reader.current = controller;
-        setBusy(true); setError('');
+        setBusy(true); setError(''); setErrorDetail('');
         let receivedDone = false;
         let querying = payload;
         try {
@@ -106,6 +108,7 @@ export default function useAgentConversation(provider) {
             if (!alive.current || receivedDone) return;
             const code = failure.code || 'STREAM_INTERRUPTED';
             setError(code);
+            setErrorDetail(failure.detail || '');
             if (code === 'SESSION_NOT_FOUND' || (code === 'TURN_NOT_FOUND' && querying.mode === 'recover')) setLost(true);
             const rejected = ['INVALID_INPUT','BODY_TOO_LARGE','BAD_REQUEST','AGENT_UNAVAILABLE','CONSENT_REQUIRED','ORIGIN_FORBIDDEN','TURN_ACTIVE','PROVIDER_MISMATCH'].includes(code);
             edit(id, turn => ({...turn, status: rejected ? 'failed' : 'unconfirmed'}));
@@ -132,19 +135,19 @@ export default function useAgentConversation(provider) {
         if (!pending || reader.current) return;
         if (!session) { setLost(true); return; }
         setTurns(previous => previous.some(turn => turn.id === pending)
-            ? previous.map(turn => turn.id === pending ? {...turn, status: 'running', error: null} : turn)
+            ? previous.map(turn => turn.id === pending ? {...turn, status: 'running', error: null, errorMessage: null, errorRetryable: false} : turn)
             : [...previous, blankTurn(pending, null, null)]);
         void exchange({mode: 'recover', session_id: session, request_id: pending});
     }
     function reset() {
         remember(null, null);
-        setTurns([]); setLost(false); setError(''); setStopping(false);
+        setTurns([]); setLost(false); setError(''); setErrorDetail(''); setStopping(false);
         setDeletePending(false); queuedStop.current = null;
     }
     async function clear() {
         const {session, pending} = current.current;
         if (pending || busy || !session) return;
-        setBusy(true); setDeletePending(true); setError('');
+        setBusy(true); setDeletePending(true); setError(''); setErrorDetail('');
         try {
             const response = await agentRequest('/sessions/' + session, 'DELETE');
             const result = await response.json();
@@ -152,6 +155,7 @@ export default function useAgentConversation(provider) {
             reset();
         } catch (failure) {
             setError(failure.code || 'UPSTREAM_ERROR');
+            setErrorDetail(failure.detail || '');
             if (failure.code === 'SESSION_NOT_FOUND') setLost(true);
         } finally { setBusy(false); }
     }
@@ -159,5 +163,5 @@ export default function useAgentConversation(provider) {
         turn => turn.kind === 'cio_brief' && turn.status === 'completed' && turn.hash
     );
     const latestBriefHash = latestBriefTurn?.hash || null;
-    return {ids, turns, busy, deletePending, stopping, error, lost, latestBriefHash, send, stop, recover, clear, reset};
+    return {ids, turns, busy, deletePending, stopping, error, errorDetail, lost, latestBriefHash, send, stop, recover, clear, reset};
 }

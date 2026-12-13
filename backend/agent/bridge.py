@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterable
 from uuid import UUID, uuid4
 
@@ -12,6 +13,8 @@ from agent.model_adapters import ToolAction, upstream_error
 from agent.registry import WORKBENCH_TOOLS
 from agent.tools import LocalTool, ToolCall, encode_json, execute_bounded, tool_failure
 from agent.turn import BridgeError, ManagedSession, ManagedTurn, TERMINAL_STATES
+
+logger = logging.getLogger(__name__)
 
 MAX_TOOLS = 8
 MAX_STEPS = 8
@@ -233,6 +236,22 @@ class LocalAgentRuntime:
             if turn.status in TERMINAL_STATES:
                 return
             error = upstream_error(exc)
+            raw_status = getattr(exc, "status_code", None)
+            if raw_status is None:
+                raw_status = getattr(exc, "code", None)
+            http_status = (
+                raw_status
+                if isinstance(raw_status, int) and not isinstance(raw_status, bool)
+                else None
+            )
+            logger.warning(
+                "Agent turn failed provider=%s request=%s code=%s exc=%s status=%s",
+                session.provider,
+                str(turn.request_id)[:8],
+                error.code,
+                type(exc).__name__,
+                http_status,
+            )
             if not turn.events or turn.events[-1][0] != "error":
                 turn.emit("error", **error.details())
             session.finish(turn, "failed")

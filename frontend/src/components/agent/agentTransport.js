@@ -44,7 +44,11 @@ export async function agentRequest(path, method, body, signal) {
         ...(payload ? {body: payload, headers: {'Content-Type': 'application/json'}} : {})});
     if (!response.ok) {
         const details = await response.json().catch(() => ({}));
-        throw Object.assign(new Error(), {code: details.error?.code || 'UPSTREAM_ERROR', session: details.session_id});
+        throw Object.assign(new Error(), {
+            code: details.error?.code || 'UPSTREAM_ERROR',
+            detail: typeof details.error?.message === 'string' && details.error.message.trim() ? details.error.message.trim() : '',
+            session: details.session_id
+        });
     }
     return response;
 }
@@ -121,7 +125,14 @@ export function applyEvent(turn, event, data) {
         return {...turn, parts};
     }
     if (event === 'tool_start' || event === 'tool_result') return {...turn, cards: {...turn.cards, [data.tool_id]: data}};
-    if (event === 'error') return {...turn, error: data.code};
+    if (event === 'error') {
+        return {
+            ...turn,
+            error: data.code,
+            errorMessage: typeof data.message === 'string' && data.message.trim() ? data.message.trim() : null,
+            errorRetryable: Boolean(data.retryable)
+        };
+    }
     if (event === 'done') return {...turn, status: data.status};
     return turn;
 }
