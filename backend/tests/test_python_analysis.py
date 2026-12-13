@@ -41,6 +41,7 @@ import statsmodels.api as sm
 from statsmodels.tsa.stattools import adfuller
 from sklearn.decomposition import PCA
 from sklearn.covariance import LedoitWolf
+from sklearn.cluster import KMeans
 from arch.bootstrap import StationaryBootstrap
 
 rng = np.random.default_rng(42)
@@ -52,6 +53,7 @@ ols = sm.OLS(df["y"], sm.add_constant(df["x"])).fit()
 adf_p = float(adfuller(x)[1])
 pca = PCA(n_components=1).fit(df)
 lw = LedoitWolf().fit(df).covariance_
+km = KMeans(n_clusters=2, n_init=2, random_state=42).fit(df)
 opt = optimize.minimize_scalar(lambda t: (t - 0.35) ** 2, bounds=(0, 1), method="bounded")
 bs = StationaryBootstrap(5, x, seed=42)
 boot_means = [float(data[0].mean()) for data, _ in bs.bootstrap(20)]
@@ -64,6 +66,7 @@ result = {
     "adf_p": round(adf_p, 4),
     "pca_evr": round(float(pca.explained_variance_ratio_[0]), 4),
     "lw_shape": list(lw.shape),
+    "km_labels": len(set(km.labels_.tolist())),
     "opt_x": round(float(opt.x), 4),
     "boot_count": len(boot_means),
     "market_data_status": market_data_status,
@@ -77,6 +80,7 @@ result = {
     assert outcome.status == "ok", outcome.error
     res = outcome.data["result"]
     assert res["lw_shape"] == [2, 2]
+    assert res["km_labels"] == 2
     assert res["opt_x"] == pytest.approx(0.35, abs=1e-4)
     assert res["boot_count"] == 20
     assert 0.8 < res["beta"] < 1.6
@@ -209,6 +213,12 @@ def test_python_analysis_excludes_unverified_eastmoney_series(common_recommendat
         "import requests",
         "import httpx",
         "import akshare",
+        "import enum\nenum.bltns.eval('1+1')",
+        "import typing\ntyping.sys.modules",
+        "import dataclasses\ndataclasses.sys",
+        "import fractions\nfractions.sys",
+        "import statistics\nstatistics.sys",
+        "import tabulate\ntabulate.io",
         "import operator\noperator.attrgetter('__globals__')",
         "from operator import attrgetter",
         "import random\nrandom._os",
@@ -334,16 +344,17 @@ def test_python_analysis_handles_syntax_errors_nan_inf_bounds_and_timeout(
     assert huge_string.status == "error"
     assert huge_string.error["code"] == "RESULT_TOO_LARGE"
 
-    broken_str = execute_bounded(
+    # `class` requires `__build_class__`, which is omitted from `_sandbox_builtins()`.
+    class_def_blocked = execute_bounded(
         PYTHON_ANALYSIS_TOOL,
         context,
         {
-            "code": "result = (lambda: None)\nclass Bad:\n    pass",
+            "code": "class Bad:\n    pass",
             "include_workbench_data": False,
         },
     )
-    assert broken_str.status == "error"
-    assert broken_str.error["code"] == "EXECUTION_ERROR"
+    assert class_def_blocked.status == "error"
+    assert class_def_blocked.error["code"] == "EXECUTION_ERROR"
 
     from agent import python_sandbox_runner
 
@@ -375,7 +386,7 @@ def test_python_sandbox_audit_hook_blocks_file_network_and_process_access(
     secret_file.write_text('{"api_key": "secret"}', encoding="utf-8")
     # Probe the runner's audit hook directly in an isolated subprocess where only safe modules are imported.
     probe = f"""
-import sys
+import ctypes, os, socket, subprocess, sys
 sys.path.insert(0, {str(python_sandbox_runner.__file__.rsplit("python_sandbox_runner.py", 1)[0])!r})
 import python_sandbox_runner as r
 r._install_audit_hook(r._python_lib_roots())
@@ -383,9 +394,11 @@ results = {{}}
 for label, fn in [
     ("read_secret", lambda: open({str(secret_file)!r}, "r")),
     ("write_file", lambda: open({str(tmp_path / "out.txt")!r}, "w")),
-    ("listdir_tmp", lambda: __import__("os").listdir({str(tmp_path)!r})),
-    ("socket_new", lambda: __import__("socket").socket()),
-    ("popen", lambda: __import__("subprocess").Popen(["echo", "hi"])),
+    ("listdir_tmp", lambda: os.listdir({str(tmp_path)!r})),
+    ("socket_new", lambda: socket.socket()),
+    ("popen", lambda: subprocess.Popen(["echo", "hi"])),
+    ("ctypes_cdll_bare", lambda: ctypes.CDLL("msvcrt" if os.name == "nt" else "libc.so.6")),
+    ("ctypes_cdll_none", lambda: sys.audit("ctypes.dlopen", None) if os.name == "nt" else ctypes.CDLL(None)),
 ]:
     try:
         fn()
@@ -394,7 +407,6 @@ for label, fn in [
         results[label] = "BLOCKED"
 print(_json.dumps(results))
 """
-    # Use standard json inside probe
     probe = probe.replace("_json.dumps", "__import__('json').dumps")
     proc = subprocess.run(
         [sys.executable, "-I", "-B", "-c", probe],
@@ -408,6 +420,8 @@ print(_json.dumps(results))
         "listdir_tmp": "BLOCKED",
         "socket_new": "BLOCKED",
         "popen": "BLOCKED",
+        "ctypes_cdll_bare": "BLOCKED",
+        "ctypes_cdll_none": "BLOCKED",
     }
 
 

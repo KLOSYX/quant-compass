@@ -62,57 +62,19 @@ FORBIDDEN_NAMES = frozenset(
 )
 
 FORBIDDEN_ATTRS = frozenset(
-    {
-        "DataSource",
-        "HDFStore",
-        "ag_code",
-        "ag_frame",
-        "cr_code",
-        "cr_frame",
-        "cr_origin",
-        "ctypeslib",
-        "f_back",
-        "f_builtins",
-        "f_code",
-        "f_globals",
-        "f_locals",
-        "format",
-        "format_map",
-        "fromfile",
-        "func_code",
-        "func_globals",
-        "gi_code",
-        "gi_frame",
-        "gi_yieldfrom",
-        "mro",
-        "read_clipboard",
-        "read_csv",
-        "read_excel",
-        "read_feather",
-        "read_fwf",
-        "read_html",
-        "read_json",
-        "read_orc",
-        "read_parquet",
-        "read_pickle",
-        "read_sas",
-        "read_spss",
-        "read_sql",
-        "read_sql_query",
-        "read_sql_table",
-        "read_stata",
-        "read_xml",
-        "subclasses",
-        "to_excel",
-        "to_feather",
-        "to_hdf",
-        "to_parquet",
-        "to_pickle",
-        "to_sql",
-        "to_stata",
-        "to_xml",
-        "tofile",
-    }
+    (
+        "DataSource HDFStore ag_code ag_frame bltns breakpoint builtins compile "
+        "cr_code cr_frame cr_origin ctypes ctypeslib delattr dir eval exec exit "
+        "f_back f_builtins f_code f_globals f_locals format format_map fromfile "
+        "func_code func_globals getattr gi_code gi_frame gi_yieldfrom globals "
+        "http importlib input io locals memoryview modules mro nt open os "
+        "pathlib posix quit read_clipboard read_csv read_excel read_feather "
+        "read_fwf read_html read_json read_orc read_parquet read_pickle "
+        "read_sas read_spss read_sql read_sql_query read_sql_table read_stata "
+        "read_xml setattr shutil socket subclasses subprocess sys to_excel "
+        "to_feather to_hdf to_parquet to_pickle to_sql to_stata to_xml tofile "
+        "urllib vars winreg"
+    ).split()
 )
 
 

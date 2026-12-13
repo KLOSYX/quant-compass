@@ -32,12 +32,14 @@ MAX_STRING_LEN = 8_000
 MAX_ENVELOPE_BYTES = 44 * 1024
 
 _BLOCKED_AUDIT_EVENTS = frozenset(
-    "_winapi.CreateProcess ftplib.connect http.client.connect http.client.putrequest "
-    "imaplib.connect os.chmod os.chown os.exec os.fork os.forkpty os.link os.makedirs "
-    "os.mkdir os.popen os.posix_spawn os.remove os.rename os.replace os.rmdir "
-    "os.spawn os.symlink os.system os.truncate os.unlink os.utime poplib.connect "
-    "pty.spawn shutil.chown shutil.copy shutil.copy2 shutil.copyfile shutil.copymode "
-    "shutil.copystat shutil.copytree shutil.make_archive shutil.move shutil.rmtree "
+    "_winapi.CreateProcess ctypes.call_function ctypes.cdata ctypes.cdata/buffer "
+    "ctypes.dlopen ctypes.dlsym ftplib.connect http.client.connect "
+    "http.client.putrequest imaplib.connect os.chmod os.chown os.exec os.fork "
+    "os.forkpty os.link os.makedirs os.mkdir os.popen os.posix_spawn os.remove "
+    "os.rename os.replace os.rmdir os.spawn os.symlink os.system os.truncate "
+    "os.unlink os.utime poplib.connect pty.spawn shutil.chown shutil.copy "
+    "shutil.copy2 shutil.copyfile shutil.copymode shutil.copystat "
+    "shutil.copytree shutil.make_archive shutil.move shutil.rmtree "
     "smtplib.connect socket.__new__ socket.bind socket.connect "
     "socket.create_connection socket.getaddrinfo socket.gethostbyname "
     "subprocess.Popen telnetlib.connect tempfile.mkdtemp tempfile.mkstemp "
@@ -165,8 +167,8 @@ def _sandbox_builtins() -> dict[str, object]:
 
 
 def _python_lib_roots() -> tuple[str, ...]:
-    candidates = [
-        os.path.join(prefix, sub)
+    prefixes = tuple(
+        os.path.realpath(prefix)
         for prefix in {
             sys.prefix,
             sys.base_prefix,
@@ -174,12 +176,17 @@ def _python_lib_roots() -> tuple[str, ...]:
             sys.base_exec_prefix,
         }
         if prefix
+    )
+    candidates = [
+        os.path.join(prefix, sub)
+        for prefix in prefixes
         for sub in ("Lib", "lib", "DLLs", "Scripts")
     ]
     roots: list[str] = []
-    for path in [*candidates, *sys.path]:
-        if not path:
-            continue
+    for path in [
+        *candidates,
+        *(p for p in sys.path if p and _is_under_roots(p, prefixes)),
+    ]:
         real = os.path.realpath(path)
         if os.path.isdir(real) and real not in roots:
             roots.append(real)
@@ -241,16 +248,6 @@ def _install_audit_hook(allowed_read_roots: tuple[str, ...]) -> None:
                 if not _is_under_roots(decoded, allowed_read_roots):
                     raise PermissionError(
                         "Directory listing outside Python runtime libraries is disabled."
-                    )
-        elif event == "ctypes.dlopen":
-            lib_arg = args[0] if args else None
-            if isinstance(lib_arg, (str, bytes)):
-                decoded = os.fsdecode(lib_arg)
-                if (os.sep in decoded or "/" in decoded) and not _is_under_roots(
-                    decoded, allowed_read_roots
-                ):
-                    raise PermissionError(
-                        "Loading shared libraries outside Python runtime is disabled."
                     )
 
     sys.addaudithook(_audit)
@@ -471,6 +468,11 @@ def _preimport_allowed(roots: list[str]) -> None:
     for mod_name in roots:
         if mod_name in ALLOWED_IMPORTS:
             _safe_import(mod_name)
+    if "sklearn" in roots:
+        from sklearn.utils.parallel import _get_threadpool_controller
+
+        with _get_threadpool_controller().limit(limits=1):
+            pass
 
 
 def _encode_envelope(envelope: dict) -> str:
