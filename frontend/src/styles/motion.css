@@ -1,0 +1,407 @@
+/* ==========================================================================
+   Quant Compass Motion & Transition System
+   Warm Paper Ledger Choreography — compositor-first & reduced-motion aware
+   ========================================================================== */
+
+:root {
+    --ease-out-ledger: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-in-ledger: cubic-bezier(0.4, 0, 1, 1);
+    --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Tactile Micro-interactions (safe color/border transitions everywhere) */
+:is(.btn, .text-link-btn, .icon-btn, .stepper-btn, .language-button, .header-subtle-btn, .import-tab-btn, .agent-fab, .action-check-box) {
+    transition:
+        background-color 160ms var(--ease-smooth),
+        border-color 160ms var(--ease-smooth),
+        color 160ms var(--ease-smooth),
+        box-shadow 180ms var(--ease-out-ledger),
+        transform 140ms var(--ease-out-ledger);
+}
+
+:is(.ledger-entry-card, .plain-goal-card, .fund-light-card, .action-check-card, .holding-card-row, .import-review-card) {
+    transition:
+        border-color 180ms var(--ease-smooth),
+        background-color 180ms var(--ease-smooth),
+        box-shadow 220ms var(--ease-out-ledger),
+        transform 220ms var(--ease-out-ledger),
+        opacity 180ms var(--ease-smooth);
+}
+
+.workbench-stage {
+    min-width: 0;
+    overflow-x: clip;
+}
+
+/* Smooth proportional width interpolation for allocation bars */
+:is(.category-bar-track, .target-weight-track, .exposure-track) > span {
+    transition: width 360ms var(--ease-out-ledger), background-color 220ms ease;
+}
+
+/* Chevron smooth rotations */
+:is(.plain-weights-disclosure, .date-range-drawer) > summary svg:last-child,
+.exceptions-toggle-right svg {
+    transition: transform 220ms var(--ease-out-ledger);
+}
+:is(.plain-weights-disclosure, .date-range-drawer)[open] > summary svg:last-child {
+    transform: rotate(180deg);
+}
+
+/* Top-Layer Backtest Popover */
+.backtest-note-popover {
+    opacity: 0;
+    transition:
+        opacity 180ms var(--ease-out-ledger),
+        transform 180ms var(--ease-out-ledger),
+        display 180ms var(--ease-out-ledger);
+    transition-behavior: allow-discrete;
+}
+.backtest-note-popover.show {
+    display: block;
+    opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    /* Tactile hover & press states */
+    .brand-mark {
+        transition: transform 240ms var(--ease-out-ledger), background-color 160ms ease;
+    }
+    .brand-home-btn:hover .brand-mark {
+        transform: rotate(-8deg) scale(1.04);
+    }
+    .brand-home-btn:active .brand-mark {
+        transform: scale(0.96);
+    }
+
+    :is(.btn, .stepper-btn, .language-button, .header-subtle-btn, .import-tab-btn, .action-check-box):not(:disabled):active {
+        transform: translateY(1px) scale(0.985);
+    }
+    .agent-fab:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 10px 26px rgb(28 30 27 / 0.14), 0 2px 4px rgb(28 30 27 / 0.06);
+    }
+    .agent-fab:active {
+        transform: translateY(0) scale(0.975);
+    }
+
+    .ledger-entry-card:hover,
+    .plain-goal-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 6px 20px rgb(28 30 27 / 0.06), 0 1px 3px rgb(28 30 27 / 0.04);
+        border-color: var(--border-strong);
+    }
+    .action-check-card:hover:not(.is-checked) {
+        border-color: var(--border-strong);
+        box-shadow: 0 4px 14px rgb(28 30 27 / 0.05);
+    }
+    .action-check-card.is-checked .action-check-box svg {
+        animation: ledger-check-pop 220ms var(--ease-out-ledger) both;
+    }
+
+    .backtest-note-popover {
+        transform: translateY(-4px) scale(0.98);
+    }
+    .backtest-note-popover.show {
+        transform: translateY(0) scale(1);
+    }
+    @starting-style {
+        .backtest-note-popover.show {
+            opacity: 0;
+            transform: translateY(-4px) scale(0.98);
+        }
+    }
+
+    /* ======================================================================
+       View Transitions API — Scoped Named Elements & Directional Motion
+       ====================================================================== */
+    html[data-vt-scope="page"] .app-header {
+        view-transition-name: app-header;
+    }
+    html[data-vt-scope="page"] .agent-fab {
+        view-transition-name: agent-fab;
+    }
+    html[data-vt-scope="page"] .workbench-stage {
+        view-transition-name: workbench-stage;
+    }
+
+    html[data-vt-scope="drawer"] .agent-overlay {
+        view-transition-name: agent-backdrop;
+    }
+    html[data-vt-scope="drawer"] .agent-drawer {
+        view-transition-name: agent-drawer;
+    }
+
+    html[data-vt-scope="modal"] .import-modal-overlay {
+        view-transition-name: import-backdrop;
+    }
+    html[data-vt-scope="modal"] .import-modal {
+        view-transition-name: import-modal;
+    }
+
+    /* Keep root static when a scoped transition runs */
+    html[data-vt-scope]::view-transition-old(root),
+    html[data-vt-scope]::view-transition-new(root) {
+        animation: none;
+    }
+
+    html[data-vt-scope="page"]::view-transition-group(app-header) {
+        z-index: 20;
+        animation: none;
+    }
+    html[data-vt-scope="page"]::view-transition-old(app-header),
+    html[data-vt-scope="page"]::view-transition-new(app-header),
+    html[data-vt-scope="page"]::view-transition-old(agent-fab),
+    html[data-vt-scope="page"]::view-transition-new(agent-fab) {
+        animation-duration: 180ms;
+    }
+    html[data-vt-scope="page"]::view-transition-group(agent-fab) {
+        z-index: 30;
+        animation: none;
+    }
+
+    html[data-vt-scope="page"]::view-transition-group(workbench-stage) {
+        z-index: 1;
+        overflow: clip;
+        animation-duration: 280ms;
+        animation-timing-function: var(--ease-out-ledger);
+    }
+    html[data-vt-scope="page"]::view-transition-old(workbench-stage),
+    html[data-vt-scope="page"]::view-transition-new(workbench-stage) {
+        height: auto;
+        width: 100%;
+        object-fit: none;
+        object-position: top center;
+    }
+
+    /* Forward: Home -> Monthly / Goal / Research */
+    html[data-vt="forward"]::view-transition-old(workbench-stage) {
+        animation: vt-stage-out-left 220ms var(--ease-in-ledger) both;
+    }
+    html[data-vt="forward"]::view-transition-new(workbench-stage) {
+        animation: vt-stage-in-right 300ms var(--ease-out-ledger) both;
+    }
+
+    /* Backward: Wizard / Research -> Home */
+    html[data-vt="backward"]::view-transition-old(workbench-stage) {
+        animation: vt-stage-out-right 220ms var(--ease-in-ledger) both;
+    }
+    html[data-vt="backward"]::view-transition-new(workbench-stage) {
+        animation: vt-stage-in-left 300ms var(--ease-out-ledger) both;
+    }
+
+    /* Lateral: Goal <-> Monthly <-> Research */
+    html[data-vt="lateral"]::view-transition-old(workbench-stage) {
+        animation: vt-stage-fade-out 180ms var(--ease-in-ledger) both;
+    }
+    html[data-vt="lateral"]::view-transition-new(workbench-stage) {
+        animation: vt-stage-rise-in 260ms var(--ease-out-ledger) both;
+    }
+
+    /* Drawer Entry & Exit (View Transition — keeps live DOM free of X-transform rounding) */
+    html[data-vt-scope="drawer"]::view-transition-group(agent-backdrop) {
+        z-index: 40;
+    }
+    html[data-vt-scope="drawer"]::view-transition-group(agent-drawer) {
+        z-index: 41;
+    }
+    html[data-vt="drawer-open"]::view-transition-new(agent-backdrop):only-child {
+        animation: vt-fade-in 220ms var(--ease-out-ledger) both;
+    }
+    html[data-vt="drawer-open"]::view-transition-new(agent-drawer):only-child {
+        animation: vt-drawer-in-right 280ms var(--ease-out-ledger) both;
+    }
+    html[data-vt="drawer-close"]::view-transition-old(agent-backdrop):only-child {
+        animation: vt-fade-out 220ms var(--ease-in-ledger) both;
+    }
+    html[data-vt="drawer-close"]::view-transition-old(agent-drawer):only-child {
+        animation: vt-drawer-out-right 230ms var(--ease-in-ledger) both;
+    }
+
+    /* Modal Exit (View Transition) */
+    html[data-vt-scope="modal"]::view-transition-group(import-backdrop) {
+        z-index: 40;
+    }
+    html[data-vt-scope="modal"]::view-transition-group(import-modal) {
+        z-index: 41;
+    }
+    html[data-vt="modal-close"]::view-transition-old(import-backdrop):only-child {
+        animation: vt-fade-out 180ms var(--ease-in-ledger) both;
+    }
+    html[data-vt="modal-close"]::view-transition-old(import-modal):only-child {
+        animation: vt-modal-out 190ms var(--ease-in-ledger) both;
+    }
+
+    /* Fallback Page Entrance (when View Transitions API is unavailable) */
+    .workbench-stage.is-fallback-forward {
+        animation: vt-stage-in-right 280ms var(--ease-out-ledger) both;
+    }
+    .workbench-stage.is-fallback-backward {
+        animation: vt-stage-in-left 280ms var(--ease-out-ledger) both;
+    }
+    .workbench-stage.is-fallback-lateral {
+        animation: vt-stage-rise-in 240ms var(--ease-out-ledger) both;
+    }
+
+    /* Multi-step Wizard Stepper Transitions */
+    .wizard-step-stage.is-step-forward {
+        animation: vt-step-in-right 260ms var(--ease-out-ledger) both;
+    }
+    .wizard-step-stage.is-step-backward {
+        animation: vt-step-in-left 260ms var(--ease-out-ledger) both;
+    }
+    .wizard-step-stage.is-step-none {
+        animation: vt-step-fade 200ms var(--ease-out-ledger) both;
+    }
+
+    /* Drawer & Modal Animations */
+    .agent-drawer {
+        transition: width 260ms var(--ease-out-ledger);
+    }
+    .agent-panel-stage {
+        animation: vt-step-fade 200ms var(--ease-out-ledger) both;
+    }
+    .agent-turn {
+        animation: ledger-reveal-up 220ms var(--ease-out-ledger) both;
+    }
+
+    .import-modal-overlay {
+        animation: vt-fade-in 200ms var(--ease-out-ledger) both;
+    }
+    .import-modal {
+        animation: vt-modal-in 240ms var(--ease-out-ledger) both;
+    }
+    .import-input-stage,
+    .import-review-stage {
+        animation: vt-step-fade 200ms var(--ease-out-ledger) both;
+    }
+
+    /* Native <details> Smooth Expand/Collapse */
+    :is(.workbench-drawer, .methodology-notes, .plain-weights-disclosure, .settings-disclosure, .import-sources-details)::details-content {
+        interpolate-size: allow-keywords;
+        overflow: clip;
+        contain: layout;
+        transition:
+            block-size 240ms var(--ease-out-ledger),
+            opacity 200ms ease,
+            content-visibility 240ms allow-discrete;
+    }
+    :is(.workbench-drawer, .methodology-notes, .plain-weights-disclosure, .settings-disclosure, .import-sources-details):not([open])::details-content {
+        block-size: 0;
+        opacity: 0;
+    }
+
+    /* Conditional Panels & Banners */
+    .settings-panel,
+    .fund-card-drawer,
+    .target-change-preview,
+    .proxy-quick-banner,
+    .stale-plan-banner,
+    .inline-alert,
+    .state-notice {
+        animation: ledger-reveal-up 210ms var(--ease-out-ledger) both;
+    }
+
+    /* Staggered Card / Section Choreography (skip when VT snapshot handles entrance) */
+    .workbench-stage.is-stage-initial .ledger-home > * {
+        animation: ledger-reveal-up 280ms var(--ease-out-ledger) both;
+    }
+    .workbench-stage.is-stage-initial .ledger-home > *:nth-child(2) { animation-delay: 40ms; }
+    .workbench-stage.is-stage-initial .ledger-home > *:nth-child(3) { animation-delay: 80ms; }
+    .workbench-stage.is-stage-initial .ledger-home > *:nth-child(4) { animation-delay: 120ms; }
+
+    .workbench-stage:not(.is-stage-vt) .kpi-trio > .kpi-card {
+        animation: ledger-reveal-up 260ms var(--ease-out-ledger) both;
+    }
+    .workbench-stage:not(.is-stage-vt) .kpi-trio > .kpi-card:nth-child(2) { animation-delay: 45ms; }
+    .workbench-stage:not(.is-stage-vt) .kpi-trio > .kpi-card:nth-child(3) { animation-delay: 90ms; }
+
+    .workbench-stage:not(.is-stage-vt) .plain-goal-grid > .plain-goal-card {
+        animation: ledger-reveal-up 280ms var(--ease-out-ledger) both;
+    }
+    .workbench-stage:not(.is-stage-vt) .plain-goal-grid > .plain-goal-card:nth-child(2) { animation-delay: 45ms; }
+    .workbench-stage:not(.is-stage-vt) .plain-goal-grid > .plain-goal-card:nth-child(3) { animation-delay: 90ms; }
+
+    /* Warm Paper Skeleton Shimmer */
+    .loading-panel i {
+        background: linear-gradient(
+            90deg,
+            var(--bg-elevated) 20%,
+            var(--bg-card) 50%,
+            var(--bg-elevated) 80%
+        );
+        background-size: 200% 100%;
+        animation: ledger-shimmer 1.5s var(--ease-smooth) infinite;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html {
+        scroll-behavior: auto;
+    }
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+        animation: none !important;
+    }
+    .loading-panel i {
+        animation: none;
+    }
+}
+
+@keyframes vt-stage-out-left {
+    to { opacity: 0; transform: translate3d(-18px, 0, 0); }
+}
+@keyframes vt-stage-in-right {
+    from { opacity: 0; transform: translate3d(20px, 0, 0); }
+}
+@keyframes vt-stage-out-right {
+    to { opacity: 0; transform: translate3d(18px, 0, 0); }
+}
+@keyframes vt-stage-in-left {
+    from { opacity: 0; transform: translate3d(-20px, 0, 0); }
+}
+@keyframes vt-stage-fade-out {
+    to { opacity: 0; transform: translate3d(0, -6px, 0); }
+}
+@keyframes vt-stage-rise-in {
+    from { opacity: 0; transform: translate3d(0, 10px, 0); }
+}
+@keyframes vt-step-in-right {
+    from { opacity: 0; transform: translate3d(16px, 0, 0); }
+}
+@keyframes vt-step-in-left {
+    from { opacity: 0; transform: translate3d(-16px, 0, 0); }
+}
+@keyframes vt-step-fade {
+    from { opacity: 0; transform: translate3d(0, 6px, 0); }
+}
+@keyframes vt-fade-in {
+    from { opacity: 0; }
+}
+@keyframes vt-fade-out {
+    to { opacity: 0; }
+}
+@keyframes vt-drawer-in-right {
+    from { opacity: 0.4; transform: translate3d(100%, 0, 0); }
+}
+@keyframes vt-drawer-out-right {
+    to { opacity: 0.2; transform: translate3d(100%, 0, 0); }
+}
+@keyframes vt-modal-in {
+    from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.975); }
+}
+@keyframes vt-modal-out {
+    to { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.975); }
+}
+@keyframes ledger-reveal-up {
+    from { opacity: 0; transform: translate3d(0, 8px, 0); }
+}
+@keyframes ledger-check-pop {
+    0% { transform: scale(0.55); }
+    70% { transform: scale(1.14); }
+    100% { transform: scale(1); }
+}
+@keyframes ledger-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}

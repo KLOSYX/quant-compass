@@ -4,15 +4,12 @@ import { downloadPortfolioReport } from '../exportPortfolioReport';
 import { sameTargetWeights } from '../TargetChangePreview';
 import {
     getISODate,
-    getStoredNumber,
-    getStoredPercentWithLegacyRatioSupport,
     sanitizeLegacyHoldings,
     getRecommendedFrontierPoint
 } from '../portfolioViewUtils';
 
 import {
     getStoredJson,
-    getStoredBool,
     parseFees,
     targetProblem,
     postPortfolioRequest,
@@ -22,15 +19,28 @@ import {
 } from './workbenchHelpers';
 import { getActionableProxyFunds } from '../components/HistoryProxyBatchCard';
 import { commitHoldingsImport } from './holdingsImportApply';
+import { useWorkbenchSettings } from './useWorkbenchSettings';
+import { navigateWithViewTransition } from '../utils/viewTransition';
 
 export { targetProblem };
 
-export function useWorkbenchState({ t, language, onProgressChange, externalView, onViewChange }) {
+export function useWorkbenchState({ t, language, onProgressChange, externalView, externalNav, onViewChange }) {
     const [internalView, setInternalView] = useState('home');
+    const [internalNav, setInternalNav] = useState({ mode: 'initial', direction: 'none' });
     const activeView = externalView ?? internalView;
-    const setActiveView = next => {
-        setInternalView(next);
-        onViewChange?.(next);
+    const navTransition = externalNav ?? internalNav;
+    const setActiveView = (next, afterUpdate) => {
+        if (onViewChange) {
+            onViewChange(next, afterUpdate);
+            return;
+        }
+        navigateWithViewTransition({
+            currentView: activeView,
+            nextView: next,
+            setNavTransition: setInternalNav,
+            setView: setInternalView,
+            afterUpdate
+        });
     };
     const [monthlyStep, setMonthlyStep] = useState(1);
     const [goalStep, setGoalStep] = useState(1);
@@ -72,45 +82,16 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     const [initialHoldings, setInitialHoldings] = useState(() => sanitizeLegacyHoldings(getStoredJson('initialHoldings', {})));
     const [currentCash, setCurrentCash] = useState(() => localStorage.getItem('currentCash') || '');
 
-    const [showAdvancedParams, setShowAdvancedParams] = useState(false);
-    const [estimationWindow, setEstimationWindow] = useState(() => getStoredNumber('estimationWindow', 36));
-    const [rebalanceBand, setRebalanceBand] = useState(() => getStoredNumber('rebalanceBand', 2));
-    const [rebalanceEnabled, setRebalanceEnabled] = useState(() => localStorage.getItem('rebalanceEnabled') !== 'false');
-    const [rebalanceTrimMode, setRebalanceTrimMode] = useState(() =>
-        localStorage.getItem('rebalanceTrimMode') === 'to_target' ? 'to_target' : 'to_band');
-    useEffect(() => {
-        localStorage.setItem('rebalanceEnabled', String(rebalanceEnabled));
-        localStorage.setItem('rebalanceTrimMode', rebalanceTrimMode);
-    }, [rebalanceEnabled, rebalanceTrimMode]);
-
-    const [availableCash, setAvailableCash] = useState(() => getStoredNumber('availableCash', 0));
-    const [pendingProceeds, setPendingProceeds] = useState(() => getStoredNumber('pendingProceeds', 0));
-    const [pendingSells, setPendingSells] = useState(() => getStoredJson('pendingSells', {}));
-    const [redemptionLimits, setRedemptionLimits] = useState(() => getStoredJson('redemptionLimits', {}));
-    const [addedExceptionCodes, setAddedExceptionCodes] = useState([]);
-    const exceptionCodes = fundCodes.filter(code => addedExceptionCodes.includes(code)
-        || (pendingSells[code] !== undefined && pendingSells[code] !== '')
-        || (redemptionLimits[code] !== undefined && redemptionLimits[code] !== ''));
-    const updateException = (code, value, state, setter, storageKey) => {
-        const next = { ...state, [code]: value };
-        setter(next);
-        localStorage.setItem(storageKey, JSON.stringify(next));
-    };
-    const removeException = code => {
-        setAddedExceptionCodes(previous => previous.filter(item => item !== code));
-        updateException(code, '', pendingSells, setPendingSells, 'pendingSells');
-        updateException(code, '', redemptionLimits, setRedemptionLimits, 'redemptionLimits');
-    };
-
-    const [minimumCashReserve, setMinimumCashReserve] = useState(() => getStoredNumber('minimumCashReserve', 0));
-    const [enableCvarConstraint, setEnableCvarConstraint] = useState(() => getStoredBool('enableCvarConstraint', true));
-    const [cvarConfidence, setCvarConfidence] = useState(() => getStoredPercentWithLegacyRatioSupport('cvarConfidence', 95));
-    const [cvarLimit, setCvarLimit] = useState(() => getStoredPercentWithLegacyRatioSupport('cvarLimit', 8));
-    const [riskHorizonDays, setRiskHorizonDays] = useState(() => getStoredNumber('riskHorizonDays', 21));
-    const [enableDrawdownConstraint, setEnableDrawdownConstraint] = useState(() => getStoredBool('enableDrawdownConstraint', true));
-    const [maxDrawdownLimit, setMaxDrawdownLimit] = useState(() => getStoredPercentWithLegacyRatioSupport('maxDrawdownLimit', 20));
-    const [planningPeriodDays, setPlanningPeriodDays] = useState(() => getStoredNumber('planningPeriodDays', 30));
-    const [plannedPurchaseDays, setPlannedPurchaseDays] = useState(() => getStoredNumber('estimatedTradingDays', 21));
+    const settings = useWorkbenchSettings(fundCodes);
+    const {
+        rebalanceEnabled, rebalanceTrimMode, minimumCashReserve,
+        availableCash, pendingProceeds, pendingSells, setPendingSells,
+        redemptionLimits, setRedemptionLimits, addedExceptionCodes,
+        setAddedExceptionCodes, plannedPurchaseDays, planningPeriodDays,
+        rebalanceBand, estimationWindow, enableCvarConstraint,
+        cvarConfidence, cvarLimit, riskHorizonDays,
+        enableDrawdownConstraint, maxDrawdownLimit
+    } = settings;
 
     const [strategyResult, setStrategyResult] = useState(null);
     const [recommendationResult, setRecommendationResult] = useState(null);
@@ -554,10 +535,10 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         setCheckedActions(prev => ({ ...prev, [key]: !prev[key] }));
     };
 
-    const openHome = () => { setError(null); setActiveView('home'); };
-    const openMonthly = (step = 1) => { setError(null); setActiveView('monthly'); setMonthlyStep(step); };
-    const openGoal = (step = 1) => { setError(null); setActiveView('goal'); setGoalStep(step); };
-    const openResearch = () => { setError(null); setActiveView('research'); };
+    const openHome = () => setActiveView('home', () => setError(null));
+    const openMonthly = (step = 1) => setActiveView('monthly', () => { setError(null); setMonthlyStep(step); });
+    const openGoal = (step = 1) => setActiveView('goal', () => { setError(null); setGoalStep(step); });
+    const openResearch = () => setActiveView('research', () => setError(null));
 
     const canUndoTarget = previousTarget && !problemWith(previousTarget) && !sameTargetWeights(previousTarget, selectedPoint);
     const historyActions = {
@@ -566,21 +547,8 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         onSubstituteChange: (code, primary) => handleSubstituteForChange(code, primary, true)
     };
 
-    const settings = {
-        rebalanceEnabled, setRebalanceEnabled, rebalanceTrimMode, setRebalanceTrimMode,
-        showAdvancedParams, setShowAdvancedParams, minimumCashReserve, setMinimumCashReserve,
-        availableCash, setAvailableCash, pendingProceeds, setPendingProceeds,
-        exceptionCodes, pendingSells, setPendingSells, redemptionLimits, setRedemptionLimits,
-        updateException, removeException, setAddedExceptionCodes, plannedPurchaseDays,
-        setPlannedPurchaseDays, planningPeriodDays, setPlanningPeriodDays, rebalanceBand,
-        setRebalanceBand, estimationWindow, setEstimationWindow, enableCvarConstraint,
-        setEnableCvarConstraint, cvarConfidence, setCvarConfidence, cvarLimit, setCvarLimit,
-        riskHorizonDays, setRiskHorizonDays, enableDrawdownConstraint, setEnableDrawdownConstraint,
-        maxDrawdownLimit, setMaxDrawdownLimit
-    };
-
     return {
-        activeView, setActiveView, monthlyStep, setMonthlyStep, goalStep, setGoalStep,
+        activeView, navTransition, setActiveView, monthlyStep, setMonthlyStep, goalStep, setGoalStep,
         openHome, openMonthly, openGoal, openResearch,
         fundCodes, fundNames, fundFees, fundBuyFees, fundSellFees, fundInvestmentLimits,
         fundSubstituteFor, fundHistoryProxies, fundAssetCategories, startDate, endDate,

@@ -8,6 +8,7 @@ import AgentToolCard, { AgentToolSteps } from './AgentToolCard';
 import AgentSettingsPanel from './AgentSettingsPanel';
 import AgentBriefRenderer from './AgentBriefRenderer';
 import { buildCioBriefRequest, deriveProactiveSignals } from './proactiveSignals';
+import { runViewTransition } from '../../utils/viewTransition';
 import '../../styles/agent.css';
 
 const KNOWN_ERROR_LABELS = new Set([
@@ -37,7 +38,8 @@ export default function AgentDrawer({
     const [scope, setScope] = useState('auto');
     const [text, setText] = useState('');
     const [deferredTrigger, setDeferredTrigger] = useState(null);
-    const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null), bodyRef = useRef(null), prevTurnsLen = useRef(0);
+    const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null), bodyRef = useRef(null), prevTurnsLen = useRef(0), openRef = useRef(open);
+    openRef.current = open;
     const openai = useAgentConversation('openai'), gemini = useAgentConversation('gemini');
     const [provider, setSelection] = useState(() => {
         if (gemini.ids.pending) return 'gemini';
@@ -66,10 +68,25 @@ export default function AgentDrawer({
     );
     const { signals } = deriveProactiveSignals(workbench, t);
     const label = key => t('agent_' + key);
+    const openDrawer = useCallback(() => {
+        runViewTransition({
+            scope: 'drawer',
+            type: openRef.current ? 'none' : 'drawer-open',
+            update: () => setOpen(true)
+        });
+    }, []);
     const close = useCallback(() => {
-        setDeferredTrigger(null);
-        setOpen(false);
-        trigger.current?.focus();
+        runViewTransition({
+            scope: 'drawer',
+            type: 'drawer-close',
+            update: () => {
+                setDeferredTrigger(null);
+                setOpen(false);
+            },
+            onAfterDomUpdate: () => {
+                trigger.current?.focus();
+            }
+        });
     }, []);
 
     const toggleWide = () => {
@@ -100,13 +117,19 @@ export default function AgentDrawer({
 
     useEffect(() => {
         if (!pendingTrigger) return;
-        setDeferredTrigger(pendingTrigger);
-        setOpen(true);
-        setView('chat');
-        if (pendingTrigger.scope && stages.includes(pendingTrigger.scope)) {
-            setScope(pendingTrigger.scope);
-        }
         onTriggerConsumed?.();
+        runViewTransition({
+            scope: 'drawer',
+            type: openRef.current ? 'none' : 'drawer-open',
+            update: () => {
+                setDeferredTrigger(pendingTrigger);
+                setOpen(true);
+                setView('chat');
+                if (pendingTrigger.scope && stages.includes(pendingTrigger.scope)) {
+                    setScope(pendingTrigger.scope);
+                }
+            }
+        });
     }, [pendingTrigger, onTriggerConsumed]);
 
     useEffect(() => {
@@ -230,7 +253,7 @@ export default function AgentDrawer({
 
     return <>
         <button type="button" className="agent-fab" ref={trigger} aria-label={label('open')}
-            aria-controls="workbench-agent" aria-expanded={open} onClick={() => setOpen(true)}>
+            aria-controls="workbench-agent" aria-expanded={open} onClick={openDrawer}>
             <Sparkles size={17} aria-hidden="true" />
             <span>{label('open')}</span>
             {signals.length > 0 && (
@@ -271,7 +294,7 @@ export default function AgentDrawer({
                 </header>
 
                 {view === 'settings' ? (
-                    <div className="agent-body">
+                    <div key="settings" className="agent-body agent-panel-stage">
                         <AgentSettingsPanel
                             status={status?.error ? null : status}
                             initialProvider={activeProvider}
@@ -279,7 +302,7 @@ export default function AgentDrawer({
                             onSaved={handleSettingsSaved}
                         />
                     </div>
-                ) : <>
+                ) : <div key="chat" className="agent-panel-stage agent-chat-shell">
                     <div className="agent-context-bar">
                         {status?.providers && (
                             <label className="agent-context-pill">
@@ -522,7 +545,7 @@ export default function AgentDrawer({
                             <p>{label('localRuntimeRetention')}</p>
                         </details>
                     </form>
-                </>}
+                </div>}
             </section>
         </div>}
     </>;

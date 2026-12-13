@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, FileSpreadsheet, Sparkles, Upload, X } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
 import { formatErrorDetail } from '../hooks/workbenchHelpers';
+import { runViewTransition } from '../utils/viewTransition';
 import HoldingsImportReviewList from './HoldingsImportReviewList';
 import '../styles/importModal.css';
 
@@ -55,6 +56,13 @@ export default function HoldingsImportModal({
     const [unmatchedDecisions, setUnmatchedDecisions] = useState({});
     const [applyCash, setApplyCash] = useState(true);
     const closeRef = useRef(null);
+    const requestClose = useCallback(() => {
+        runViewTransition({
+            scope: 'modal',
+            type: 'modal-close',
+            update: onClose
+        });
+    }, [onClose]);
 
     useEffect(() => {
         if (!open) {
@@ -70,10 +78,10 @@ export default function HoldingsImportModal({
             return undefined;
         }
         closeRef.current?.focus();
-        const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } };
+        const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); requestClose(); } };
         document.addEventListener('keydown', onKey);
         return () => document.removeEventListener('keydown', onKey);
-    }, [open, onClose]);
+    }, [open, requestClose]);
 
     const workbenchFundsMap = useMemo(() => (
         Object.fromEntries(fundCodes.map(code => [code, fundNames[code] || code]))
@@ -292,13 +300,13 @@ export default function HoldingsImportModal({
             applyCash: applyCash && hasCash && totals.cashTotal > 0,
             unmatchedDecisions: activeUnmatchedDecisions
         });
-        onClose();
+        requestClose();
     };
 
     if (!open) return null;
 
     return (
-        <div className="import-modal-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+        <div className="import-modal-overlay" onMouseDown={e => { if (e.target === e.currentTarget) requestClose(); }}>
             <section
                 className="import-modal"
                 role="dialog"
@@ -313,7 +321,7 @@ export default function HoldingsImportModal({
                         </h3>
                         <p className="panel-copy">{t('import_subtitle')}</p>
                     </div>
-                    <button ref={closeRef} type="button" className="agent-icon-btn" aria-label={t('import_close')} onClick={onClose}>
+                    <button ref={closeRef} type="button" className="agent-icon-btn" aria-label={t('import_close')} onClick={requestClose}>
                         <X size={18} />
                     </button>
                 </header>
@@ -539,7 +547,7 @@ export default function HoldingsImportModal({
                 <footer className="import-modal-foot">
                     {!parsed ? (
                         <>
-                            <button type="button" className="btn btn-secondary" onClick={onClose}>{t('import_close')}</button>
+                            <button type="button" className="btn btn-secondary" onClick={requestClose}>{t('import_close')}</button>
                             <button
                                 type="button"
                                 className="btn btn-primary"
