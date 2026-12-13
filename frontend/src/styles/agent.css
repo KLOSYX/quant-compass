@@ -6,7 +6,7 @@
     border: 1px solid var(--border-strong); border-radius: 999px;
     background: var(--bg-card); color: var(--text-primary); font-weight: 600; letter-spacing: -0.01em;
     box-shadow: 0 6px 20px rgb(28 30 27 / 0.12), 0 1px 2px rgb(28 30 27 / 0.06);
-    transition: background 150ms ease, border-color 150ms ease, transform 120ms ease; cursor: pointer;
+    cursor: pointer;
 }
 .agent-fab svg { color: var(--accent-warm); }
 .agent-fab-dot {
@@ -15,7 +15,6 @@
     font-size: 0.7rem; font-weight: 700; line-height: 1;
 }
 .agent-fab:hover { background: var(--bg-surface); border-color: var(--accent-primary); }
-.agent-fab:active { transform: translateY(1px); }
 
 .agent-overlay {
     position: fixed; inset: 0; z-index: 1000; display: flex; justify-content: flex-end;
@@ -25,8 +24,9 @@
     background: var(--bg-primary); color: var(--text-primary); width: min(100%, 31rem);
     height: 100%; height: 100dvh; display: flex; flex-direction: column;
     border-left: 1px solid var(--border-color); box-shadow: -8px 0 32px rgb(28 30 27 / 0.12);
-    overflow: hidden; transition: width 180ms ease;
+    overflow: hidden;
 }
+.agent-chat-shell { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .agent-drawer.is-wide { width: min(100%, 48rem); }
 
 .agent-head {

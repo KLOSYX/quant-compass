@@ -8,6 +8,7 @@ import AgentToolCard, { AgentToolSteps } from './AgentToolCard';
 import AgentSettingsPanel from './AgentSettingsPanel';
 import AgentBriefRenderer from './AgentBriefRenderer';
 import { buildCioBriefRequest, deriveProactiveSignals } from './proactiveSignals';
+import { runViewTransition } from '../../utils/viewTransition';
 import '../../styles/agent.css';
 
 const KNOWN_ERROR_LABELS = new Set([
@@ -67,9 +68,17 @@ export default function AgentDrawer({
     const { signals } = deriveProactiveSignals(workbench, t);
     const label = key => t('agent_' + key);
     const close = useCallback(() => {
-        setDeferredTrigger(null);
-        setOpen(false);
-        trigger.current?.focus();
+        runViewTransition({
+            scope: 'drawer',
+            type: 'drawer-close',
+            update: () => {
+                setDeferredTrigger(null);
+                setOpen(false);
+            },
+            onAfterDomUpdate: () => {
+                trigger.current?.focus();
+            }
+        });
     }, []);
 
     const toggleWide = () => {
@@ -271,7 +280,7 @@ export default function AgentDrawer({
                 </header>
 
                 {view === 'settings' ? (
-                    <div className="agent-body">
+                    <div key="settings" className="agent-body agent-panel-stage">
                         <AgentSettingsPanel
                             status={status?.error ? null : status}
                             initialProvider={activeProvider}
@@ -279,7 +288,7 @@ export default function AgentDrawer({
                             onSaved={handleSettingsSaved}
                         />
                     </div>
-                ) : <>
+                ) : <div key="chat" className="agent-panel-stage agent-chat-shell">
                     <div className="agent-context-bar">
                         {status?.providers && (
                             <label className="agent-context-pill">
@@ -522,7 +531,7 @@ export default function AgentDrawer({
                             <p>{label('localRuntimeRetention')}</p>
                         </details>
                     </form>
-                </>}
+                </div>}
             </section>
         </div>}
     </>;

@@ -3,6 +3,7 @@
 @import './styles/recommendation.css';
 @import './styles/analysis.css';
 @import './styles/wizard.css';
+@import './styles/motion.css';
 
 /* Shared presentation utilities for diagnostic views */
 .flex { display: flex; }
