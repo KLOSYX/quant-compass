@@ -194,7 +194,13 @@ const labels = {
     top_hidden_risk: ['首要隐性风险', 'Top hidden risk'], risk_findings: ['风险诊断列表', 'Risk findings'],
     unspent_breakdown: ['滞留资金拆解', 'Unspent cash breakdown'], limited_assets: ['受限标的', 'Limited assets'],
     narrowed: ['收窄', 'Narrowed'], widened: ['扩大', 'Widened'], unchanged: ['基本持平', 'Unchanged'],
-    no_previous_plan: ['暂无前序记录', 'No previous plan'], compared: ['已对比前序方案', 'Compared with previous plan']
+    no_previous_plan: ['暂无前序记录', 'No previous plan'], compared: ['已对比前序方案', 'Compared with previous plan'],
+    stepsRunning: ['正在核查 {count} 项工作台数据…', 'Checking {count} workbench sources…'],
+    stepsDone: ['已分析 · 调用 {count} 次工具', 'Analyzed · {count} tool calls'],
+    stepsDoneOne: ['已分析 · 调用 1 次工具', 'Analyzed · 1 tool call'],
+    stepsFailed: ['分析中断 · 已执行 {count} 次工具', 'Interrupted · {count} tool calls'],
+    thinking: ['正在思考…', 'Thinking…'],
+    shortcutsToggle: ['快捷分析与雷达', 'Quick actions & radar']
 };
 export const agentTranslations = Object.fromEntries(['zh', 'en'].map((language, index) => [
     language, Object.fromEntries(Object.entries(labels).map(([key, pair]) => ['agent_' + key, pair[index]]))

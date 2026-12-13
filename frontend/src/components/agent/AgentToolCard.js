@@ -1,8 +1,9 @@
 import React from 'react';
+import { AlertCircle, CheckCircle2, ChevronRight, Loader2 } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 
 const moneyKeys = new Set(('monthly_budget monthly_budget_delta opening_cash current_cash cash_after cash_reserve_shortfall gross_buy gross_sell net_buy net_sale_proceeds buy_fee sell_fee transaction_fees buy_fees sell_fees opening_pending new_pending pending_after settled_sale_proceeds available_existing_cash minimum_cash_reserve target_cash unspent_amount opening_wealth_with_contribution projected_total_wealth current_holding target_holding executable_holding target_deviation target_deviations group_target_deviations fills fees').split(' '));
-function DataView({value, t, field}) {
+function DataView({ value, t, field }) {
     if (value === null || value === undefined) return <span>{t('agent_unknown')}</span>;
     if (typeof value === 'number' && moneyKeys.has(field)) return <span>{value.toFixed(2)}</span>;
     if (typeof value !== 'object') {
@@ -16,22 +17,22 @@ function DataView({value, t, field}) {
         const translated = t('agent_' + key);
         return <React.Fragment key={key}><dt>{Array.isArray(value) ? (typeof child?.code === 'string' ? child.code : Number(key) + 1)
             : translated === 'agent_' + key ? key.replaceAll('_', ' ') : translated}</dt>
-            <dd><DataView value={child} field={['fills','target_deviations','group_target_deviations'].includes(field) ? field : key} t={t} /></dd></React.Fragment>;
+            <dd><DataView value={child} field={['fills', 'target_deviations', 'group_target_deviations'].includes(field) ? field : key} t={t} /></dd></React.Fragment>;
     })}</dl>;
 }
 
 const fields = ['gross_buy', 'net_buy', 'buy_fee', 'gross_sell', 'sell_fee', 'executable_holding', 'executable_weight', 'target_deviation'];
 const totals = [['fees', 'transaction_fees'], ['cash', 'cash_after'], ['cash', 'cash_reserve_shortfall'], ['settlement', 'pending_after']];
-function Simulation({data, t, language}) {
-    const money = new Intl.NumberFormat(language, {style: 'currency', currency: 'CNY'});
-    const ratio = new Intl.NumberFormat(language, {style: 'percent', maximumFractionDigits: 2});
+function Simulation({ data, t, language }) {
+    const money = new Intl.NumberFormat(language, { style: 'currency', currency: 'CNY' });
+    const ratio = new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 2 });
     const render = (field, value) => !Number.isFinite(value) ? '—' : (field === 'executable_weight' ? ratio : money).format(value);
     const before = Object.fromEntries(data.baseline.rows.map(row => [row.code, row]));
     const after = Object.fromEntries(data.scenario.rows.map(row => [row.code, row]));
     const line = (code, key, first, last, diff) => <tr key={code + '/' + key}><th scope="row">{code}</th>
         <td>{t('agent_' + key)}</td>{[first, last, diff].map((value, i) => <td key={i}>{render(key, value)}</td>)}</tr>;
     return <><p>{t('agent_as_of')} · {data.as_of}</p><DataView value={data.assumptions} t={t} />
-        {['baseline','scenario'].map((side, index) => data[side].fallback_used && <p key={side} className="agent-notice">
+        {['baseline', 'scenario'].map((side, index) => data[side].fallback_used && <p key={side} className="agent-notice">
             {t(index ? 'agent_after' : 'agent_before')} · {t('agent_allocationFallback')} ({data[side].allocation_status})
         </p>)}
         <div className="agent-table-scroll" tabIndex={0}><table><thead><tr>
@@ -43,11 +44,96 @@ function Simulation({data, t, language}) {
             {Object.entries(data.delta.group_target_deviations || {}).map(([code, change]) => line(code, 'group_target_deviations',
                 data.baseline.deviations.group_target_deviations?.[code], data.scenario.deviations.group_target_deviations?.[code], change))}
         </tbody></table></div><p>{t('agent_noRisk')}</p>
-        <details><summary>{t('agent_constraints')}</summary><DataView value={{before: data.baseline.constraint_residuals,
-            after: data.scenario.constraint_residuals, delta: data.delta.constraint_residuals}} t={t} /></details></>;
+        <details className="agent-step-constraints"><summary>{t('agent_constraints')}</summary><DataView value={{
+            before: data.baseline.constraint_residuals,
+            after: data.scenario.constraint_residuals,
+            delta: data.delta.constraint_residuals
+        }} t={t} /></details></>;
 }
-export default function AgentToolCard({card}) {
-    const {language, t} = useLanguage();
+
+function stepMeta(card, t) {
+    const data = card.data;
+    if (!data || typeof data !== 'object') return null;
+    if (typeof data.section === 'string') {
+        const key = 'agent_' + data.section;
+        const translated = t(key);
+        return translated === key ? data.section : translated;
+    }
+    if (typeof data.scope === 'string') {
+        const key = 'agent_' + data.scope;
+        const translated = t(key);
+        return translated === key ? data.scope : translated;
+    }
+    if (typeof data.code === 'string') return data.code;
+    if (typeof data.asset?.code === 'string') return data.asset.code;
+    return null;
+}
+
+function StepStatusIcon({ status }) {
+    if (!status) return <Loader2 size={13} className="agent-spin" aria-hidden="true" />;
+    if (status === 'ok') return <CheckCircle2 size={13} className="agent-step-ok" aria-hidden="true" />;
+    return <AlertCircle size={13} className="agent-step-err" aria-hidden="true" />;
+}
+
+export function AgentToolSteps({ cards, turnStatus }) {
+    const { language, t } = useLanguage();
+    if (!cards || cards.length === 0) return null;
+
+    const active = cards.find(card => !card.status);
+    const allFailed = cards.every(card => card.status === 'error' || card.status === 'unavailable');
+    const uniqueLabels = [];
+    for (const card of cards) {
+        const label = t('agent_' + card.tool);
+        if (!uniqueLabels.includes(label)) uniqueLabels.push(label);
+    }
+    const preview = uniqueLabels.slice(0, 2).join('、') + (uniqueLabels.length > 2 ? ' …' : '');
+
+    let headline;
+    if (active) {
+        headline = `${t('agent_stepsRunning').replace('{count}', String(cards.length))} · ${t('agent_' + active.tool)}`;
+    } else if (turnStatus === 'failed' || allFailed) {
+        headline = t('agent_stepsFailed').replace('{count}', String(cards.length));
+    } else if (cards.length === 1) {
+        headline = t('agent_stepsDoneOne');
+    } else {
+        headline = t('agent_stepsDone').replace('{count}', String(cards.length));
+    }
+
+    return (
+        <details className="agent-steps-group">
+            <summary className="agent-steps-summary">
+                <ChevronRight size={14} className="agent-steps-chevron" aria-hidden="true" />
+                {active ? <Loader2 size={13} className="agent-spin" aria-hidden="true" /> : null}
+                <span className="agent-steps-title">{headline}</span>
+                {!active && <span className="agent-steps-preview">{preview}</span>}
+            </summary>
+            <div className="agent-steps-list">
+                {cards.map(card => {
+                    const meta = stepMeta(card, t);
+                    return (
+                        <details key={card.tool_id} className="agent-step-item">
+                            <summary className="agent-step-summary">
+                                <ChevronRight size={12} className="agent-step-chevron" aria-hidden="true" />
+                                <StepStatusIcon status={card.status} />
+                                <span className="agent-step-name">{t('agent_' + card.tool)}</span>
+                                {meta && <span className="agent-step-tag">{meta}</span>}
+                                {!card.status && <span className="agent-step-state">{t('agent_running')}</span>}
+                            </summary>
+                            <div className="agent-step-body">
+                                {card.error ? <p className="agent-step-error">{t('agent_unavailable')} · {card.error.code}</p>
+                                    : card.data?.kind === 'simulation' ? <Simulation data={card.data} t={t} language={language} />
+                                    : card.data && <DataView value={card.data} t={t} />}
+                            </div>
+                        </details>
+                    );
+                })}
+            </div>
+        </details>
+    );
+}
+
+export default function AgentToolCard({ card }) {
+    const { language, t } = useLanguage();
     return <details className="agent-card" open={card.status === 'ok' && card.tool === 'simulate_what_if' ? true : undefined}>
         <summary>{t('agent_' + card.tool)}{!card.status && ' · ' + t('agent_running')}</summary>
         {card.error ? <p>{t('agent_unavailable')} · {card.error.code}</p>

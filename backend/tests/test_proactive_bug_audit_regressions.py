@@ -266,6 +266,8 @@ def test_apply_history_proxies_raises_value_error_for_unknown_code():
 
 
 def test_local_runtime_does_not_emit_duplicate_error_event():
+    from agent.bridge import MAX_TOOLS
+
     async def run():
         class ExceedingAdapter:
             provider = "gemini"
@@ -281,7 +283,7 @@ def test_local_runtime_does_not_emit_duplicate_error_event():
                             name="get_workbench_snapshot",
                             arguments={},
                         )
-                        for i in range(9)
+                        for i in range(MAX_TOOLS + 1)
                     ],
                     assistant_record={
                         "role": "assistant",
@@ -309,6 +311,71 @@ def test_local_runtime_does_not_emit_duplicate_error_event():
         assert len(error_events) == 1
         assert error_events[0][1]["code"] == "TOOL_LIMIT"
         assert turn.status == "failed"
+
+    asyncio.run(run())
+
+
+def test_local_runtime_allows_multi_step_turns_beyond_legacy_8_tool_cap():
+    from agent.bridge import MAX_TOOLS
+
+    assert MAX_TOOLS >= 24
+
+    async def run():
+        class MultiStepAdapter:
+            provider = "gemini"
+
+            def __init__(self):
+                self.step = 0
+
+            async def close(self):
+                return None
+
+            async def stream_step(self, history, *, instructions, tools, on_text):
+                self.step += 1
+                if self.step <= 3:
+                    return StepOutcome(
+                        tool_calls=[
+                            ToolAction(
+                                call_id=f"c_{self.step}_{i}",
+                                name="get_workbench_snapshot",
+                                arguments={"section": "current"},
+                            )
+                            for i in range(4)
+                        ],
+                        assistant_record={
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [],
+                        },
+                    )
+                on_text("完成12次工具调用后的总结")
+                return StepOutcome(
+                    text="完成12次工具调用后的总结",
+                    tool_calls=[],
+                    assistant_record={
+                        "role": "assistant",
+                        "content": "完成12次工具调用后的总结",
+                        "tool_calls": [],
+                    },
+                )
+
+        runtime = LocalAgentRuntime(MultiStepAdapter())
+        ctx = WorkbenchContext(
+            version=1,
+            language="zh",
+            stage="assets",
+            assets=[],
+            confirmed_target_weights=None,
+            plan={"status": "missing", "decision_hash": None, "meta": None},
+            analysis=None,
+            budget=None,
+            backtest=None,
+        )
+        session = ManagedSession(provider="gemini")
+        turn = runtime.start(session, uuid4(), ctx, "test")
+        await turn.task
+        assert turn.status == "completed"
+        assert len(turn.tool_calls) == 12
 
     asyncio.run(run())
 

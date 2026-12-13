@@ -217,3 +217,53 @@ test('AgentRadarBar triggers onAskAgent for both home and recommendation variant
     fireEvent.click(screen.getByRole('button', { name: /分析修复路径/ }));
     expect(onAskAgent).toHaveBeenCalledWith(expect.objectContaining({ id: 'cash_reserve_shortfall' }));
 });
+
+test('intermediate tool steps collapse into a single ChatGPT-style summary group and TOOL_LIMIT renders friendly copy', async () => {
+    const wb = makePlanWorkbench();
+    const tools = [
+        ['explain_plan_reconciliation', 't1', { scope: 'all' }],
+        ['get_decision_history', 't2', { count: 1 }],
+        ['get_portfolio_diagnostics', 't3', { drift_vs_previous: { status: 'no_previous_plan' } }],
+        ['inspect_asset', 't4', { code: '000001' }],
+        ['get_workbench_snapshot', 't5', { section: 'assets' }],
+        ['get_workbench_snapshot', 't6', { section: 'holdings_budget' }],
+        ['get_workbench_snapshot', 't7', { section: 'recommendation' }]
+    ];
+    let seq = 1;
+    const events = [sseEvent('session', seq++, { mode: 'send', provider: 'gemini', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })];
+    for (const [tool, toolId, data] of tools) {
+        events.push(sseEvent('tool_start', seq++, { tool, tool_id: toolId }));
+        events.push(sseEvent('tool_result', seq++, { tool, tool_id: toolId, status: 'ok', error: null, data }));
+    }
+    events.push(sseEvent('error', seq++, { code: 'TOOL_LIMIT', message: 'The turn exceeded its local tool limit.' }));
+    events.push(sseEvent('done', seq++, { status: 'failed' }));
+
+    global.fetch
+        .mockResolvedValueOnce(asJson({
+            enabled: true,
+            default_provider: 'gemini',
+            providers: {
+                gemini: { configured: true, model: 'gemini-2.5-flash', retention: 'local_session' },
+                openai: { configured: false, model: null, retention: 'local_session' }
+            }
+        }))
+        .mockResolvedValueOnce(sseStream(events.join('')));
+
+    render(
+        <LanguageProvider>
+            <AgentDrawer workbench={wb} pendingTrigger={buildCioBriefRequest(k => k)} onTriggerConsumed={jest.fn()} />
+        </LanguageProvider>
+    );
+
+    const groupSummary = await screen.findByText('分析中断 · 已执行 7 次工具');
+    expect(groupSummary).toBeInTheDocument();
+    const groupDetails = groupSummary.closest('details');
+    expect(groupDetails).not.toHaveAttribute('open');
+    expect(document.querySelectorAll('.agent-steps-group')).toHaveLength(1);
+    expect(document.querySelectorAll('.agent-step-item')).toHaveLength(7);
+    const stepsList = groupDetails.querySelector('.agent-steps-list');
+    expect(stepsList).toHaveTextContent('资产配置');
+    expect(stepsList).toHaveTextContent('持仓与预算');
+    expect(screen.getByText(/本轮工具调用次数已达上限，请缩小提问范围后重试。/)).toBeVisible();
+    expect(screen.getByText(/失败 · TOOL_LIMIT/)).toBeVisible();
+});
