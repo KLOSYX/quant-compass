@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+import ssl
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 from uuid import uuid4
 
+import certifi
+import httpx
 from google import genai
 from google.genai import types as genai_types
 from openai import (
@@ -45,13 +49,20 @@ def upstream_error(error: Exception) -> BridgeError:
     if isinstance(error, BridgeError):
         return error
     if (
-        isinstance(error, (APITimeoutError, TimeoutError))
+        isinstance(error, (APITimeoutError, TimeoutError, httpx.TimeoutException))
         or "Timeout" in type(error).__name__
     ):
         return BridgeError(
             "UPSTREAM_TIMEOUT", "The model request timed out.", retryable=True
         )
-    status = getattr(error, "status_code", None) or getattr(error, "code", None)
+    raw_status = getattr(error, "status_code", None)
+    if raw_status is None:
+        raw_status = getattr(error, "code", None)
+    status = (
+        raw_status
+        if isinstance(raw_status, int) and not isinstance(raw_status, bool)
+        else None
+    )
     if isinstance(error, (AuthenticationError, PermissionDeniedError)) or status in {
         401,
         403,
@@ -63,12 +74,79 @@ def upstream_error(error: Exception) -> BridgeError:
         return BridgeError(
             "UPSTREAM_LIMIT", "The API provider rate limit was reached.", retryable=True
         )
+    if isinstance(error, (APIConnectionError, httpx.HTTPError)):
+        return BridgeError(
+            "UPSTREAM_ERROR",
+            "Could not reach the model API endpoint. Check network, Base URL, or system proxy settings.",
+            retryable=True,
+        )
+    if status == 404:
+        return BridgeError(
+            "UPSTREAM_ERROR",
+            "The configured model or endpoint was not found (HTTP 404). Check the model ID and Base URL.",
+            retryable=False,
+        )
+    if status == 400:
+        return BridgeError(
+            "UPSTREAM_ERROR",
+            "The model provider rejected the request (HTTP 400). Check the model ID or request configuration.",
+            retryable=False,
+        )
+    if status in {500, 502, 503, 504}:
+        return BridgeError(
+            "UPSTREAM_ERROR",
+            f"The model provider returned a temporary server error (HTTP {status}). Please retry.",
+            retryable=True,
+        )
+    if status is not None and 400 <= status < 600:
+        return BridgeError(
+            "UPSTREAM_ERROR",
+            f"The model provider returned HTTP {status}.",
+            retryable=status >= 500,
+        )
     return BridgeError(
         "UPSTREAM_ERROR",
-        "The model provider could not complete the request.",
-        retryable=isinstance(error, APIConnectionError)
-        or status in {500, 502, 503, 504},
+        "The local assistant runtime encountered an unexpected error while processing the model response.",
+        retryable=False,
     )
+
+
+def _default_ssl_context() -> ssl.SSLContext:
+    return ssl.create_default_context(
+        cafile=os.environ.get("SSL_CERT_FILE", certifi.where()),
+        capath=os.environ.get("SSL_CERT_DIR"),
+    )
+
+
+def gemini_http_options(
+    config: AgentConfig, *, timeout_ms: int = 90000, transport=None
+) -> tuple[dict[str, Any], httpx.AsyncClient]:
+    """Build Gemini SDK `http_options` pinned to httpx for async calls.
+
+    google-genai 2.8.0 selects aiohttp when `httpx_async_client` is omitted,
+    which crashes `generate_content_stream` on aiohttp 3.12.x (`max_line_length`)
+    and hardcodes `trust_env=True` regardless of `config.use_system_proxy`.
+    """
+    ssl_ctx = _default_ssl_context()
+    async_kwargs: dict[str, Any] = {
+        "trust_env": bool(config.use_system_proxy),
+        "verify": ssl_ctx,
+        "timeout": timeout_ms / 1000.0,
+    }
+    if transport is not None:
+        async_kwargs["transport"] = transport
+    httpx_async_client = httpx.AsyncClient(**async_kwargs)
+    http_options: dict[str, Any] = {
+        "timeout": timeout_ms,
+        "client_args": {
+            "trust_env": bool(config.use_system_proxy),
+            "verify": ssl_ctx,
+        },
+        "httpx_async_client": httpx_async_client,
+    }
+    if config.base_url:
+        http_options["base_url"] = config.base_url.rstrip("/")
+    return http_options, httpx_async_client
 
 
 def _openai_tool_schema(tool: LocalTool) -> dict[str, Any]:
@@ -263,34 +341,34 @@ class GeminiGenerateAdapter:
 
     provider = "gemini"
 
-    def __init__(self, client, model: str):
+    def __init__(
+        self, client, model: str, *, httpx_async_client: httpx.AsyncClient | None = None
+    ):
         self._client = client
         self._model = model
+        self._httpx_async_client = httpx_async_client
 
     @classmethod
     def from_config(
         cls, config: AgentConfig, *, transport=None
     ) -> "GeminiGenerateAdapter":
-        client_args: dict[str, Any] = {"trust_env": bool(config.use_system_proxy)}
-        if transport is not None:
-            client_args["transport"] = transport
-        http_options: dict[str, Any] = {
-            "timeout": 90000,
-            "client_args": client_args,
-            "async_client_args": client_args,
-        }
-        if config.base_url:
-            http_options["base_url"] = config.base_url.rstrip("/")
+        http_options, httpx_async_client = gemini_http_options(
+            config, timeout_ms=90000, transport=transport
+        )
         client = genai.Client(
             vertexai=False, api_key=config.api_key, http_options=http_options
         )
-        return cls(client, config.model)
+        return cls(client, config.model, httpx_async_client=httpx_async_client)
 
     async def close(self) -> None:
         try:
             await self._client.aio.aclose()
         finally:
-            self._client.close()
+            try:
+                if self._httpx_async_client is not None:
+                    await self._httpx_async_client.aclose()
+            finally:
+                self._client.close()
 
     @staticmethod
     def _to_contents(history: Sequence[dict[str, Any]]) -> list[genai_types.Content]:

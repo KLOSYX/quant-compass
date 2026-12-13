@@ -12,6 +12,7 @@ from google import genai
 from google.genai import types as genai_types
 
 from agent.config import AgentConfig
+from agent.model_adapters import gemini_http_options
 from core.classification import ASSET_CATEGORIES
 
 AI_IMPORT_TIMEOUT = 30.0
@@ -35,13 +36,9 @@ async def _ask_json(
     provider: str, config: AgentConfig, system_prompt: str, user_prompt: str
 ) -> Any:
     if provider == "gemini":
-        http_options: dict[str, Any] = {
-            "timeout": int(AI_IMPORT_TIMEOUT * 1000),
-            "client_args": {"trust_env": config.use_system_proxy},
-            "async_client_args": {"trust_env": config.use_system_proxy},
-        }
-        if config.base_url:
-            http_options["base_url"] = config.base_url.rstrip("/")
+        http_options, httpx_async_client = gemini_http_options(
+            config, timeout_ms=int(AI_IMPORT_TIMEOUT * 1000)
+        )
         client = genai.Client(
             vertexai=False, api_key=config.api_key, http_options=http_options
         )
@@ -60,8 +57,13 @@ async def _ask_json(
             )
             return _parse_json_payload(response.text or "")
         finally:
-            await client.aio.aclose()
-            client.close()
+            try:
+                await client.aio.aclose()
+            finally:
+                try:
+                    await httpx_async_client.aclose()
+                finally:
+                    client.close()
 
     client = config.client()
     try:

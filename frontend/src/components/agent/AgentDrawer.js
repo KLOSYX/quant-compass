@@ -10,6 +10,12 @@ import AgentBriefRenderer from './AgentBriefRenderer';
 import { buildCioBriefRequest, deriveProactiveSignals } from './proactiveSignals';
 import '../../styles/agent.css';
 
+const KNOWN_ERROR_LABELS = new Set([
+    'PROVIDER_MISMATCH', 'TURN_ACTIVE', 'ORIGIN_FORBIDDEN', 'UPSTREAM_AUTH',
+    'AGENT_UNAVAILABLE', 'UPSTREAM_ERROR', 'UPSTREAM_TIMEOUT', 'UPSTREAM_LIMIT',
+    'TOOL_LIMIT', 'RESULT_TOO_LARGE'
+]);
+
 const WIDE_STORAGE_KEY = 'quantCompass.agent.wide';
 
 function storedWideMode() {
@@ -390,6 +396,12 @@ export default function AgentDrawer({
                                             {Object.values(turn.cards).map(card => <AgentToolCard key={card.tool_id} card={card} />)}
                                         </div>
                                         <small className={`agent-turn-status is-${turn.status}`} role="status">{label(turn.status)}{turn.error && ' · ' + turn.error}</small>
+                                        {turn.error && (
+                                            <p className="agent-turn-error">
+                                                {label(KNOWN_ERROR_LABELS.has(turn.error) ? turn.error : 'error')}
+                                                {turn.errorMessage && ` (${turn.errorMessage})`}
+                                            </p>
+                                        )}
                                     </article>
                                 );
                             })}
@@ -397,8 +409,9 @@ export default function AgentDrawer({
 
                         {conversation.error && (
                             <p className="agent-notice is-danger" role="alert">
-                                {label(['PROVIDER_MISMATCH', 'TURN_ACTIVE', 'ORIGIN_FORBIDDEN', 'UPSTREAM_AUTH', 'AGENT_UNAVAILABLE'].includes(conversation.error)
+                                {label(KNOWN_ERROR_LABELS.has(conversation.error)
                                     ? conversation.error : conversation.error === 'INVALID_STREAM' ? 'invalid' : conversation.error === 'BODY_TOO_LARGE' ? 'size' : 'error')} · {conversation.error}
+                                {conversation.errorDetail && ` (${conversation.errorDetail})`}
                             </p>
                         )}
                         {conversation.deletePending && !conversation.busy && !conversation.lost && <p className="agent-notice" role="status">{label('retryDelete')}</p>}
