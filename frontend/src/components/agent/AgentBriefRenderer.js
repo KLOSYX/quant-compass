@@ -1,10 +1,24 @@
 import React from 'react';
 import { Sparkles } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
+import AgentMarkdown, { AgentMarkdownInline } from './AgentMarkdown';
 import { buildBriefFollowUps } from './proactiveSignals';
 
 const MARKERS = ['①', '②', '③', '④'];
 const SPLIT_REGEX = /(?=[①②③④])/u;
+const PREFIX_BEFORE_MARKER = /^[ \t]*(?:(?:#{1,6}|[-*+]|\d+[.)])[ \t]+(?:\*\*[ \t]*)?|\*\*[ \t]*)(?=[①②③④])/gmu;
+
+function stripHeadingSyntaxLength(text) {
+    return text.replace(/[`*_~]/g, '').trim().length;
+}
+
+function cleanUnmatchedBold(text) {
+    const trimmed = text.trim();
+    if (trimmed.endsWith('**') && (trimmed.match(/\*\*/g) || []).length % 2 === 1) {
+        return trimmed.slice(0, -2).trim();
+    }
+    return trimmed;
+}
 
 export function parseBriefSections(fullText) {
     const trimmed = String(fullText || '').trim();
@@ -12,7 +26,8 @@ export function parseBriefSections(fullText) {
     const found = MARKERS.filter(marker => trimmed.includes(marker));
     if (found.length < 2) return null;
 
-    const chunks = trimmed.split(SPLIT_REGEX).map(part => part.trim()).filter(Boolean);
+    const normalized = trimmed.replace(PREFIX_BEFORE_MARKER, '');
+    const chunks = normalized.split(SPLIT_REGEX).map(part => part.trim()).filter(Boolean);
     const intro = [];
     const sections = [];
     for (const chunk of chunks) {
@@ -27,11 +42,21 @@ export function parseBriefSections(fullText) {
         const colonIdx = firstLine.search(/[：:]/);
         let heading = '';
         let body = '';
-        if (colonIdx > 0 && colonIdx <= 36) {
-            heading = firstLine.slice(0, colonIdx).trim();
-            body = [firstLine.slice(colonIdx + 1).trim(), ...lines.slice(1)].filter(Boolean).join('\n');
-        } else if (lines.length > 1 && firstLine.length <= 36) {
-            heading = firstLine.trim();
+        if (colonIdx > 0 && stripHeadingSyntaxLength(firstLine.slice(0, colonIdx)) <= 40) {
+            let rawHeading = firstLine.slice(0, colonIdx).trim();
+            let rawRest = firstLine.slice(colonIdx + 1).trim();
+            const headingOddBold = (rawHeading.match(/\*\*/g) || []).length % 2 === 1;
+            const restOddBold = (rawRest.match(/\*\*/g) || []).length % 2 === 1;
+            if (headingOddBold && rawRest.startsWith('**')) {
+                rawHeading = `${rawHeading}**`;
+                rawRest = rawRest.slice(2).trim();
+            } else if (!headingOddBold && restOddBold && rawRest.startsWith('**')) {
+                rawRest = rawRest.slice(2).trim();
+            }
+            heading = cleanUnmatchedBold(rawHeading);
+            body = [rawRest, ...lines.slice(1)].filter(Boolean).join('\n');
+        } else if (lines.length > 1 && stripHeadingSyntaxLength(firstLine) <= 40) {
+            heading = cleanUnmatchedBold(firstLine);
             body = lines.slice(1).join('\n').trim();
         } else {
             body = withoutMarker;
@@ -63,7 +88,7 @@ export default function AgentBriefRenderer({
         return (
             <>
                 {sortedParts.map(part => (
-                    <p className="agent-text" key={part.part_id}>{part.text}</p>
+                    <AgentMarkdown key={part.part_id} content={part.text} className="agent-text" />
                 ))}
                 {followUps.length > 0 && (
                     <div className="agent-followups">
@@ -91,14 +116,16 @@ export default function AgentBriefRenderer({
 
     return (
         <div className="ic-brief-cards" aria-label={t('agent_cio_brief_heading')}>
-            {parsed.intro && <p className="agent-text ic-brief-intro">{parsed.intro}</p>}
+            {parsed.intro && <AgentMarkdown content={parsed.intro} className="agent-text ic-brief-intro" />}
             {parsed.sections.map((section, idx) => (
                 <section key={`${section.marker}-${idx}`} className="ic-brief-card">
                     <header className="ic-brief-card-head">
                         <span className="ic-brief-num" aria-hidden="true">{section.marker}</span>
-                        <h4>{section.heading || fallbackTitles[section.marker] || section.marker}</h4>
+                        <h4>
+                            <AgentMarkdownInline text={section.heading || fallbackTitles[section.marker] || section.marker} />
+                        </h4>
                     </header>
-                    {section.body && <p className="agent-text">{section.body}</p>}
+                    {section.body && <AgentMarkdown content={section.body} className="agent-text" />}
                 </section>
             ))}
             {followUps.length > 0 && (
