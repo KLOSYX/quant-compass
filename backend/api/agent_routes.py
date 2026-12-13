@@ -206,7 +206,8 @@ def owner(request):
 
 @router.get("/status", response_model=AgentStatus)
 async def status(request: Request, response: Response):
-    if not owner(request):
+    identity = owner(request)
+    if not identity:
         response.set_cookie(
             COOKIE,
             SERVICE.issue_owner(),
@@ -214,7 +215,17 @@ async def status(request: Request, response: Response):
             samesite="strict",
             path="/api/agent",
         )
+    live_providers = (
+        [
+            provider
+            for provider in ("openai", "gemini")
+            if (identity, provider) in SERVICE.by_owner
+        ]
+        if identity
+        else []
+    )
     response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Agent-Live-Providers"] = ",".join(live_providers)
     return AgentStatus(**provider_status())
 
 

@@ -41,6 +41,7 @@ export default function AgentDrawer({
     const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null), bodyRef = useRef(null), prevTurnsLen = useRef(0), openRef = useRef(open);
     openRef.current = open;
     const openai = useAgentConversation('openai'), gemini = useAgentConversation('gemini');
+    const reconcileOpenai = openai.reconcileSession, reconcileGemini = gemini.reconcileSession;
     const [provider, setSelection] = useState(() => {
         if (gemini.ids.pending) return 'gemini';
         if (openai.ids.pending) return 'openai';
@@ -138,9 +139,18 @@ export default function AgentDrawer({
         const controller = new AbortController();
         setStatus(null);
         agentRequest('/status', 'GET', undefined, controller.signal)
-            .then(response => response.json())
-            .then(result => {
+            .then(async response => {
+                const liveHeader = response.headers?.get?.('x-agent-live-providers');
+                const result = await response.json();
+                return { result, liveHeader };
+            })
+            .then(({ result, liveHeader }) => {
                 if (controller.signal.aborted) return;
+                if (typeof liveHeader === 'string') {
+                    const live = new Set(liveHeader.split(',').map(item => item.trim()).filter(Boolean));
+                    reconcileOpenai(live.has('openai'));
+                    reconcileGemini(live.has('gemini'));
+                }
                 setStatus(result);
                 setSelection(previous => {
                     if (previous) return previous;
@@ -171,7 +181,7 @@ export default function AgentDrawer({
             controller.abort();
             document.removeEventListener('keydown', keyboard);
         };
-    }, [open, attempt, close]);
+    }, [open, attempt, close, reconcileOpenai, reconcileGemini]);
 
     const enabled = Boolean(status?.enabled && config?.configured && activeProvider);
     const readyToSend = enabled && !conversation.busy && !conversation.deletePending && !conversation.ids.pending && !conversation.lost;
@@ -524,7 +534,7 @@ export default function AgentDrawer({
                                 rows={2} aria-label={label('input')} placeholder={label('input')} />
                             <div className="agent-actions">
                                 <button type="button" className="agent-ghost-btn"
-                                    disabled={!conversation.ids.session || Boolean(conversation.ids.pending) || conversation.busy}
+                                    disabled={(!conversation.ids.session && !hasTurns) || Boolean(conversation.ids.pending) || conversation.busy}
                                     onClick={conversation.clear}>
                                     <Trash2 size={14} /><span>{label('clear')}</span>
                                 </button>

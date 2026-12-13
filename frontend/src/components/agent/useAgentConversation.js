@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { agentRequest, applyEvent, readEvents, savedConversation, saveConversation } from './agentTransport';
 
 const blankTurn = (id, question, context, meta = {}) => ({
@@ -33,11 +33,18 @@ export default function useAgentConversation(provider) {
         return () => { alive.current = false; reader.current?.abort(); };
     }, []);
 
-    function remember(session, pending) {
+    const remember = useCallback((session, pending) => {
         current.current = {session, pending};
         saveConversation(session, pending, provider);
         if (alive.current) setIds(current.current);
-    }
+    }, [provider]);
+    const reconcileSession = useCallback(isLive => {
+        if (isLive || reader.current) return;
+        const {session, pending} = current.current;
+        if (!session && !pending) return;
+        remember(null, null);
+        if (pending && alive.current) setLost(true);
+    }, [remember]);
     function edit(id, update) {
         if (alive.current) setTurns(previous => previous.map(turn => turn.id === id ? update(turn) : turn));
     }
@@ -59,6 +66,10 @@ export default function useAgentConversation(provider) {
             finish(id, result.status);
         } catch (failure) {
             if (current.current.pending !== id) return;
+            if (failure.code === 'SESSION_NOT_FOUND' && reader.current) {
+                queuedStop.current = id;
+                return;
+            }
             setError(failure.code || 'UPSTREAM_ERROR');
             setErrorDetail(failure.detail || '');
             setStopping(false);
@@ -83,10 +94,37 @@ export default function useAgentConversation(provider) {
             let response;
             try { response = await agentRequest('/chat', 'POST', querying, controller.signal); }
             catch (failure) {
-                if (failure.code !== 'DUPLICATE_REQUEST' || !(failure.session || current.current.session)) throw failure;
-                remember(failure.session || current.current.session, id);
-                querying = {mode: 'recover', session_id: current.current.session, request_id: id};
-                response = await agentRequest('/chat', 'POST', querying, controller.signal);
+                if (!alive.current || controller.signal.aborted) throw failure;
+                if (failure.code === 'DUPLICATE_REQUEST' && (failure.session || current.current.session)) {
+                    remember(failure.session || current.current.session, id);
+                    querying = {mode: 'recover', session_id: current.current.session, request_id: id};
+                    response = await agentRequest('/chat', 'POST', querying, controller.signal);
+                } else if (querying.mode === 'send' && querying.session_id && failure.code === 'SESSION_NOT_FOUND') {
+                    if (queuedStop.current === id) {
+                        remember(null, null);
+                        edit(id, turn => ({...turn, status: 'cancelled'}));
+                        queuedStop.current = null;
+                        setStopping(false);
+                        return;
+                    }
+                    remember(null, id);
+                    querying = {...querying, session_id: null};
+                    response = await agentRequest('/chat', 'POST', querying, controller.signal);
+                } else if (querying.mode === 'send' && failure.code === 'ORIGIN_FORBIDDEN' && /initialize/i.test(failure.detail || '')) {
+                    if (queuedStop.current === id) {
+                        remember(null, null);
+                        edit(id, turn => ({...turn, status: 'cancelled'}));
+                        queuedStop.current = null;
+                        setStopping(false);
+                        return;
+                    }
+                    try { await agentRequest('/status', 'GET', undefined, controller.signal); } catch { throw failure; }
+                    remember(null, id);
+                    querying = {...querying, session_id: null};
+                    response = await agentRequest('/chat', 'POST', querying, controller.signal);
+                } else {
+                    throw failure;
+                }
             }
             await readEvents(response, id, querying.session_id, (name, event) => {
                 if (!alive.current) return;
@@ -110,7 +148,7 @@ export default function useAgentConversation(provider) {
             setError(code);
             setErrorDetail(failure.detail || '');
             if (code === 'SESSION_NOT_FOUND' || (code === 'TURN_NOT_FOUND' && querying.mode === 'recover')) setLost(true);
-            const rejected = ['INVALID_INPUT','BODY_TOO_LARGE','BAD_REQUEST','AGENT_UNAVAILABLE','CONSENT_REQUIRED','ORIGIN_FORBIDDEN','TURN_ACTIVE','PROVIDER_MISMATCH'].includes(code);
+            const rejected = ['INVALID_INPUT','BODY_TOO_LARGE','BAD_REQUEST','AGENT_UNAVAILABLE','CONSENT_REQUIRED','ORIGIN_FORBIDDEN','TURN_ACTIVE','PROVIDER_MISMATCH','SESSION_NOT_FOUND','TURN_NOT_FOUND'].includes(code);
             edit(id, turn => ({...turn, status: rejected ? 'failed' : 'unconfirmed'}));
             if (rejected) finish(id, 'failed');
             setStopping(false);
@@ -146,7 +184,8 @@ export default function useAgentConversation(provider) {
     }
     async function clear() {
         const {session, pending} = current.current;
-        if (pending || busy || !session) return;
+        if (pending || busy) return;
+        if (!session) { reset(); return; }
         setBusy(true); setDeletePending(true); setError(''); setErrorDetail('');
         try {
             const response = await agentRequest('/sessions/' + session, 'DELETE');
@@ -154,14 +193,17 @@ export default function useAgentConversation(provider) {
             if (result.session_id !== session || result.deleted !== true) throw new Error();
             reset();
         } catch (failure) {
+            if (failure.code === 'SESSION_NOT_FOUND') {
+                reset();
+                return;
+            }
             setError(failure.code || 'UPSTREAM_ERROR');
             setErrorDetail(failure.detail || '');
-            if (failure.code === 'SESSION_NOT_FOUND') setLost(true);
         } finally { setBusy(false); }
     }
     const latestBriefTurn = [...turns].reverse().find(
         turn => turn.kind === 'cio_brief' && turn.status === 'completed' && turn.hash
     );
     const latestBriefHash = latestBriefTurn?.hash || null;
-    return {ids, turns, busy, deletePending, stopping, error, errorDetail, lost, latestBriefHash, send, stop, recover, clear, reset};
+    return {ids, turns, busy, deletePending, stopping, error, errorDetail, lost, latestBriefHash, send, stop, recover, clear, reset, reconcileSession};
 }

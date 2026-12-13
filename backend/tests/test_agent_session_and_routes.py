@@ -234,3 +234,89 @@ def test_local_runtime_cancel_and_failure_do_not_corrupt_history(common_recommen
         assert len(errors) == 1 and errors[0]["code"] == "UPSTREAM_AUTH"
 
     asyncio.run(run())
+
+
+def test_agent_status_reports_live_providers_across_restart_and_preserves_session_isolation(
+    common_recommendation, monkeypatch
+):
+    _, _, _, context, _ = common_recommendation
+
+    class SimpleGeminiAdapter:
+        provider = "gemini"
+
+        async def close(self):
+            return None
+
+        async def stream_step(self, history, *, instructions, tools, on_text):
+            on_text("ok")
+            return StepOutcome(
+                text="ok",
+                tool_calls=[],
+                assistant_record={
+                    "role": "assistant",
+                    "content": "ok",
+                    "tool_calls": [],
+                },
+            )
+
+    def make_service():
+        svc = AgentService()
+        svc.gemini_bridge = LocalAgentRuntime(
+            SimpleGeminiAdapter(), WORKBENCH_TOOLS, worker_slots=svc.worker_slots
+        )
+        svc._owned.append(svc.gemini_bridge)
+        return svc
+
+    def make_request(session_id=None):
+        return {
+            "mode": "send",
+            "provider": "gemini",
+            "session_id": session_id,
+            "request_id": str(uuid4()),
+            "message": "Explain my funds",
+            "workbench_context": context.model_dump(by_alias=True),
+            "cloud_consent": True,
+        }
+
+    monkeypatch.setattr(agent_routes, "SERVICE", make_service())
+
+    with TestClient(app) as client_a, TestClient(app) as client_b:
+        initial = client_a.get("/api/agent/status")
+        assert initial.status_code == 200
+        assert initial.headers["x-agent-live-providers"] == ""
+
+        first_turn = _parse_sse(client_a.post("/api/agent/chat", json=make_request()))
+        session_1 = first_turn[0][1]["session_id"]
+        assert first_turn[-1][1]["status"] == "completed"
+
+        after_turn = client_a.get("/api/agent/status")
+        assert after_turn.headers["x-agent-live-providers"] == "gemini"
+
+        # Another client cannot see client_a's live provider or hijack session_1.
+        other_status = client_b.get("/api/agent/status")
+        assert other_status.headers["x-agent-live-providers"] == ""
+        hijack = client_b.post("/api/agent/chat", json=make_request(session_1))
+        assert hijack.status_code == 404
+        assert hijack.json()["error"]["code"] == "SESSION_NOT_FOUND"
+
+        # Simulate backend process restart (fresh signing key + empty in-memory sessions).
+        monkeypatch.setattr(agent_routes, "SERVICE", make_service())
+
+        restarted_status = client_a.get("/api/agent/status")
+        assert restarted_status.status_code == 200
+        assert restarted_status.headers["x-agent-live-providers"] == ""
+
+        # Explicit stale session_id still returns 404 SESSION_NOT_FOUND per API contract.
+        stale = client_a.post("/api/agent/chat", json=make_request(session_1))
+        assert stale.status_code == 404
+        assert stale.json()["error"]["code"] == "SESSION_NOT_FOUND"
+
+        # Fresh session_id=None succeeds cleanly and reports gemini live again.
+        second_turn = _parse_sse(client_a.post("/api/agent/chat", json=make_request()))
+        session_2 = second_turn[0][1]["session_id"]
+        assert session_2 != session_1
+        assert second_turn[-1][1]["status"] == "completed"
+        assert (
+            client_a.get("/api/agent/status").headers["x-agent-live-providers"]
+            == "gemini"
+        )

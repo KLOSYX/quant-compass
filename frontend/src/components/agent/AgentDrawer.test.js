@@ -294,3 +294,142 @@ test('SSE turn error surfaces localized guidance and sanitized detail instead of
     expect(detail).toBeVisible();
     expect(detail.querySelector('b')).toBeNull();
 });
+
+test('recovers seamlessly when a stale session_id from before a restart triggers SESSION_NOT_FOUND on send', async () => {
+    const staleSession = '00000000-0000-4000-8000-000000000001';
+    const geminiStatus = asJson({
+        enabled: true,
+        default_provider: 'gemini',
+        providers: {
+            gemini: {configured: true, model: 'gemini-2.5-flash'},
+            openai: {configured: false, model: null}
+        }
+    });
+    saveConversation(staleSession, null, 'gemini');
+    sessionStorage.setItem('quantCompass.agent.provider', 'gemini');
+    global.fetch
+        .mockResolvedValueOnce(geminiStatus)
+        .mockResolvedValueOnce(asJson({error: {code: 'SESSION_NOT_FOUND', message: 'This workspace session is unavailable.', retryable: false}}, false))
+        .mockResolvedValueOnce(chunks(
+            first('send').replace('"mode":"send"', '"mode":"send","provider":"gemini"')
+            + text(2, 'replace', 'Each fund plays a clear role.')
+            + end(3)
+        ));
+
+    await open();
+    submit('用白话解释一下我基金池里这些基金分别起什么作用?');
+
+    expect(await screen.findByText('Each fund plays a clear role.')).toBeVisible();
+    expect(screen.getByText('Completed')).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Turn status is unconfirmed/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'Start a new local conversation'})).not.toBeInTheDocument();
+
+    const firstChatBody = JSON.parse(fetch.mock.calls[1][1].body);
+    const retryChatBody = JSON.parse(fetch.mock.calls[2][1].body);
+    expect(firstChatBody.session_id).toBe(staleSession);
+    expect(retryChatBody.session_id).toBeNull();
+    expect(retryChatBody.provider).toBe('gemini');
+    expect(retryChatBody.message).toBe('用白话解释一下我基金池里这些基金分别起什么作用?');
+    expect(savedConversation('gemini')).toEqual({session, pending: null});
+});
+
+test('status header reconciles stale sessionStorage before sending so first question after restart never 404s', async () => {
+    const staleSession = '00000000-0000-4000-8000-000000000002';
+    const statusWithLiveHeader = {
+        ok: true,
+        headers: {get: name => name.toLowerCase() === 'x-agent-live-providers' ? '' : null},
+        json: async () => ({
+            enabled: true,
+            default_provider: 'gemini',
+            providers: {
+                gemini: {configured: true, model: 'gemini-2.5-flash'},
+                openai: {configured: false, model: null}
+            }
+        })
+    };
+    saveConversation(staleSession, null, 'gemini');
+    sessionStorage.setItem('quantCompass.agent.provider', 'gemini');
+    global.fetch
+        .mockResolvedValueOnce(statusWithLiveHeader)
+        .mockResolvedValueOnce(chunks(
+            first('send').replace('"mode":"send"', '"mode":"send","provider":"gemini"')
+            + text(2, 'replace', 'Fresh session reply')
+            + end(3)
+        ));
+
+    await open();
+    expect(savedConversation('gemini')).toEqual({session: null, pending: null});
+    expect(button('Clear conversation')).toBeDisabled();
+
+    submit('Fresh question');
+    expect(await screen.findByText('Fresh session reply')).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetch.mock.calls[1][1].body).session_id).toBeNull();
+    expect(savedConversation('gemini')).toEqual({session, pending: null});
+});
+
+test('re-initializes owner cookie and rotates session when backend restarts while drawer is open', async () => {
+    const staleSession = '00000000-0000-4000-8000-000000000003';
+    const geminiStatus = asJson({
+        enabled: true,
+        default_provider: 'gemini',
+        providers: {
+            gemini: {configured: true, model: 'gemini-2.5-flash'},
+            openai: {configured: false, model: null}
+        }
+    });
+    saveConversation(staleSession, null, 'gemini');
+    sessionStorage.setItem('quantCompass.agent.provider', 'gemini');
+    global.fetch
+        .mockResolvedValueOnce(geminiStatus)
+        .mockResolvedValueOnce(asJson({error: {code: 'ORIGIN_FORBIDDEN', message: 'Initialize the local workbench session first.'}}, false))
+        .mockResolvedValueOnce(geminiStatus)
+        .mockResolvedValueOnce(chunks(
+            first('send').replace('"mode":"send"', '"mode":"send","provider":"gemini"')
+            + text(2, 'replace', 'Recovered after cookie refresh')
+            + end(3)
+        ));
+
+    await open();
+    submit('Question after restart');
+    expect(await screen.findByText('Recovered after cookie refresh')).toBeVisible();
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+        '/api/agent/status',
+        '/api/agent/chat',
+        '/api/agent/status',
+        '/api/agent/chat'
+    ]);
+    expect(JSON.parse(fetch.mock.calls[3][1].body).session_id).toBeNull();
+});
+
+test('recover hitting SESSION_NOT_FOUND marks turn failed instead of unconfirmed and clears stuck pending', async () => {
+    const staleSession = '00000000-0000-4000-8000-000000000004';
+    saveConversation(staleSession, request, 'openai');
+    global.fetch
+        .mockResolvedValueOnce(status())
+        .mockResolvedValueOnce(asJson({error: {code: 'SESSION_NOT_FOUND', message: 'This workspace session is unavailable.', retryable: false}}, false));
+
+    await open();
+    fireEvent.click(button('Recover turn'));
+
+    expect(await screen.findByText('Failed')).toBeVisible();
+    expect(screen.queryByText(/Turn status is unconfirmed/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'Start a new local conversation'})).toBeVisible();
+    expect(savedConversation('openai').pending).toBeNull();
+});
+
+test('clear on an already-gone backend session resets cleanly without trapping the user', async () => {
+    const staleSession = '00000000-0000-4000-8000-000000000005';
+    saveConversation(staleSession, null, 'openai');
+    global.fetch
+        .mockResolvedValueOnce(status())
+        .mockResolvedValueOnce(asJson({error: {code: 'SESSION_NOT_FOUND', message: 'This workspace session is unavailable.'}}, false));
+
+    await open();
+    fireEvent.click(button('Clear conversation'));
+
+    await waitFor(() => expect(savedConversation('openai')).toEqual({session: null, pending: null}));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'Start a new local conversation'})).not.toBeInTheDocument();
+});
