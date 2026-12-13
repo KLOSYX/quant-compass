@@ -15,7 +15,7 @@ from typing import Annotated, Mapping
 
 from pydantic import Field, ValidationError, field_validator
 
-from agent.python_sandbox_runner import ALLOWED_IMPORTS
+from agent.python_sandbox_runner import ALLOWED_IMPORTS, FORBIDDEN_SUBMODULE_PREFIXES
 from agent.read_tools import saved_plan
 from agent.tool_schemas import PARAMETERS
 from agent.tools import (
@@ -63,25 +63,64 @@ FORBIDDEN_NAMES = frozenset(
 
 FORBIDDEN_ATTRS = frozenset(
     {
+        "DataSource",
+        "HDFStore",
         "ag_code",
         "ag_frame",
         "cr_code",
         "cr_frame",
         "cr_origin",
+        "ctypeslib",
         "f_back",
         "f_builtins",
         "f_code",
         "f_globals",
         "f_locals",
+        "format",
+        "format_map",
+        "fromfile",
         "func_code",
         "func_globals",
         "gi_code",
         "gi_frame",
         "gi_yieldfrom",
         "mro",
+        "read_clipboard",
+        "read_csv",
+        "read_excel",
+        "read_feather",
+        "read_fwf",
+        "read_html",
+        "read_json",
+        "read_orc",
+        "read_parquet",
+        "read_pickle",
+        "read_sas",
+        "read_spss",
+        "read_sql",
+        "read_sql_query",
+        "read_sql_table",
+        "read_stata",
+        "read_xml",
         "subclasses",
+        "to_excel",
+        "to_feather",
+        "to_hdf",
+        "to_parquet",
+        "to_pickle",
+        "to_sql",
+        "to_stata",
+        "to_xml",
+        "tofile",
     }
 )
+
+
+def _is_forbidden_submodule(module_name: str) -> bool:
+    return any(
+        module_name == prefix or module_name.startswith(prefix + ".")
+        for prefix in FORBIDDEN_SUBMODULE_PREFIXES
+    )
 
 
 class PythonAnalysisArgs(StrictModel):
@@ -105,9 +144,9 @@ def validate_python_code(code: str) -> list[str]:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.split(".", 1)[0]
-                if root not in ALLOWED_IMPORTS:
+                if root not in ALLOWED_IMPORTS or _is_forbidden_submodule(alias.name):
                     raise ValueError(
-                        f"Import of {root!r} is not permitted in the analysis sandbox."
+                        f"Import of {alias.name!r} is not permitted in the analysis sandbox."
                     )
                 imported.add(root)
         elif isinstance(node, ast.ImportFrom):
@@ -116,10 +155,15 @@ def validate_python_code(code: str) -> list[str]:
                     "Relative imports are not permitted in the analysis sandbox."
                 )
             root = node.module.split(".", 1)[0]
-            if root not in ALLOWED_IMPORTS:
+            if root not in ALLOWED_IMPORTS or _is_forbidden_submodule(node.module):
                 raise ValueError(
-                    f"Import of {root!r} is not permitted in the analysis sandbox."
+                    f"Import of {node.module!r} is not permitted in the analysis sandbox."
                 )
+            for alias in node.names:
+                if _is_forbidden_submodule(f"{node.module}.{alias.name}"):
+                    raise ValueError(
+                        f"Import of {node.module}.{alias.name!r} is not permitted in the analysis sandbox."
+                    )
             imported.add(root)
         elif isinstance(node, ast.Name):
             if node.id.startswith("__") or node.id in FORBIDDEN_NAMES:
@@ -127,7 +171,7 @@ def validate_python_code(code: str) -> list[str]:
                     f"Identifier {node.id!r} is not permitted in the analysis sandbox."
                 )
         elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("__") or node.attr in FORBIDDEN_ATTRS:
+            if node.attr.startswith("_") or node.attr in FORBIDDEN_ATTRS:
                 raise ValueError(
                     f"Attribute {node.attr!r} is not permitted in the analysis sandbox."
                 )
@@ -198,13 +242,16 @@ def _build_workbench_payload(context: WorkbenchContext) -> dict:
             and math.isfinite(start_v)
             and math.isfinite(end_v)
         ):
-            rate = (end_v / start_v) ** (365.0 / days) - 1.0
+            rate = (end_v / start_v) ** (365.25 / days) - 1.0
             if math.isfinite(rate):
                 payload["risk_free_rate"] = round(float(rate), 6)
     exec_ctx = plan.decision_input.execution_context
+    approved_codes = {asset.code for asset in context.assets}
     payload["fees_and_limits"] = {
-        "buy_fees": dict(exec_ctx.buy_fees),
-        "sell_fees": dict(exec_ctx.sell_fees),
+        "buy_fees": {k: v for k, v in exec_ctx.buy_fees.items() if k in approved_codes},
+        "sell_fees": {
+            k: v for k, v in exec_ctx.sell_fees.items() if k in approved_codes
+        },
         "investment_limits": {
             code: (
                 dict(cfg)
@@ -214,6 +261,7 @@ def _build_workbench_payload(context: WorkbenchContext) -> dict:
                 else cfg
             )
             for code, cfg in exec_ctx.investment_limits.items()
+            if code in approved_codes
         },
         "min_purchase_amount": exec_ctx.min_purchase_amount,
     }
@@ -362,12 +410,18 @@ def _execute_python_analysis(
     wb_payload = (
         _build_workbench_payload(context) if args.include_workbench_data else None
     )
-    runner_input = encode_json({"code": args.code, "workbench_data": wb_payload})
+    runner_input = encode_json(
+        {
+            "code": args.code,
+            "workbench_data": wb_payload,
+            "packages_used": imported,
+        }
+    )
     started = monotonic()
     with tempfile.TemporaryDirectory(prefix="qc_py_") as tmpdir:
         try:
             proc = subprocess.run(
-                [sys.executable, "-I", str(_RUNNER_PATH)],
+                [sys.executable, "-I", "-B", str(_RUNNER_PATH)],
                 input=runner_input,
                 capture_output=True,
                 text=True,
@@ -400,10 +454,12 @@ def _execute_python_analysis(
         )
 
     if not envelope.get("ok"):
-        line = envelope.get("line")
-        where = f" (line {line})" if line else ""
         err_type = envelope.get("error_type") or "Error"
         err_msg = envelope.get("error_message") or "Execution failed."
+        if err_type == "RESULT_TOO_LARGE":
+            return tool_failure("RESULT_TOO_LARGE", err_msg)
+        line = envelope.get("line")
+        where = f" (line {line})" if line else ""
         return tool_failure("EXECUTION_ERROR", f"{err_type}{where}: {err_msg}")
 
     return _bounded_outcomes(

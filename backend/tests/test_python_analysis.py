@@ -209,6 +209,22 @@ def test_python_analysis_excludes_unverified_eastmoney_series(common_recommendat
         "import requests",
         "import httpx",
         "import akshare",
+        "import operator\noperator.attrgetter('__globals__')",
+        "from operator import attrgetter",
+        "import random\nrandom._os",
+        "import numpy as np\nnp.array([1, 2]).tofile('x.bin')",
+        "import numpy.ctypeslib",
+        "from numpy.lib.npyio import DataSource",
+        "import pandas as pd\npd.read_csv('anything.csv')",
+        "import pandas.io.parsers.readers",
+        "from pandas.io.pickle import read_pickle",
+        "import scipy.io",
+        "import sklearn.datasets",
+        "import statsmodels.iolib",
+        "import statsmodels.datasets",
+        "import arch.data",
+        "'{0.__class__.__base__}'.format(())",
+        "'{0.__class__}'.format_map({})",
         "from . import something",
         "open('secret.txt', 'w')",
         "eval('1+1')",
@@ -234,7 +250,6 @@ def test_python_analysis_blocks_unsafe_ast_constructs(common_recommendation, bad
 @pytest.mark.parametrize(
     "runtime_blocked_code",
     [
-        "import pandas as pd\npd.read_csv('anything.csv')",
         "import pandas as pd\npd.DataFrame({'a': [1]}).to_csv('out.csv')",
         "import numpy as np\nnp.load('x.npy')",
         "X = type('Evil', (), {})",
@@ -297,6 +312,48 @@ def test_python_analysis_handles_syntax_errors_nan_inf_bounds_and_timeout(
     assert huge_result.status == "error"
     assert huge_result.error["code"] == "RESULT_TOO_LARGE"
 
+    too_many_elements = execute_bounded(
+        PYTHON_ANALYSIS_TOOL,
+        context,
+        {
+            "code": "result = list(range(2500))",
+            "include_workbench_data": False,
+        },
+    )
+    assert too_many_elements.status == "error"
+    assert too_many_elements.error["code"] == "RESULT_TOO_LARGE"
+
+    huge_string = execute_bounded(
+        PYTHON_ANALYSIS_TOOL,
+        context,
+        {
+            "code": "result = 'x' * 9000",
+            "include_workbench_data": False,
+        },
+    )
+    assert huge_string.status == "error"
+    assert huge_string.error["code"] == "RESULT_TOO_LARGE"
+
+    broken_str = execute_bounded(
+        PYTHON_ANALYSIS_TOOL,
+        context,
+        {
+            "code": "result = (lambda: None)\nclass Bad:\n    pass",
+            "include_workbench_data": False,
+        },
+    )
+    assert broken_str.status == "error"
+    assert broken_str.error["code"] == "EXECUTION_ERROR"
+
+    from agent import python_sandbox_runner
+
+    class BrokenStrObj:
+        def __str__(self):
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        python_sandbox_runner._to_json_safe(BrokenStrObj())
+
     monkeypatch.setattr(python_analysis, "SUBPROCESS_TIMEOUT_SEC", 0.5)
     timed_out = PYTHON_ANALYSIS_TOOL.execute(
         context, {"code": "while True:\n    pass", "include_workbench_data": False}
@@ -304,3 +361,74 @@ def test_python_analysis_handles_syntax_errors_nan_inf_bounds_and_timeout(
     assert timed_out.status == "error"
     assert timed_out.error["code"] == "ANALYSIS_TIMEOUT"
     assert timed_out.error["retryable"] is True
+
+
+def test_python_sandbox_audit_hook_blocks_file_network_and_process_access(
+    tmp_path, monkeypatch
+):
+    import subprocess
+    import sys
+
+    from agent import python_sandbox_runner
+
+    secret_file = tmp_path / "agent_settings.json"
+    secret_file.write_text('{"api_key": "secret"}', encoding="utf-8")
+    # Probe the runner's audit hook directly in an isolated subprocess where only safe modules are imported.
+    probe = f"""
+import sys
+sys.path.insert(0, {str(python_sandbox_runner.__file__.rsplit("python_sandbox_runner.py", 1)[0])!r})
+import python_sandbox_runner as r
+r._install_audit_hook(r._python_lib_roots())
+results = {{}}
+for label, fn in [
+    ("read_secret", lambda: open({str(secret_file)!r}, "r")),
+    ("write_file", lambda: open({str(tmp_path / "out.txt")!r}, "w")),
+    ("listdir_tmp", lambda: __import__("os").listdir({str(tmp_path)!r})),
+    ("socket_new", lambda: __import__("socket").socket()),
+    ("popen", lambda: __import__("subprocess").Popen(["echo", "hi"])),
+]:
+    try:
+        fn()
+        results[label] = "ALLOWED"
+    except PermissionError:
+        results[label] = "BLOCKED"
+print(_json.dumps(results))
+"""
+    # Use standard json inside probe
+    probe = probe.replace("_json.dumps", "__import__('json').dumps")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(proc.stdout) == {
+        "read_secret": "BLOCKED",
+        "write_file": "BLOCKED",
+        "listdir_tmp": "BLOCKED",
+        "socket_new": "BLOCKED",
+        "popen": "BLOCKED",
+    }
+
+
+def test_python_analysis_filters_stale_removed_assets_from_fees_and_limits(
+    common_recommendation,
+):
+    _, _, _, context, _ = common_recommendation
+    subset = context.model_copy(
+        update={
+            "assets": [a for a in context.assets if a.code != "Z"],
+            "confirmed_target_weights": None,
+            "plan": context.plan.model_copy(update={"status": "stale"}),
+        }
+    )
+    outcome = execute_bounded(
+        PYTHON_ANALYSIS_TOOL,
+        subset,
+        {
+            "code": "result = {'buy_fees': sorted(fees_and_limits['buy_fees']), 'limits': sorted(fees_and_limits['investment_limits'])}"
+        },
+    )
+    assert outcome.status == "ok", outcome.error
+    assert outcome.data["result"]["buy_fees"] == ["A", "RiskFree"]
+    assert outcome.data["result"]["limits"] == []
