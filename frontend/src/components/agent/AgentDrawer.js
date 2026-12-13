@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, Maximize2, MessageSquare, Minimize2, Radar, Send, Settings, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowUp, ChevronRight, FileText, Maximize2, Minimize2, Radar, Settings, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { buildAgentContext, stages } from './AgentContextBuilder';
 import { agentRequest, savedProvider, saveProvider } from './agentTransport';
 import useAgentConversation from './useAgentConversation';
-import AgentToolCard from './AgentToolCard';
+import AgentToolCard, { AgentToolSteps } from './AgentToolCard';
 import AgentSettingsPanel from './AgentSettingsPanel';
 import AgentBriefRenderer from './AgentBriefRenderer';
 import { buildCioBriefRequest, deriveProactiveSignals } from './proactiveSignals';
@@ -37,7 +37,7 @@ export default function AgentDrawer({
     const [scope, setScope] = useState('auto');
     const [text, setText] = useState('');
     const [deferredTrigger, setDeferredTrigger] = useState(null);
-    const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null);
+    const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null), bodyRef = useRef(null), prevTurnsLen = useRef(0);
     const openai = useAgentConversation('openai'), gemini = useAgentConversation('gemini');
     const [provider, setSelection] = useState(() => {
         if (gemini.ids.pending) return 'gemini';
@@ -87,6 +87,18 @@ export default function AgentDrawer({
     }, [conversation.latestBriefHash, onBriefStateChange]);
 
     useEffect(() => {
+        const count = conversation.turns.length;
+        const addedTurn = count > prevTurnsLen.current;
+        prevTurnsLen.current = count;
+        if (!open || view !== 'chat' || !bodyRef.current || count === 0) return;
+        const el = bodyRef.current;
+        const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+        if (addedTurn || nearBottom) {
+            el.scrollTop = el.scrollHeight;
+        }
+    }, [open, view, conversation.turns]);
+
+    useEffect(() => {
         if (!pendingTrigger) return;
         setDeferredTrigger(pendingTrigger);
         setOpen(true);
@@ -119,7 +131,9 @@ export default function AgentDrawer({
             if (event.key === 'Escape') { event.preventDefault(); close(); return; }
             if (event.key !== 'Tab' || !dialog.current) return;
             const focusable = [...dialog.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select,textarea,summary,[tabindex="0"]')]
-                .filter(element => !element.closest('details:not([open])') || element.tagName === 'SUMMARY');
+                .filter(element => element.tagName === 'SUMMARY'
+                    ? !element.closest('details')?.parentElement?.closest('details:not([open])')
+                    : !element.closest('details:not([open])'));
             const first = focusable[0], last = focusable[focusable.length - 1];
             if (!dialog.current.contains(document.activeElement)) {
                 event.preventDefault();
@@ -212,6 +226,7 @@ export default function AgentDrawer({
     const canRunCioBrief = baseContext.plan.status === 'current';
     const hasCurrentBrief = Boolean(canRunCioBrief && conversation.latestBriefHash === baseContext.plan.decision_hash);
     const radarSignals = signals.filter(item => item.id !== 'plan_ready').slice(0, 3);
+    const hasTurns = conversation.turns.length > 0;
 
     return <>
         <button type="button" className="agent-fab" ref={trigger} aria-label={label('open')}
@@ -227,7 +242,7 @@ export default function AgentDrawer({
                 aria-labelledby="agent-title" ref={dialog}>
                 <header className="agent-head">
                     <div className="agent-head-brand">
-                        <span className="agent-head-mark" aria-hidden="true"><MessageSquare size={17} /></span>
+                        <span className="agent-head-mark" aria-hidden="true"><Sparkles size={16} /></span>
                         <div className="agent-head-titles">
                             <h2 id="agent-title">{label('title')}</h2>
                             <span className={`agent-status-pill ${enabled ? 'is-online' : ''}`}>
@@ -265,7 +280,26 @@ export default function AgentDrawer({
                         />
                     </div>
                 ) : <>
-                    <div className="agent-body">
+                    <div className="agent-context-bar">
+                        {status?.providers && (
+                            <label className="agent-context-pill">
+                                <span>{label('provider')}</span>
+                                <select value={activeProvider} disabled={switchLocked} onChange={event => choose(event.target.value)}>
+                                    <option value="gemini">Google Gemini</option>
+                                    <option value="openai">OpenAI / Compatible</option>
+                                </select>
+                            </label>
+                        )}
+                        <label className="agent-context-pill">
+                            <span>{label('topic')}</span>
+                            <select value={scope} onChange={event => setScope(event.target.value)}>
+                                <option value="auto">{label('auto')} · {label(baseContext.stage)}</option>
+                                {stages.map(stage => <option key={stage} value={stage}>{label(stage)}</option>)}
+                            </select>
+                        </label>
+                    </div>
+
+                    <div className="agent-body" ref={bodyRef}>
                         {status?.error ? (
                             <div className="agent-notice is-danger" role="alert">
                                 <p>{label('statusError')}</p>
@@ -292,87 +326,70 @@ export default function AgentDrawer({
                             </div>
                         )}
 
-                        <div className="agent-controls-card">
-                            {status?.providers && (
-                                <label className="agent-scope">
-                                    <span>{label('provider')}</span>
-                                    <select value={activeProvider} disabled={switchLocked} onChange={event => choose(event.target.value)}>
-                                        <option value="gemini">Google Gemini</option>
-                                        <option value="openai">OpenAI / Compatible</option>
-                                    </select>
-                                </label>
-                            )}
-                            <label className="agent-scope">
-                                <span>{label('topic')}</span>
-                                <select value={scope} onChange={event => setScope(event.target.value)}>
-                                    <option value="auto">{label('auto')} · {label(baseContext.stage)}</option>
-                                    {stages.map(stage => <option key={stage} value={stage}>{label(stage)}</option>)}
-                                </select>
-                            </label>
-                        </div>
-
-                        {canRunCioBrief && (
-                            <div className="agent-cio-box">
-                                <div className="agent-cio-copy">
-                                    <strong><FileText size={14} aria-hidden="true" />{label('cio_brief_heading')}</strong>
-                                    <span>{label('cio_brief_short_desc')}</span>
-                                </div>
-                                <button
-                                    type="button"
-                                    className="agent-send agent-cio-trigger"
-                                    disabled={!readyToSend}
-                                    onClick={() => dispatchAction({ ...buildCioBriefRequest(t), reuseIfPresent: false })}
-                                >
-                                    <Sparkles size={14} aria-hidden="true" />
-                                    <span>{label(hasCurrentBrief ? 'cio_brief_regen_btn' : 'cio_brief_btn')}</span>
-                                </button>
-                            </div>
-                        )}
-
-                        {radarSignals.length > 0 && (
-                            <div className="agent-radar-panel" aria-label={label('radar_section_title')}>
-                                <span className="agent-quick-title">
-                                    <Radar size={13} aria-hidden="true" />
-                                    {label('radar_drawer_title')}
-                                </span>
-                                <div className="agent-radar-chips">
-                                    {radarSignals.map(signal => (
-                                        <button
-                                            key={signal.id}
-                                            type="button"
-                                            className={`agent-radar-chip is-${signal.severity}`}
-                                            disabled={!readyToSend}
-                                            onClick={() => dispatchAction(signal)}
-                                        >
-                                            <strong>{signal.title}</strong>
-                                            <span>{signal.ctaLabel}</span>
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
-
                         {context.plan.status === 'stale' && <p className="agent-notice" role="status">{label('stale')}</p>}
 
-                        <button className="agent-prompt" type="button" onClick={() => { setText(label('prompt_' + context.stage)); input.current?.focus(); }}>
-                            <span className="agent-prompt-tag">{label('usePrompt')}</span>
-                            <span>{label('prompt_' + context.stage)}</span>
-                        </button>
-
-                        {conversation.turns.length === 0 && (
-                            <div className="agent-quick-prompts">
-                                <span className="agent-quick-title">{t('agent_quick_prompts_title')}</span>
-                                <div className="agent-quick-list">
-                                    {['agent_quick_1', 'agent_quick_2', 'agent_quick_3'].map(key => (
+                        {!hasTurns && (
+                            <div className="agent-welcome">
+                                {canRunCioBrief && (
+                                    <div className="agent-cio-box">
+                                        <div className="agent-cio-copy">
+                                            <strong><FileText size={14} aria-hidden="true" />{label('cio_brief_heading')}</strong>
+                                            <span>{label('cio_brief_short_desc')}</span>
+                                        </div>
                                         <button
-                                            key={key}
                                             type="button"
-                                            className="agent-quick-chip"
-                                            onClick={() => { setText(t(key)); input.current?.focus(); }}
+                                            className="agent-send agent-cio-trigger"
+                                            disabled={!readyToSend}
+                                            onClick={() => dispatchAction({ ...buildCioBriefRequest(t), reuseIfPresent: false })}
                                         >
-                                            {t(key)}
+                                            <Sparkles size={14} aria-hidden="true" />
+                                            <span>{label(hasCurrentBrief ? 'cio_brief_regen_btn' : 'cio_brief_btn')}</span>
                                         </button>
-                                    ))}
+                                    </div>
+                                )}
+
+                                {radarSignals.length > 0 && (
+                                    <div className="agent-radar-panel" aria-label={label('radar_section_title')}>
+                                        <span className="agent-quick-title">
+                                            <Radar size={13} aria-hidden="true" />
+                                            {label('radar_drawer_title')}
+                                        </span>
+                                        <div className="agent-radar-chips">
+                                            {radarSignals.map(signal => (
+                                                <button
+                                                    key={signal.id}
+                                                    type="button"
+                                                    className={`agent-radar-chip is-${signal.severity}`}
+                                                    disabled={!readyToSend}
+                                                    onClick={() => dispatchAction(signal)}
+                                                >
+                                                    <strong>{signal.title}</strong>
+                                                    <span>{signal.ctaLabel}</span>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                <button className="agent-prompt" type="button" onClick={() => { setText(label('prompt_' + context.stage)); input.current?.focus(); }}>
+                                    <span className="agent-prompt-tag">{label('usePrompt')}</span>
+                                    <span>{label('prompt_' + context.stage)}</span>
+                                </button>
+
+                                <div className="agent-quick-prompts">
+                                    <span className="agent-quick-title">{t('agent_quick_prompts_title')}</span>
+                                    <div className="agent-quick-list">
+                                        {['agent_quick_1', 'agent_quick_2', 'agent_quick_3'].map(key => (
+                                            <button
+                                                key={key}
+                                                type="button"
+                                                className="agent-quick-chip"
+                                                onClick={() => { setText(t(key)); input.current?.focus(); }}
+                                            >
+                                                {t(key)}
+                                            </button>
+                                        ))}
+                                    </div>
                                 </div>
                             </div>
                         )}
@@ -381,31 +398,80 @@ export default function AgentDrawer({
                             {conversation.turns.map(turn => {
                                 const stale = turn.hash && (context.plan.status !== 'current' || context.plan.decision_hash !== turn.hash || turn.planStatus === 'stale');
                                 const headingText = turn.displayLabel || turn.question;
+                                const allCards = Object.values(turn.cards);
+                                const simCards = allCards.filter(card => card.status === 'ok' && card.tool === 'simulate_what_if');
+                                const stepCards = allCards.filter(card => !(card.status === 'ok' && card.tool === 'simulate_what_if'));
+                                const hasReplyParts = Object.keys(turn.parts).length > 0;
                                 return (
                                     <article className={`agent-turn${turn.kind === 'cio_brief' ? ' is-brief' : ''}`} key={turn.id}>
-                                        <small className="agent-turn-meta">{label('turn')} {turn.id.slice(0, 8)} · {turn.stage && label(turn.stage)} {turn.hash && '· ' + turn.hash.slice(0, 8)}</small>
-                                        {headingText && <p className="agent-question">{headingText}</p>}
-                                        {stale && <p className="agent-notice">{label('old')}</p>}
-                                        <div className="agent-reply">
-                                            <AgentBriefRenderer
-                                                turn={turn}
-                                                workbench={workbench}
-                                                canFollowUp={readyToSend}
-                                                onFollowUp={dispatchAction}
-                                            />
-                                            {Object.values(turn.cards).map(card => <AgentToolCard key={card.tool_id} card={card} />)}
-                                        </div>
-                                        <small className={`agent-turn-status is-${turn.status}`} role="status">{label(turn.status)}{turn.error && ' · ' + turn.error}</small>
-                                        {turn.error && (
-                                            <p className="agent-turn-error">
-                                                {label(KNOWN_ERROR_LABELS.has(turn.error) ? turn.error : 'error')}
-                                                {turn.errorMessage && ` (${turn.errorMessage})`}
-                                            </p>
+                                        {headingText && (
+                                            <div className="agent-msg-user">
+                                                <p className="agent-question">{headingText}</p>
+                                            </div>
                                         )}
+                                        <div className="agent-msg-assistant">
+                                            <span className="agent-avatar" aria-hidden="true"><Sparkles size={13} /></span>
+                                            <div className="agent-reply">
+                                                {stale && <p className="agent-notice">{label('old')}</p>}
+                                                <AgentToolSteps cards={stepCards} turnStatus={turn.status} />
+                                                {turn.status === 'running' && !hasReplyParts && stepCards.length === 0 && (
+                                                    <p className="agent-thinking">{label('thinking')}</p>
+                                                )}
+                                                <AgentBriefRenderer
+                                                    turn={turn}
+                                                    workbench={workbench}
+                                                    canFollowUp={readyToSend}
+                                                    onFollowUp={dispatchAction}
+                                                />
+                                                {simCards.map(card => <AgentToolCard key={card.tool_id} card={card} />)}
+                                                {turn.error && (
+                                                    <p className="agent-turn-error" role="alert">
+                                                        {label(KNOWN_ERROR_LABELS.has(turn.error) ? turn.error : 'error')}
+                                                        {turn.errorMessage && ` (${turn.errorMessage})`}
+                                                    </p>
+                                                )}
+                                                <small className={`agent-turn-status is-${turn.status}`} role="status">{label(turn.status)}{turn.error && ' · ' + turn.error}</small>
+                                            </div>
+                                        </div>
                                     </article>
                                 );
                             })}
                         </div>
+
+                        {hasTurns && (canRunCioBrief || radarSignals.length > 0) && (
+                            <details className="agent-shortcuts-bar">
+                                <summary className="agent-shortcuts-summary">
+                                    <ChevronRight size={13} className="agent-steps-chevron" aria-hidden="true" />
+                                    <Sparkles size={13} aria-hidden="true" />
+                                    <span>{label('shortcutsToggle')}</span>
+                                </summary>
+                                <div className="agent-shortcuts-body">
+                                    {canRunCioBrief && (
+                                        <button
+                                            type="button"
+                                            className="agent-quick-chip"
+                                            disabled={!readyToSend}
+                                            onClick={() => dispatchAction({ ...buildCioBriefRequest(t), reuseIfPresent: false })}
+                                        >
+                                            <FileText size={13} aria-hidden="true" />
+                                            <span>{label(hasCurrentBrief ? 'cio_brief_regen_btn' : 'cio_brief_btn')}</span>
+                                        </button>
+                                    )}
+                                    {radarSignals.map(signal => (
+                                        <button
+                                            key={signal.id}
+                                            type="button"
+                                            className="agent-quick-chip"
+                                            disabled={!readyToSend}
+                                            onClick={() => dispatchAction(signal)}
+                                        >
+                                            <Radar size={13} aria-hidden="true" />
+                                            <span>{signal.title} · {signal.ctaLabel}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </details>
+                        )}
 
                         {conversation.error && (
                             <p className="agent-notice is-danger" role="alert">
@@ -429,25 +495,27 @@ export default function AgentDrawer({
                     </div>
 
                     <form className="agent-compose" onSubmit={submit}>
-                        <textarea ref={input} value={text} onChange={event => setText(event.target.value)}
-                            onKeyDown={handleTextareaKeyDown}
-                            rows={2} aria-label={label('input')} placeholder={label('input')} />
-                        <div className="agent-actions">
-                            <button type="button" className="agent-ghost-btn"
-                                disabled={!conversation.ids.session || Boolean(conversation.ids.pending) || conversation.busy}
-                                onClick={conversation.clear}>
-                                <Trash2 size={14} /><span>{label('clear')}</span>
-                            </button>
-                            <span className="agent-compose-hint">{label('sendHint')}</span>
-                            {conversation.ids.pending && (
-                                <button type="button" className="agent-ghost-btn" disabled={conversation.stopping && conversation.busy}
-                                    onClick={conversation.stop}>
-                                    <Square size={14} /><span>{label(conversation.stopping ? 'cancelling' : 'stop')}</span>
+                        <div className="agent-composer-box">
+                            <textarea ref={input} value={text} onChange={event => setText(event.target.value)}
+                                onKeyDown={handleTextareaKeyDown}
+                                rows={2} aria-label={label('input')} placeholder={label('input')} />
+                            <div className="agent-actions">
+                                <button type="button" className="agent-ghost-btn"
+                                    disabled={!conversation.ids.session || Boolean(conversation.ids.pending) || conversation.busy}
+                                    onClick={conversation.clear}>
+                                    <Trash2 size={14} /><span>{label('clear')}</span>
                                 </button>
-                            )}
-                            <button type="submit" className="agent-send" disabled={!canSend}>
-                                <Send size={15} /><span>{label('send')}</span>
-                            </button>
+                                <span className="agent-compose-hint">{label('sendHint')}</span>
+                                {conversation.ids.pending && (
+                                    <button type="button" className="agent-stop-btn" disabled={conversation.stopping && conversation.busy}
+                                        onClick={conversation.stop}>
+                                        <Square size={12} /><span>{label(conversation.stopping ? 'cancelling' : 'stop')}</span>
+                                    </button>
+                                )}
+                                <button type="submit" className="agent-send-circle" aria-label={label('send')} title={label('send')} disabled={!canSend}>
+                                    <ArrowUp size={16} aria-hidden="true" />
+                                </button>
+                            </div>
                         </div>
                         <details className="agent-disclosure">
                             <summary>{label('retentionShort')} · {label('retentionDetail')}</summary>

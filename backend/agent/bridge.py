@@ -16,11 +16,11 @@ from agent.turn import BridgeError, ManagedSession, ManagedTurn, TERMINAL_STATES
 
 logger = logging.getLogger(__name__)
 
-MAX_TOOLS = 8
-MAX_STEPS = 8
-MAX_HISTORY_MESSAGES = 40
-TOOL_TIMEOUT = 15
-TURN_TIMEOUT = 90
+MAX_TOOLS = 32
+MAX_STEPS = 20
+MAX_HISTORY_MESSAGES = 80
+TOOL_TIMEOUT = 20
+TURN_TIMEOUT = 240
 
 __all__ = [
     "AgentBridge",

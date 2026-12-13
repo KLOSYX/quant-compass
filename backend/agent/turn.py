@@ -94,7 +94,7 @@ class ManagedSession:
         if self.active is not None:
             raise BridgeError("TURN_ACTIVE", "The previous turn is still active.")
         turn = ManagedTurn(request_id, context.model_copy(deep=True))
-        turn.deadline = asyncio.get_running_loop().time() + 90
+        turn.deadline = asyncio.get_running_loop().time() + 240
         self.turns[request_id] = turn
         self.active = turn
         return turn
