@@ -63,7 +63,7 @@ function validCard(data) {
         && [baseline, scenario].every(plan => object(plan) && keyedRows(plan.rows)
             && ['cash', 'fees', 'settlement', 'deviations'].every(key => object(plan[key])));
 }
-const knownTools = new Set(['get_workbench_snapshot', 'explain_plan_reconciliation', 'simulate_what_if', 'inspect_asset', 'get_decision_history']);
+const knownTools = new Set(['get_workbench_snapshot', 'explain_plan_reconciliation', 'simulate_what_if', 'inspect_asset', 'get_decision_history', 'get_portfolio_diagnostics']);
 export async function readEvents(response, requestId, sessionId, receive, provider = 'openai') {
     if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) throw protocolError();
     const reader = response.body.getReader();

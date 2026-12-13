@@ -128,7 +128,8 @@
             "$ref": "#/components/schemas/Providers"
           },
           "retention": {
-            "const": "openai_hosted_session",
+            "const": "local_session",
+            "default": "local_session",
             "title": "Retention",
             "type": "string"
           }
@@ -138,8 +139,7 @@
           "default_provider",
           "enabled",
           "configured",
-          "model",
-          "retention"
+          "model"
         ],
         "title": "AgentStatus",
         "type": "object"
@@ -208,6 +208,57 @@
           "detail"
         ],
         "title": "AgentTestResult",
+        "type": "object"
+      },
+      "AiSuggestion": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Confidence",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "suggested_bucket": {
+            "enum": [
+              "fund",
+              "risk_free",
+              "cash",
+              "exclude"
+            ],
+            "title": "Suggested Bucket",
+            "type": "string"
+          },
+          "suggested_category": {
+            "title": "Suggested Category",
+            "type": "string"
+          },
+          "suggested_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Code"
+          }
+        },
+        "required": [
+          "suggested_bucket",
+          "suggested_category",
+          "confidence",
+          "reason"
+        ],
+        "title": "AiSuggestion",
         "type": "object"
       },
       "Analysis": {
@@ -1231,6 +1282,40 @@
         "title": "FrontierPoint",
         "type": "object"
       },
+      "FundCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_category": {
+            "title": "Asset Category",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "in_workbench": {
+            "title": "In Workbench",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "score",
+          "in_workbench",
+          "asset_category"
+        ],
+        "title": "FundCandidate",
+        "type": "object"
+      },
       "FundInvestmentLimit": {
         "properties": {
           "daily_limit": {
@@ -1296,6 +1381,213 @@
         "title": "FundNamesRequest",
         "type": "object"
       },
+      "FundSearchResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "catalog_available": {
+            "title": "Catalog Available",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FundSearchResult"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "query": {
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "items",
+          "catalog_available"
+        ],
+        "title": "FundSearchResponse",
+        "type": "object"
+      },
+      "FundSearchResult": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_category": {
+            "title": "Asset Category",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "in_workbench": {
+            "title": "In Workbench",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "in_workbench",
+          "asset_category"
+        ],
+        "title": "FundSearchResult",
+        "type": "object"
+      },
+      "GroupedImportItem": {
+        "additionalProperties": false,
+        "properties": {
+          "ai_suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AiSuggestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asset_category": {
+            "title": "Asset Category",
+            "type": "string"
+          },
+          "bucket": {
+            "enum": [
+              "fund",
+              "risk_free",
+              "cash",
+              "exclude"
+            ],
+            "title": "Bucket",
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/FundCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "category_label": {
+            "title": "Category Label",
+            "type": "string"
+          },
+          "delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delta"
+          },
+          "group_id": {
+            "title": "Group Id",
+            "type": "string"
+          },
+          "in_workbench": {
+            "title": "In Workbench",
+            "type": "boolean"
+          },
+          "matched_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Code"
+          },
+          "matched_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Name"
+          },
+          "previous_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Amount"
+          },
+          "raw_name": {
+            "title": "Raw Name",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "source_rows": {
+            "items": {
+              "$ref": "#/components/schemas/ImportSourceRow"
+            },
+            "title": "Source Rows",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "matched",
+              "needs_review",
+              "excluded"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total_amount": {
+            "title": "Total Amount",
+            "type": "number"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "group_id",
+          "bucket",
+          "status",
+          "raw_name",
+          "category_label",
+          "matched_code",
+          "matched_name",
+          "in_workbench",
+          "asset_category",
+          "total_amount",
+          "previous_amount",
+          "delta",
+          "reason",
+          "warning",
+          "candidates",
+          "source_rows"
+        ],
+        "title": "GroupedImportItem",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1332,6 +1624,292 @@
           "proxy_code"
         ],
         "title": "HistoryProxySpec",
+        "type": "object"
+      },
+      "ImportSourceRow": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "number"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "raw_name": {
+            "title": "Raw Name",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "row_id",
+          "raw_name",
+          "category",
+          "channel",
+          "role",
+          "amount",
+          "updated_at"
+        ],
+        "title": "ImportSourceRow",
+        "type": "object"
+      },
+      "ImportSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "cash_total": {
+            "title": "Cash Total",
+            "type": "number"
+          },
+          "excluded_count": {
+            "title": "Excluded Count",
+            "type": "integer"
+          },
+          "excluded_total": {
+            "title": "Excluded Total",
+            "type": "number"
+          },
+          "fund_group_count": {
+            "title": "Fund Group Count",
+            "type": "integer"
+          },
+          "fund_total": {
+            "title": "Fund Total",
+            "type": "number"
+          },
+          "needs_review_count": {
+            "title": "Needs Review Count",
+            "type": "integer"
+          },
+          "risk_free_total": {
+            "title": "Risk Free Total",
+            "type": "number"
+          },
+          "row_count": {
+            "title": "Row Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "row_count",
+          "fund_group_count",
+          "fund_total",
+          "risk_free_total",
+          "cash_total",
+          "excluded_count",
+          "excluded_total",
+          "needs_review_count"
+        ],
+        "title": "ImportSummary",
+        "type": "object"
+      },
+      "ParseHoldingsImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cloud_consent": {
+            "default": false,
+            "title": "Cloud Consent",
+            "type": "boolean"
+          },
+          "content": {
+            "maxLength": 240000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "current_cash": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Current Cash",
+            "type": "number"
+          },
+          "current_holdings": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Current Holdings",
+            "type": "object"
+          },
+          "input_mode": {
+            "default": "csv",
+            "enum": [
+              "csv",
+              "text"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "provider": {
+            "default": "gemini",
+            "enum": [
+              "gemini",
+              "openai"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "selected_month": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Month"
+          },
+          "selected_roles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Roles"
+          },
+          "target_has_risk_free": {
+            "default": false,
+            "title": "Target Has Risk Free",
+            "type": "boolean"
+          },
+          "use_ai": {
+            "default": false,
+            "title": "Use Ai",
+            "type": "boolean"
+          },
+          "workbench_funds": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Workbench Funds",
+            "type": "object"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "ParseHoldingsImportRequest",
+        "type": "object"
+      },
+      "ParseHoldingsImportResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "ai_status": {
+            "enum": [
+              "not_requested",
+              "not_needed",
+              "applied",
+              "unconfigured",
+              "failed_fallback"
+            ],
+            "title": "Ai Status",
+            "type": "string"
+          },
+          "available_channels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Channels",
+            "type": "array"
+          },
+          "available_months": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Months",
+            "type": "array"
+          },
+          "available_roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Roles",
+            "type": "array"
+          },
+          "catalog_available": {
+            "title": "Catalog Available",
+            "type": "boolean"
+          },
+          "grouped_items": {
+            "items": {
+              "$ref": "#/components/schemas/GroupedImportItem"
+            },
+            "title": "Grouped Items",
+            "type": "array"
+          },
+          "input_mode": {
+            "enum": [
+              "csv",
+              "text"
+            ],
+            "title": "Input Mode",
+            "type": "string"
+          },
+          "parse_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Parse Warnings",
+            "type": "array"
+          },
+          "selected_month": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Month"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ImportSummary"
+          },
+          "unmatched_existing_holdings": {
+            "items": {
+              "$ref": "#/components/schemas/UnmatchedExistingHolding"
+            },
+            "title": "Unmatched Existing Holdings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "input_mode",
+          "available_months",
+          "selected_month",
+          "available_roles",
+          "available_channels",
+          "parse_warnings",
+          "grouped_items",
+          "summary",
+          "unmatched_existing_holdings",
+          "ai_status",
+          "catalog_available"
+        ],
+        "title": "ParseHoldingsImportResponse",
         "type": "object"
       },
       "Plan": {
@@ -1492,10 +2070,8 @@
             "title": "Model"
           },
           "retention": {
-            "enum": [
-              "openai_hosted_session",
-              "gemini_stored_interactions"
-            ],
+            "const": "local_session",
+            "default": "local_session",
             "title": "Retention",
             "type": "string"
           },
@@ -1507,8 +2083,7 @@
         },
         "required": [
           "configured",
-          "model",
-          "retention"
+          "model"
         ],
         "title": "ProviderStatus",
         "type": "object"
@@ -1948,6 +2523,30 @@
         "title": "StrategyBacktestRequest",
         "type": "object"
       },
+      "UnmatchedExistingHolding": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "current_amount": {
+            "title": "Current Amount",
+            "type": "number"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "current_amount"
+        ],
+        "title": "UnmatchedExistingHolding",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -2066,6 +2665,35 @@
             ],
             "title": "Stage",
             "type": "string"
+          },
+          "status_signals": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "plan_ready",
+                    "plan_stale",
+                    "cash_reserve_shortfall",
+                    "purchase_limit_applied",
+                    "unspent_cash_remaining",
+                    "pending_settlement",
+                    "target_not_reached",
+                    "risk_preference_exceeded",
+                    "duplicate_exposure_warning",
+                    "history_window_short",
+                    "target_unconfirmed",
+                    "target_incompatible"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 12,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Signals"
           },
           "version": {
             "const": 1,
@@ -4534,6 +5162,95 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        }
+      }
+    },
+    "/api/holdings/parse_import": {
+      "post": {
+        "operationId": "parse_holdings_import_api_holdings_parse_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParseHoldingsImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParseHoldingsImportResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        }
+      }
+    },
+    "/api/holdings/search_funds": {
+      "get": {
+        "operationId": "search_funds_api_holdings_search_funds_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 25,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FundSearchResponse"
+                }
               }
             },
             "description": "Successful Response"

@@ -1,94 +1,49 @@
-"""Exercise provider binding and lifecycle using local HTTP plus real Gemini serialization."""
+"""Tests for LocalAgentRuntime, OpenAIChatAdapter, GeminiGenerateAdapter, and dual-provider isolation."""
+
+from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 import json
-from uuid import uuid4
+from copy import deepcopy
 from types import SimpleNamespace
+from uuid import uuid4
 
-import httpx
-import pytest
 from fastapi.testclient import TestClient
+from google.genai import types as genai_types
 
-from agent.config import AgentConfig, provider_status
-from agent.gemini_bridge import GeminiBridge
-from agent.gemini_interactions import GeminiSession
+from agent.bridge import LocalAgentRuntime
+from agent.config import AgentConfig
+from agent.model_adapters import (
+    GeminiGenerateAdapter,
+    OpenAIChatAdapter,
+    StepOutcome,
+    ToolAction,
+    _gemini_tool_declaration,
+    _openai_tool_schema,
+)
 from agent.registry import WORKBENCH_TOOLS
 from agent.service import AgentService
-from agent.tools import execute_bounded
-from agent.turn import BridgeError
 from api import agent_routes
 from main import app
 from tests import agent_fixtures
-from tests.test_agent_session_and_routes import FakeManagedAPI, FakeStream, AgentBridge
-from tests.test_gemini_sdk_contract import interaction
 
 common_recommendation = agent_fixtures.common_recommendation
-CONFIG = AgentConfig("fixture", "synthetic")
 
 
-@pytest.mark.parametrize(
-    "oa,gm,setting,expected",
-    [
-        (False, False, None, None),
-        (False, True, None, "gemini"),
-        (True, False, None, "openai"),
-        (True, True, None, "gemini"),
-        (True, True, "gemini", "gemini"),
-        (True, False, "gemini", None),
-        (True, True, "other", None),
-    ],
-)
-def test_offline_provider_selection(monkeypatch, oa, gm, setting, expected):
-    for name, flag in (
-        ("OPENAI_API_KEY", oa),
-        ("QUANT_COMPASS_AGENT_MODEL", oa),
-        ("GEMINI_API_KEY", gm),
-        ("QUANT_COMPASS_GEMINI_MODEL", gm),
-    ):
-        monkeypatch.setenv(name, "fixture" if flag else "")
-    if setting is None:
-        monkeypatch.delenv("QUANT_COMPASS_AGENT_DEFAULT_PROVIDER", raising=False)
-    else:
-        monkeypatch.setenv("QUANT_COMPASS_AGENT_DEFAULT_PROVIDER", setting)
-    status = provider_status()
-    assert status["configured"] == oa and status["default_provider"] == expected
-    assert status["providers"]["gemini"]["configured"] == gm
-    assert status["providers"]["openai"]["retention"] == status["retention"]
+class _AsyncIter:
+    def __init__(self, items):
+        self._items = list(items)
 
+    def __aiter__(self):
+        return self
 
-def output(text):
-    return {"type": "model_output", "content": [{"type": "text", "text": text}]}
+    async def __anext__(self):
+        if not self._items:
+            raise StopAsyncIteration
+        return self._items.pop(0)
 
-
-def check_gemini_declarations(sent, originals):
-    assert [tool["name"] for tool in sent] == [tool["name"] for tool in originals]
-    for declaration, original in zip(sent, originals, strict=True):
-        if declaration["name"] != "simulate_what_if":
-            assert declaration == original
-            continue
-        overrides = declaration["parameters"]["properties"]["overrides"]
-        conflict = overrides["not"]
-        assert (
-            set(conflict["required"])
-            == set(conflict["properties"])
-            == {"monthly_budget", "monthly_budget_delta"}
-        )
-        branches = overrides["properties"]["investment_limits"]["items"]["anyOf"]
-        assert {frozenset(b["required"]) for b in branches} == {
-            frozenset({"code", "daily_limit"}),
-            frozenset({"code", "monthly_limit"}),
-        }
-        for branch in branches:
-            assert (
-                branch["type"] == "object" and branch["additionalProperties"] is False
-            )
-            assert set(branch["properties"]) == {"code", "daily_limit", "monthly_limit"}
-            for field in ("daily_limit", "monthly_limit"):
-                assert branch["properties"][field] == {
-                    "type": ["number", "null"],
-                    "minimum": 0,
-                }
+    async def close(self):
+        return None
 
 
 def parse_events(response):
@@ -102,333 +57,321 @@ def parse_events(response):
     ]
 
 
-def test_http_shared_tools_followup_ownership_and_partial_deletion(
+def test_openai_and_gemini_tool_schemas_are_valid_for_all_workbench_tools():
+    original = deepcopy([tool.definition() for tool in WORKBENCH_TOOLS])
+    oa_schemas = [_openai_tool_schema(tool) for tool in WORKBENCH_TOOLS]
+    gm_decls = [_gemini_tool_declaration(tool) for tool in WORKBENCH_TOOLS]
+    assert len(oa_schemas) == len(WORKBENCH_TOOLS) == 6
+    assert {s["function"]["name"] for s in oa_schemas} == {
+        t.name for t in WORKBENCH_TOOLS
+    }
+    assert {d.name for d in gm_decls} == {t.name for t in WORKBENCH_TOOLS}
+    assert [tool.definition() for tool in WORKBENCH_TOOLS] == original
+
+
+def test_openai_chat_adapter_streams_text_and_reassembles_fragmented_tool_calls():
+    async def run():
+        seen_calls = []
+
+        async def create(**kwargs):
+            seen_calls.append(kwargs)
+            return _AsyncIter(
+                [
+                    SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(content="Hello ", tool_calls=None)
+                            )
+                        ]
+                    ),
+                    SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(
+                                    content="world",
+                                    tool_calls=[
+                                        SimpleNamespace(
+                                            index=0,
+                                            id="call_1",
+                                            function=SimpleNamespace(
+                                                name="inspect_", arguments='{"co'
+                                            ),
+                                        )
+                                    ],
+                                )
+                            )
+                        ]
+                    ),
+                    SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(
+                                    content=None,
+                                    tool_calls=[
+                                        SimpleNamespace(
+                                            index=0,
+                                            id=None,
+                                            function=SimpleNamespace(
+                                                name="asset", arguments='de":"A"}'
+                                            ),
+                                        )
+                                    ],
+                                )
+                            )
+                        ]
+                    ),
+                ]
+            )
+
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+            close=lambda: asyncio.sleep(0),
+        )
+        adapter = OpenAIChatAdapter(fake_client, "deepseek-chat")
+        deltas = []
+        step = await adapter.stream_step(
+            [{"role": "user", "content": "hi"}],
+            instructions="sys",
+            tools=WORKBENCH_TOOLS,
+            on_text=deltas.append,
+        )
+        assert "".join(deltas) == "Hello world"
+        assert step.text == "Hello world"
+        assert len(step.tool_calls) == 1
+        assert step.tool_calls[0].call_id == "call_1"
+        assert step.tool_calls[0].name == "inspect_asset"
+        assert step.tool_calls[0].arguments == {"code": "A"}
+        assert seen_calls[0]["stream"] is True
+        assert seen_calls[0]["messages"][0] == {"role": "system", "content": "sys"}
+        await adapter.close()
+
+    asyncio.run(run())
+
+
+def test_gemini_generate_adapter_streams_text_function_calls_and_thought_signatures():
+    async def run():
+        seen_calls = []
+
+        async def generate_content_stream(**kwargs):
+            seen_calls.append(kwargs)
+            sig = b"sig-bytes"
+            return _AsyncIter(
+                [
+                    SimpleNamespace(
+                        candidates=[
+                            SimpleNamespace(
+                                content=SimpleNamespace(
+                                    parts=[
+                                        genai_types.Part(
+                                            text="Thinking...", thought=True
+                                        ),
+                                        genai_types.Part(text="Answer "),
+                                    ]
+                                )
+                            )
+                        ]
+                    ),
+                    SimpleNamespace(
+                        candidates=[
+                            SimpleNamespace(
+                                content=SimpleNamespace(
+                                    parts=[
+                                        genai_types.Part(
+                                            function_call=genai_types.FunctionCall(
+                                                id="gm_1",
+                                                name="get_portfolio_diagnostics",
+                                                args={"window_months": 6},
+                                            ),
+                                            thought_signature=sig,
+                                        )
+                                    ]
+                                )
+                            )
+                        ]
+                    ),
+                ]
+            )
+
+        fake_client = SimpleNamespace(
+            aio=SimpleNamespace(
+                models=SimpleNamespace(generate_content_stream=generate_content_stream),
+                aclose=lambda: asyncio.sleep(0),
+            ),
+            close=lambda: None,
+        )
+        adapter = GeminiGenerateAdapter(fake_client, "gemini-2.5-flash")
+        deltas = []
+        step = await adapter.stream_step(
+            [{"role": "user", "content": "brief"}],
+            instructions="sys",
+            tools=WORKBENCH_TOOLS,
+            on_text=deltas.append,
+        )
+        assert deltas == ["Answer "]
+        assert len(step.tool_calls) == 1
+        assert step.tool_calls[0].name == "get_portfolio_diagnostics"
+        assert step.tool_calls[0].arguments == {"window_months": 6}
+        # Verify thought_signature is preserved when converting follow-up history to Gemini contents
+        follow_contents = adapter._to_contents(
+            [
+                {"role": "user", "content": "brief"},
+                step.assistant_record,
+                {
+                    "role": "tool",
+                    "call_id": "gm_1",
+                    "name": "get_portfolio_diagnostics",
+                    "content": '{"ok":true}',
+                },
+            ]
+        )
+        assert follow_contents[1].role == "model"
+        assert any(
+            p.thought_signature == b"sig-bytes" for p in follow_contents[1].parts
+        )
+        assert follow_contents[2].role == "user"
+        assert (
+            follow_contents[2].parts[0].function_response.name
+            == "get_portfolio_diagnostics"
+        )
+        await adapter.close()
+
+    asyncio.run(run())
+
+
+def test_local_runtime_executes_all_six_tools_keeps_history_and_isolates_providers(
     common_recommendation, monkeypatch
 ):
     path, _, _, ctx, _ = common_recommendation
     before = path.read_bytes()
-    original_tools = deepcopy([tool.definition() for tool in WORKBENCH_TOOLS])
     arguments = {
         "get_workbench_snapshot": {"section": "assets"},
         "explain_plan_reconciliation": {"scope": "all"},
         "simulate_what_if": {"overrides": {"monthly_budget_delta": 2000}},
         "inspect_asset": {"code": "A"},
         "get_decision_history": {},
+        "get_portfolio_diagnostics": {},
     }
-    calls = [
-        {
-            "type": "function_call",
-            "id": str(i),
-            "name": tool.name,
-            "arguments": arguments[tool.name],
-        }
-        for i, tool in enumerate(WORKBENCH_TOOLS)
-    ]
-    calls.append(
-        {"type": "function_call", "id": "bad", "name": "other", "arguments": {}}
-    )
-    posts, deletes = [], []
-    denied = True
 
-    def handle(req):
-        name = req.url.path.split("/")[-1]
-        if req.method == "DELETE":
-            deletes.append(name)
-            return (
-                httpx.Response(404, json={"error": {}})
-                if denied and name == "i2"
-                else httpx.Response(204)
+    class ScriptedAdapter:
+        def __init__(self, provider):
+            self.provider = provider
+            self.calls = []
+
+        async def close(self):
+            return None
+
+        async def stream_step(self, history, *, instructions, tools, on_text):
+            self.calls.append((list(history), [t.name for t in tools]))
+            if len(self.calls) == 1:
+                on_text("Checking ")
+                actions = [
+                    ToolAction(
+                        call_id=f"c{i}", name=t.name, arguments=arguments[t.name]
+                    )
+                    for i, t in enumerate(WORKBENCH_TOOLS)
+                ]
+                actions.append(
+                    ToolAction(call_id="bad", name="forbidden", arguments={})
+                )
+                return StepOutcome(
+                    text="Checking ",
+                    tool_calls=actions,
+                    assistant_record={
+                        "role": "assistant",
+                        "content": "Checking ",
+                        "tool_calls": [
+                            {
+                                "call_id": a.call_id,
+                                "name": a.name,
+                                "arguments": a.arguments,
+                                "raw_arguments": json.dumps(a.arguments),
+                            }
+                            for a in actions
+                        ],
+                    },
+                )
+            on_text("Done.")
+            return StepOutcome(
+                text="Done.",
+                tool_calls=[],
+                assistant_record={
+                    "role": "assistant",
+                    "content": "Done.",
+                    "tool_calls": [],
+                },
             )
-        if req.method == "POST":
-            body = json.loads(req.content)
-            posts.append(body)
-            assert {d["name"] for d in body["tools"]} == set(arguments)
-            assert not {"agent", "environment", "webhook_config"} & body.keys()
-            return httpx.Response(
-                200,
-                json=interaction(
-                    "i" + str(len(posts)),
-                    "in_progress",
-                    parent=body.get("previous_interaction_id"),
-                ),
-            )
-        # Some completed snapshots still contain pending function requests.
-        steps = (
-            [output("before"), *calls, calls[0]] if name == "i1" else [output("after")]
-        )
-        return httpx.Response(
-            200,
-            json=interaction(
-                name, "completed", steps, parent={"i2": "i1", "i3": "i2"}.get(name)
-            ),
-        )
 
     service = AgentService()
-    service.gemini_bridge = GeminiBridge(
-        CONFIG, transport=httpx.MockTransport(handle), worker_slots=service.worker_slots
+    gm_adapter = ScriptedAdapter("gemini")
+    oa_adapter = ScriptedAdapter("openai")
+    service.gemini_bridge = LocalAgentRuntime(
+        gm_adapter, worker_slots=service.worker_slots
     )
-    fake = FakeManagedAPI()
-    original_stream = FakeStream.__aiter__
-
-    async def five_calls(reader):
-        async for event in original_stream(reader):
-            if event.type == "agent.session.requires_action":
-                event.session.required_actions = [
-                    SimpleNamespace(
-                        type="function_call",
-                        turn_id=fake.roots[-1].id,
-                        call_id=item["id"],
-                        name=item["name"],
-                        arguments=item["arguments"],
-                    )
-                    for item in calls
-                ]
-            yield event
-
-    monkeypatch.setattr(FakeStream, "__aiter__", five_calls)
-    service.bridge = AgentBridge(
-        fake.client, "fixture", worker_slots=service.worker_slots
-    )
-    service._owned.append(service.gemini_bridge)
+    service.bridge = LocalAgentRuntime(oa_adapter, worker_slots=service.worker_slots)
+    service._owned.extend([service.gemini_bridge, service.bridge])
     monkeypatch.setattr(agent_routes, "SERVICE", service)
-    url = "/api/agent/chat"
 
-    def payload(provider):
-        return dict(
-            mode="send",
-            message="fixture",
-            provider=provider,
-            session_id=None,
-            request_id=str(uuid4()),
-            cloud_consent=True,
-            workbench_context=ctx.model_dump(),
-        )
+    def body(provider, session_id=None, message="hello"):
+        return {
+            "mode": "send",
+            "provider": provider,
+            "session_id": session_id,
+            "request_id": str(uuid4()),
+            "message": message,
+            "workbench_context": ctx.model_dump(by_alias=True),
+            "cloud_consent": True,
+        }
 
     with TestClient(app) as client:
-        client.get("/api/agent/status")
-        msg = payload("gemini")
-        assert client.post(url, json={**msg, "provider": None}).status_code == 422
-        assert client.post(url, json={**msg, "cloud_consent": False}).status_code == 403
-        sent = parse_events(client.post(url, json=msg))
-        session = sent[0][1]["session_id"]
-        assert (
-            sent[0][1]["provider"] == "gemini" and sent[-1][1]["status"] == "completed"
-        )
-        assert len(posts) == 2 and posts[1]["previous_interaction_id"] == "i1"
-        check_gemini_declarations(posts[0]["tools"], original_tools)
-        assert posts[1]["tools"] == posts[0]["tools"]
-        assert [tool.definition() for tool in WORKBENCH_TOOLS] == original_tools
-        assert (
-            "previous_interaction_id" not in posts[0]
-            and "holdings" not in posts[0]["input"]
-        )
-        cards = {d["tool"]: d for n, d in sent if n == "tool_result"}
-        for tool, wire, action in zip(WORKBENCH_TOOLS, posts[1]["input"], calls):
-            expected = execute_bounded(tool, ctx, arguments[tool.name])
-            assert expected.status == "ok" and cards[tool.name]["data"] == expected.data
-            assert (
-                wire["call_id"] == action["id"]
-                and json.loads(wire["result"][0]["text"]) == expected.model_data
-            )
-        assert posts[1]["input"][-1]["is_error"] and len(posts[1]["input"]) == 6
-        text = [d for n, d in sent if n == "text_delta"]
-        assert [d["text"] for d in text] == ["before", "after"] and text[0][
-            "part_id"
-        ] != text[1]["part_id"]
-        recover = dict(mode="recover", request_id=msg["request_id"], session_id=session)
-        assert (
-            parse_events(client.post(url, json=recover))[-1][1]["status"] == "completed"
-            and len(posts) == 2
-        )
-        assert (
-            client.post(url, json={**msg, "provider": "openai"}).json()["error"]["code"]
-            == "PROVIDER_MISMATCH"
-        )
-        assert (
-            client.post(
-                url, json={**payload("openai"), "session_id": session}
-            ).status_code
-            == 409
-        )
-        assert not fake.creation
-        old = payload("openai")
-        del old["provider"]
-        openai_events = parse_events(client.post(url, json=old))
-        assert openai_events[0][1]["provider"] == "openai"
-        openai_cards = {
-            d["tool"]: d["data"] for n, d in openai_events if n == "tool_result"
-        }
-        assert openai_cards == {tool: card["data"] for tool, card in cards.items()}
-        oa_results = [
-            body
-            for body, _ in fake.requests
-            if body["type"] == "agent.session.input.tool_result"
-        ]
-        for oa, gm in zip(oa_results, posts[1]["input"], strict=True):
-            assert oa["call_id"] == gm["call_id"]
-            google_result = json.loads(gm["result"][0]["text"])
-            if oa["success"]:
-                assert json.loads(oa["output"]) == google_result
-            else:
-                assert oa["error"] == google_result["code"]
+        status = client.get("/api/agent/status").json()
+        assert status["retention"] == "local_session"
+        assert status["providers"]["gemini"]["retention"] == "local_session"
+        assert status["providers"]["openai"]["retention"] == "local_session"
+
+        first = parse_events(client.post("/api/agent/chat", json=body("gemini")))
+        sid = first[0][1]["session_id"]
+        assert first[0][1]["provider"] == "gemini"
+        assert first[-1][1]["status"] == "completed"
+        tool_cards = [data for name, data in first if name == "tool_result"]
+        assert len(tool_cards) == len(WORKBENCH_TOOLS)
+        assert all(card["status"] == "ok" for card in tool_cards)
+        # Second call received all 6 valid tool outputs + 1 TOOL_NOT_ALLOWED error
+        second_hist = gm_adapter.calls[1][0]
+        tool_msgs = [m for m in second_hist if m["role"] == "tool"]
+        assert len(tool_msgs) == len(WORKBENCH_TOOLS) + 1
+        assert json.loads(tool_msgs[-1]["content"]) == {"code": "TOOL_NOT_ALLOWED"}
+
+        # Cross-provider mismatch returns 409
+        mismatch = client.post("/api/agent/chat", json=body("openai", sid))
+        assert mismatch.status_code == 409
+        assert mismatch.json()["error"]["code"] == "PROVIDER_MISMATCH"
+
+        # Follow-up turn preserves local multi-turn history
         follow = parse_events(
-            client.post(url, json={**payload("gemini"), "session_id": session})
+            client.post("/api/agent/chat", json=body("gemini", sid, "follow"))
         )
-        assert (
-            follow[-1][1]["status"] == "completed"
-            and posts[-1]["previous_interaction_id"] == "i2"
-        )
-        with TestClient(app) as foreign:
-            foreign.get("/api/agent/status")
-            assert foreign.post(url, json=recover).status_code == 404
-        address = "/api/agent/sessions/" + session
-        assert client.delete(address).status_code == 502 and deletes == ["i3", "i2"]
-        assert (
-            client.post(
-                url, json={**payload("gemini"), "session_id": session}
-            ).status_code
-            == 409
-        )
-        denied = False
-        assert client.delete(address).json() == {"session_id": session, "deleted": True}
-        assert deletes == ["i3", "i2", "i2", "i1"] and len(posts) == 3
-        repeated = client.post(url, json=msg)
-        assert repeated.status_code == 409 and "session_id" not in repeated.json()
-        assert client.post(url, json=recover).status_code == 404 and len(posts) == 3
-        original = dict(
-            mode="recover",
-            session_id=openai_events[0][1]["session_id"],
-            request_id=old["request_id"],
-        )
-        assert (
-            parse_events(client.post(url, json=original))[0][1]["provider"] == "openai"
-        )
-    assert before == path.read_bytes()
+        assert follow[-1][1]["status"] == "completed"
+        assert len(gm_adapter.calls[2][0]) > len(gm_adapter.calls[0][0])
+
+        # Instant local delete clears session
+        deleted = client.delete(f"/api/agent/sessions/{sid}")
+        assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+
+    assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("unknown_child", [False, True])
-def test_uncertain_create_never_reposts_or_cancels_parent(
-    common_recommendation, unknown_child
-):
-    _, _, _, ctx, _ = common_recommendation
-    requests = []
+def test_custom_openai_compatible_base_url_preserves_explicit_paths():
+    cfg_root = AgentConfig(
+        model="deepseek-chat", api_key="sk-1", base_url="https://api.deepseek.com"
+    )
+    assert str(cfg_root.client().base_url).rstrip("/") == "https://api.deepseek.com/v1"
 
-    def handle(req):
-        requests.append((req.method, req.url.path))
-        if req.method == "POST":
-            if unknown_child and len(requests) == 1:
-                return httpx.Response(200, json=interaction("parent", "in_progress"))
-            return httpx.Response(503, json={"error": {"message": "untrusted"}})
-        return httpx.Response(
-            200,
-            json=interaction(
-                "parent",
-                "requires_action",
-                [
-                    dict(
-                        type="function_call",
-                        id="1",
-                        name="get_workbench_snapshot",
-                        arguments={},
-                    )
-                ],
-            ),
-        )
-
-    async def exercise():
-        bridge = GeminiBridge(CONFIG, transport=httpx.MockTransport(handle))
-        session = GeminiSession("")
-        try:
-            turn = bridge.start(session, uuid4(), ctx, "test")
-            await turn.task
-            assert (
-                turn.status == "unconfirmed"
-                and session.active is turn
-                and turn.upstream_id is None
-            )
-            assert len([r for r in requests if r[0] == "POST"]) == (
-                2 if unknown_child else 1
-            )
-            trace = list(requests)
-            assert bridge.recover(session, turn.request_id) is turn
-            assert await bridge.cancel(session, turn.request_id) == "cancelling"
-            with pytest.raises(BridgeError, match="active turn"):
-                await bridge.delete(session)
-            assert trace == requests
-        finally:
-            await bridge.close()
-
-    asyncio.run(exercise())
-
-
-def test_cancel_while_creating_child_waits_for_exact_id(common_recommendation):
-    _, _, _, ctx, _ = common_recommendation
-
-    async def exercise():
-        started, release = asyncio.Event(), asyncio.Event()
-        cancelled = []
-
-        async def handle(req):
-            if req.url.path.endswith("/cancel"):
-                cancelled.append(req.url.path)
-                return httpx.Response(
-                    200, json=interaction("child", "cancelled", parent="parent")
-                )
-            if req.method == "POST":
-                body = json.loads(req.content)
-                if "previous_interaction_id" in body:
-                    started.set()
-                    await release.wait()
-                    return httpx.Response(
-                        200, json=interaction("child", "in_progress", parent="parent")
-                    )
-                return httpx.Response(200, json=interaction("parent", "in_progress"))
-            if req.url.path.endswith("/parent"):
-                return httpx.Response(
-                    200,
-                    json=interaction(
-                        "parent",
-                        "requires_action",
-                        [
-                            dict(
-                                type="function_call",
-                                id="c",
-                                name="get_workbench_snapshot",
-                                arguments={},
-                            )
-                        ],
-                    ),
-                )
-            return httpx.Response(
-                200,
-                json=interaction(
-                    "child",
-                    "cancelled" if cancelled else "in_progress",
-                    parent="parent",
-                ),
-            )
-
-        bridge = GeminiBridge(CONFIG, transport=httpx.MockTransport(handle))
-        session = GeminiSession("")
-        try:
-            turn = bridge.start(session, uuid4(), ctx, "test")
-            await asyncio.wait_for(started.wait(), 3)
-            assert (
-                await bridge.cancel(session, turn.request_id) == "cancelling"
-                and not cancelled
-            )
-            release.set()
-            await turn.task
-            assert turn.status == "cancelled" and cancelled == [
-                "/v1beta/interactions/child/cancel"
-            ]
-            next_turn = bridge.start(session, uuid4(), ctx, "next")
-            with pytest.raises(BridgeError, match="active turn"):
-                await bridge.cancel(session, turn.request_id)
-            assert await bridge.cancel(session, next_turn.request_id) == "cancelled"
-            await next_turn.task
-            assert next_turn.status == "cancelled" and len(cancelled) == 1
-        finally:
-            await bridge.close()
-
-    asyncio.run(exercise())
+    cfg_custom = AgentConfig(
+        model="glm-4.5",
+        api_key="sk-2",
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+    )
+    assert (
+        str(cfg_custom.client().base_url).rstrip("/")
+        == "https://open.bigmodel.cn/api/paas/v4"
+    )

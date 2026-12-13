@@ -5,7 +5,6 @@ import json
 import asyncio
 from threading import Event
 from uuid import uuid4
-import httpx
 import pytest
 from decimal import Decimal
 
@@ -20,47 +19,49 @@ FUND_CATEGORIES = dict(zip(FUND_NAMES, ("equity", "bond", "money_market")))
 
 @pytest.mark.parametrize("language", ["zh", "en"])
 def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
-    """Production drawer, same-origin HTTP, and a synthetic Developer API transport."""
+    """Production drawer, same-origin HTTP, and local Agent runtime with synthetic adapter."""
     from agent import service
-    from agent.gemini_bridge import GeminiBridge
+    from agent.model_adapters import StepOutcome
     from api import agent_routes
 
-    requests = []
+    seen_messages = []
     release = Event()
     server_loop = None
 
-    async def google(request):
-        nonlocal server_loop
-        server_loop = asyncio.get_running_loop()
-        requests.append(request.method)
-        if request.method == "DELETE":
-            return httpx.Response(204)
-        if request.method == "POST":
-            assert "synthetic question" in json.loads(request.content)["input"]
+    class SyntheticAdapter:
+        def __init__(self, provider):
+            self.provider = provider
+
+        async def close(self):
+            return None
+
+        async def stream_step(self, history, *, instructions, tools, on_text):
+            nonlocal server_loop
+            server_loop = asyncio.get_running_loop()
+            assert "synthetic question" in history[-1]["content"]
+            seen_messages.append(self.provider)
             if language == "en":
                 assert await asyncio.to_thread(release.wait, 30)
-        return httpx.Response(
-            200,
-            json={
-                "id": "browser-node",
-                "status": "completed",
-                "created": "2026-11-30T00:00:00Z",
-                "updated": "2026-11-30T00:00:00Z",
-                "steps": [
-                    {
-                        "type": "model_output",
-                        "content": [{"type": "text", "text": "Synthetic Google reply"}],
-                    }
-                ],
-            },
-        )
+            on_text("Synthetic Google reply")
+            return StepOutcome(
+                text="Synthetic Google reply",
+                tool_calls=[],
+                assistant_record={
+                    "role": "assistant",
+                    "content": "Synthetic Google reply",
+                    "tool_calls": [],
+                },
+            )
 
     monkeypatch.setattr(
-        service,
-        "GeminiBridge",
-        lambda config, **kw: GeminiBridge(
-            config, transport=httpx.MockTransport(google), **kw
-        ),
+        service.GeminiGenerateAdapter,
+        "from_config",
+        classmethod(lambda cls, config, **kw: SyntheticAdapter("gemini")),
+    )
+    monkeypatch.setattr(
+        service.OpenAIChatAdapter,
+        "from_config",
+        classmethod(lambda cls, config, **kw: SyntheticAdapter("openai")),
     )
     # Each test deployment has its own in-memory bindings and synthetic credentials.
     isolated = service.AgentService()
@@ -138,8 +139,7 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
     page.keyboard.press("Escape")
     expect(page.locator(".agent-fab")).to_be_focused()
     expect(page.locator("#fundCodeInput")).to_have_value("900001")
-    assert requests == ["POST", "GET", "DELETE"]
-    # Close only our fake client's transports. Its ASGI lifespan belongs to the shared fixture.
+    assert seen_messages == ["gemini"]
     asyncio.run_coroutine_threadsafe(isolated.close(), server_loop).result(timeout=10)
 
 
@@ -918,3 +918,130 @@ def test_e6_history_window_warning_and_proxy_backfill(
     finally:
         offline_etf._catalog.cache_clear()
         offline_etf._metadata.cache_clear()
+
+
+def test_e8_smart_holdings_import_and_one_click_cio_brief(
+    page, server_url, monkeypatch
+):
+    """E8: Smart CSV holdings import with secondary confirmation + one-click 4-part CIO brief."""
+    from agent import service
+    from agent.model_adapters import StepOutcome, ToolAction
+    from api import agent_routes
+
+    server_loop = None
+
+    class BriefAdapter:
+        provider = "gemini"
+
+        def __init__(self):
+            self.step = 0
+
+        async def close(self):
+            return None
+
+        async def stream_step(self, history, *, instructions, tools, on_text):
+            nonlocal server_loop
+            server_loop = asyncio.get_running_loop()
+            self.step += 1
+            if self.step == 1:
+                call = ToolAction(
+                    call_id="diag1",
+                    name="get_portfolio_diagnostics",
+                    arguments={"include_previous_comparison": True},
+                )
+                return StepOutcome(
+                    tool_calls=[call],
+                    assistant_record={
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "call_id": call.call_id,
+                                "name": call.name,
+                                "arguments": call.arguments,
+                                "raw_arguments": json.dumps(call.arguments),
+                            }
+                        ],
+                    },
+                )
+            brief = (
+                "① 本月为何这样买/卖：优先用本月新增资金补齐低配基金，控制交易成本。\n"
+                "② 相比上月配置漂移变化：本次为首次审计记录，暂无上月基线可供对比。\n"
+                "③ 滞留 Cash 与复查条件：剩余现金严格留存用于应急底线保护，下月定投日前复查。\n"
+                "④ 当前组合最大的 1 个隐性风险点：权益类标的集中度偏高（历史风险仅为估计）。"
+            )
+            on_text(brief)
+            return StepOutcome(
+                text=brief,
+                tool_calls=[],
+                assistant_record={
+                    "role": "assistant",
+                    "content": brief,
+                    "tool_calls": [],
+                },
+            )
+
+    monkeypatch.setattr(
+        service.GeminiGenerateAdapter,
+        "from_config",
+        classmethod(lambda cls, config, **kw: BriefAdapter()),
+    )
+    isolated = service.AgentService()
+    monkeypatch.setattr(agent_routes, "SERVICE", isolated)
+    monkeypatch.setattr(agent_routes, "LOCAL_ORIGINS", [server_url])
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic")
+    monkeypatch.setenv("QUANT_COMPASS_GEMINI_MODEL", "synthetic")
+    monkeypatch.setenv("QUANT_COMPASS_AGENT_DEFAULT_PROVIDER", "gemini")
+
+    _, weights = start_and_confirm(page)
+    open_monthly_step1(page)
+    page.locator("#workbench-monthly-budget").fill("2000")
+    page.get_by_role("button", name="下一步：核对持仓").click()
+
+    # Open Smart Holdings Import modal and paste a multi-month household CSV
+    page.get_by_role("button", name="AI 智能录入 / 导入 CSV").click()
+    modal = page.get_by_role("dialog")
+    modal.get_by_role("tab", name="粘贴文本 / 表格").click()
+    first_code, second_code = list(FUND_NAMES)[:2]
+    csv_text = "\n".join(
+        [
+            "资产名称,分类,渠道,家庭角色,2026年11月,2026年9月,更新日期",
+            f"{FUND_NAMES[first_code]},基金,支付宝,家庭共享,2500.00,2000.00,2026-11-29",
+            f"{FUND_NAMES[first_code]},基金,京东金融,宝宝,1500.00,1000.00,2026-11-29",
+            f"{FUND_NAMES[second_code]},债券,支付宝,家庭共享,3000.00,2800.00,2026-11-29",
+            "余额宝,现金,支付宝,家庭共享,1200.00,900.00,2026-11-29",
+            "公积金,住房公积金,公积金,宝宝,98000.00,90000.00,2026-11-29",
+        ]
+    )
+    modal.locator("#holdings-paste-text").fill(csv_text)
+    modal.get_by_role("button", name="开始智能解析").click()
+
+    # Verify aggregated multi-channel amount (2500 + 1500 = 4000) & confirm write
+    expect(modal.get_by_text("¥4000.00", exact=True)).to_be_visible()
+    expect(modal.get_by_text("¥1200.00", exact=True).first).to_be_visible()
+    modal.get_by_role("button", name="确认写入持仓与现金").click()
+    expect(page.locator(f"#holding-{first_code}")).to_have_value("4000")
+    expect(page.locator(f"#holding-{second_code}")).to_have_value("3000")
+    assert confirmed_weights(page) == weights
+
+    # Generate monthly plan and trigger One-Click CIO Review Brief
+    submitted, _ = recommend(page)
+    assert submitted["current_holdings"][first_code] == 4000
+    assert submitted["current_cash"] == 1200
+
+    page.get_by_role("button", name="一键生成本月 CIO 复盘简报").click()
+    drawer = page.locator("#workbench-agent")
+    expect(drawer).to_be_visible()
+    expect(drawer.locator(".ic-brief-card")).to_have_count(4, timeout=15_000)
+    expect(drawer.get_by_text("本月为何这样买/卖")).to_be_visible()
+    expect(drawer.get_by_text("相比上月配置漂移变化")).to_be_visible()
+    expect(drawer.get_by_text("滞留 Cash 与复查条件")).to_be_visible()
+    expect(drawer.get_by_text("当前组合最大的 1 个隐性风险点")).to_be_visible()
+    assert_no_i18n_keys(drawer.inner_text())
+
+    # Verify zero horizontal overflow on desktop viewport
+    overflow = page.evaluate(
+        "document.documentElement.scrollWidth - document.documentElement.clientWidth"
+    )
+    assert overflow <= 1
+    asyncio.run_coroutine_threadsafe(isolated.close(), server_loop).result(timeout=10)

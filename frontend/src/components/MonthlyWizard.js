@@ -14,6 +14,7 @@ export default function MonthlyWizard({
     monthlyStep,
     setMonthlyStep,
     hasTarget,
+    hasConfirmedTarget,
     analysisResult,
     selectedPoint,
     fundCodes,
@@ -26,6 +27,7 @@ export default function MonthlyWizard({
     setMonthlyInvestment,
     handleHoldingChange,
     handleClearStoredHolding,
+    handleApplyHoldingsImport,
     settings,
     handleStrategySubmit,
     loading,
@@ -35,6 +37,8 @@ export default function MonthlyWizard({
     isCurrentPlan,
     hasRecommendation,
     recommendationResult,
+    hasBriefForCurrentPlan,
+    onAskAgent,
     checkedActions,
     toggleActionChecked,
     onExport,
@@ -108,6 +112,8 @@ export default function MonthlyWizard({
                     setMonthlyInvestment={setMonthlyInvestment}
                     handleHoldingChange={handleHoldingChange}
                     handleClearStoredHolding={handleClearStoredHolding}
+                    handleApplyHoldingsImport={handleApplyHoldingsImport}
+                    hasConfirmedTarget={hasConfirmedTarget}
                     settings={settings}
                     handleStrategySubmit={handleStrategySubmit}
                     loading={loading}
@@ -143,6 +149,8 @@ export default function MonthlyWizard({
                             checkedActions={checkedActions}
                             onToggleChecked={toggleActionChecked}
                             onExport={onExport}
+                            hasBriefForCurrentPlan={hasBriefForCurrentPlan}
+                            onAskAgent={onAskAgent}
                         />
                     )}
 

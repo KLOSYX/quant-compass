@@ -21,6 +21,7 @@ import {
     removeFundFromMaps
 } from './workbenchHelpers';
 import { getActionableProxyFunds } from '../components/HistoryProxyBatchCard';
+import { commitHoldingsImport } from './holdingsImportApply';
 
 export { targetProblem };
 
@@ -263,6 +264,12 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         setStrategyResult(null);
         setRecommendationResult(null);
     };
+
+    const handleApplyHoldingsImport = importPlan => commitHoldingsImport(
+        { fundCodes, fundNames, fundAssetCategories, fundFees, fundInvestmentLimits, initialHoldings, currentCash },
+        { setInitialHoldings, setCurrentCash, setFundCodes, setFundNames, setFundAssetCategories, setFundFees, setFundInvestmentLimits, setStrategyResult, setRecommendationResult },
+        importPlan
+    );
 
     const updateBacktestDate = (field, value) => {
         clearAnalysisOutputs();
@@ -586,7 +593,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         settings, historyActions,
         handleAddFundCode, handleRemoveAsset, handleFeeChange, handleBuyFeeChange, handleSellFeeChange,
         handleInvestmentLimitChange, handleAssetCategoryChange, handleSubstituteForChange,
-        onBindHistoryProxy, onApplyHistoryProxiesBatch, onSkipHistoryProxyPrecheck, onRemoveHistoryProxy, handleHoldingChange, handleClearStoredHolding,
+        onBindHistoryProxy, onApplyHistoryProxiesBatch, onSkipHistoryProxyPrecheck, onRemoveHistoryProxy, handleHoldingChange, handleClearStoredHolding, handleApplyHoldingsImport,
         updateBacktestDate, handleAnalysisSubmit, handleStrategySubmit, handleRunBacktest,
         handleExport, previewTarget, confirmTargetChange
     };

@@ -1,3 +1,5 @@
+import { extractWorkbenchSignalCodes } from './proactiveSignals';
+
 export const stages = ['assets', 'frontier', 'holdings_budget', 'recommendation', 'backtest'];
 const hashPattern = /^[a-f0-9]{64}$/;
 const numberOrNull = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
@@ -68,6 +70,7 @@ export function buildAgentContext(state) {
             : analysisResult && target ? 'holdings_budget' : analysisResult ? 'frontier' : 'assets';
     };
     const stage = inferStage();
+    const signalCodes = extractWorkbenchSignalCodes(state);
     return {
         version: 1, language: state.language, stage, assets, confirmed_target_weights: target, plan,
         analysis: analysisResult ? {status: analysisResult.analysis_status || 'available',
@@ -79,6 +82,7 @@ export function buildAgentContext(state) {
             start_date: backtestWindow?.actual_start_date || period?.start_date || null,
             end_date: backtestWindow?.actual_end_date || period?.end_date || null,
             reference: backtestValues(strategyResult.ideal_fixed_target),
-            actual: backtestValues(strategyResult.actual_fixed_target)} : null
+            actual: backtestValues(strategyResult.actual_fixed_target)} : null,
+        ...(signalCodes.length > 0 ? { status_signals: signalCodes } : {})
     };
 }

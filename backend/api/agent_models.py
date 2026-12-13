@@ -45,7 +45,7 @@ class CancelRequest(StrictModel):
 class ProviderStatus(StrictModel):
     configured: bool
     model: str | None
-    retention: Literal["openai_hosted_session", "gemini_stored_interactions"]
+    retention: Literal["local_session"] = "local_session"
     base_url: str | None = None
     use_system_proxy: bool = False
     api_key_masked: str | None = None
@@ -94,7 +94,7 @@ class AgentStatus(StrictModel):
     enabled: bool
     configured: bool
     model: str | None
-    retention: Literal["openai_hosted_session"]
+    retention: Literal["local_session"] = "local_session"
 
 
 class CancelStatus(StrictModel):

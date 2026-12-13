@@ -9,6 +9,11 @@
     transition: background 150ms ease, border-color 150ms ease, transform 120ms ease; cursor: pointer;
 }
 .agent-fab svg { color: var(--accent-warm); }
+.agent-fab-dot {
+    display: inline-grid; place-items: center; min-width: 1.2rem; height: 1.2rem; padding: 0 0.3rem;
+    border-radius: 999px; background: var(--accent-primary); color: var(--accent-ink);
+    font-size: 0.7rem; font-weight: 700; line-height: 1;
+}
 .agent-fab:hover { background: var(--bg-surface); border-color: var(--accent-primary); }
 .agent-fab:active { transform: translateY(1px); }
 
@@ -65,7 +70,80 @@
 .agent-onboarding { padding: 0.95rem 1rem; background: var(--bg-card); border: 1px solid rgb(217 164 65 / 0.45); border-radius: var(--radius-md); display: grid; gap: 0.55rem; }
 .agent-onboarding h3 { font-size: 0.95rem; font-weight: 650; color: var(--accent-secondary); }
 .agent-onboarding p { font-size: 0.82rem; color: var(--text-secondary); }
+.agent-pending-intent { font-weight: 600; color: var(--text-primary) !important; background: var(--warning-soft); padding: 0.45rem 0.65rem; border-radius: var(--radius-sm); }
 .agent-onboarding-footnote { font-size: 0.76rem; color: var(--text-muted); }
+
+.agent-cio-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; flex-wrap: wrap;
+    padding: 0.78rem 0.9rem; background: var(--bg-card); border: 1px solid var(--accent-primary);
+    border-radius: var(--radius-md);
+}
+.agent-cio-copy { display: grid; gap: 0.18rem; min-width: 0; flex: 1; }
+.agent-cio-copy strong { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.86rem; color: var(--text-primary); }
+.agent-cio-copy span { font-size: 0.76rem; color: var(--text-secondary); line-height: 1.4; }
+.agent-cio-trigger { flex: none; font-size: 0.8rem; }
+
+.agent-radar-panel { display: grid; gap: 0.42rem; }
+.agent-radar-panel .agent-quick-title { display: inline-flex; align-items: center; gap: 0.32rem; }
+.agent-radar-chips { display: grid; gap: 0.38rem; }
+.agent-drawer .agent-radar-chip {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; text-align: left;
+    padding: 0.52rem 0.72rem; background: var(--bg-card); border: 1px solid var(--border-color);
+    border-inline-start: 3px solid var(--accent-primary); border-radius: var(--radius-sm); font-size: 0.8rem;
+}
+.agent-drawer .agent-radar-chip.is-high { border-inline-start-color: var(--danger); background: var(--danger-soft); }
+.agent-drawer .agent-radar-chip strong { font-weight: 600; color: var(--text-primary); }
+.agent-drawer .agent-radar-chip span { font-size: 0.74rem; color: var(--accent-secondary); flex: none; font-weight: 600; }
+
+.ic-brief-cards { display: grid; gap: 0.55rem; }
+.ic-brief-card {
+    padding: 0.7rem 0.82rem; background: var(--bg-primary); border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm); display: grid; gap: 0.35rem;
+}
+.ic-brief-card-head { display: flex; align-items: center; gap: 0.45rem; }
+.ic-brief-num {
+    display: inline-grid; place-items: center; font-size: 0.85rem; font-weight: 700; color: var(--accent-secondary);
+}
+.ic-brief-card-head h4 { margin: 0; font-size: 0.86rem; font-weight: 650; color: var(--text-primary); }
+.agent-followups { display: grid; gap: 0.38rem; margin-top: 0.35rem; padding-top: 0.55rem; border-top: 1px dashed var(--border-color); }
+.agent-followup-list { display: flex; flex-wrap: wrap; gap: 0.38rem; }
+
+.ic-brief-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+    padding: 0.95rem 1.15rem; margin-bottom: 1.1rem;
+    background: var(--bg-surface); border: 1px solid var(--border-strong);
+    border-inline-start: 3px solid var(--accent-primary); border-radius: var(--radius-md);
+}
+.ic-brief-banner-copy { display: grid; gap: 0.35rem; flex: 1; min-width: 15rem; }
+.ic-brief-banner-head { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
+.ic-brief-badge {
+    display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; font-weight: 650;
+    padding: 0.15rem 0.5rem; border-radius: 999px; background: var(--warning-soft); color: var(--accent-secondary);
+}
+.ic-brief-banner-desc { margin: 0; font-size: 0.82rem; color: var(--text-secondary); }
+.ic-brief-pillars {
+    display: flex; flex-wrap: wrap; gap: 0.35rem 0.65rem; list-style: none; margin: 0; padding: 0;
+    font-size: 0.76rem; color: var(--text-muted);
+}
+.ic-brief-banner-actions { flex: none; }
+
+.ledger-radar-strip {
+    display: grid; gap: 0.65rem; padding: 0.95rem 1.1rem;
+    background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-md);
+}
+.ledger-radar-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+.ledger-radar-note { font-size: 0.74rem; color: var(--text-muted); }
+.ledger-radar-list { display: grid; gap: 0.55rem; }
+.ledger-radar-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap;
+    padding: 0.68rem 0.85rem; background: var(--bg-primary); border: 1px solid var(--border-color);
+    border-inline-start: 3px solid var(--accent-primary); border-radius: var(--radius-sm);
+}
+.ledger-radar-item.is-high { border-inline-start-color: var(--danger); background: var(--danger-soft); }
+.ledger-radar-text { display: grid; gap: 0.16rem; flex: 1; min-width: 12rem; }
+.ledger-radar-text strong { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.86rem; color: var(--text-primary); }
+.ledger-radar-text span { font-size: 0.78rem; color: var(--text-secondary); }
+.ledger-radar-btn { flex: none; }
 
 .agent-drawer .agent-prompt { justify-content: flex-start; text-align: left; flex-wrap: wrap; gap: 0.45rem; padding: 0.68rem 0.85rem; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: var(--text-primary); }
 .agent-prompt-tag { font-size: 0.72rem; font-weight: 650; padding: 0.12rem 0.45rem; border-radius: var(--radius-sm); background: var(--warning-soft); color: var(--warning); border: 1px solid rgb(138 90 0 / 0.22); }

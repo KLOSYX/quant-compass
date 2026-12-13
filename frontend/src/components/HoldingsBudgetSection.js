@@ -1,7 +1,8 @@
-import React from 'react';
-import { ArrowLeft, ArrowRight, ChevronDown, SlidersHorizontal, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowLeft, ArrowRight, ChevronDown, FileSpreadsheet, SlidersHorizontal, X } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
 import { ASSET_CATEGORY_OPTIONS } from '../portfolioViewUtils';
+import HoldingsImportModal from './HoldingsImportModal';
 
 function HoldingRow({
     code,
@@ -83,12 +84,27 @@ export default function HoldingsBudgetSection({
     setMonthlyInvestment,
     handleHoldingChange,
     handleClearStoredHolding,
+    handleApplyHoldingsImport,
+    hasConfirmedTarget = false,
     settings,
     handleStrategySubmit,
     loading,
     budgetError
 }) {
     const { t } = useLanguage();
+    const [importOpen, setImportOpen] = useState(false);
+    const [importNotice, setImportNotice] = useState('');
+    const targetHasRiskFree = Boolean(selectedPoint?.weights && Object.hasOwn(selectedPoint.weights, 'RiskFree'));
+    const handleConfirmImport = plan => {
+        if (!handleApplyHoldingsImport) return;
+        handleApplyHoldingsImport(plan);
+        const cashNote = plan.applyCash ? t('import_applied_cash_note') : '';
+        setImportNotice(
+            t('import_applied_banner')
+                .replace('{funds}', String((plan.fundEntries?.length || 0) + (plan.riskFreeAmount != null ? 1 : 0)))
+                .replace('{cashNote}', cashNote)
+        );
+    };
     const {
         rebalanceEnabled, setRebalanceEnabled, rebalanceTrimMode, setRebalanceTrimMode,
         showAdvancedParams, setShowAdvancedParams, minimumCashReserve, setMinimumCashReserve,
@@ -110,12 +126,39 @@ export default function HoldingsBudgetSection({
         || Number(rebalanceBand) !== 2
         || rebalanceTrimMode !== 'to_band';
 
+    const importModal = handleApplyHoldingsImport ? (
+        <HoldingsImportModal
+            open={importOpen}
+            onClose={() => setImportOpen(false)}
+            fundCodes={fundCodes}
+            fundNames={fundNames}
+            initialHoldings={initialHoldings}
+            currentCash={currentCash}
+            hasConfirmedTarget={hasConfirmedTarget}
+            targetHasRiskFree={targetHasRiskFree}
+            onConfirmImport={handleConfirmImport}
+        />
+    ) : null;
+
     if (step === 1) {
         return (
             <section id="step-holdings" className="workspace-section" aria-labelledby="monthly-step1-heading" tabIndex={-1}>
                 <div className="dashboard-card wizard-card">
-                    <h3 id="monthly-step1-heading" className="card-title">{t('monthly_step1_label')}</h3>
-                    <p className="panel-copy">{t('monthly_step1_intro')}</p>
+                    <div className="holdings-step-head">
+                        <div>
+                            <h3 id="monthly-step1-heading" className="card-title">{t('monthly_step1_label')}</h3>
+                            <p className="panel-copy">{t('monthly_step1_intro')}</p>
+                        </div>
+                        {handleApplyHoldingsImport && (
+                            <button type="button" className="btn btn-secondary" onClick={() => setImportOpen(true)}>
+                                <FileSpreadsheet size={15} aria-hidden="true" />
+                                <span>{t('import_open_cta')}</span>
+                            </button>
+                        )}
+                    </div>
+                    {importNotice && (
+                        <div role="status" className="inline-alert inline-alert-success">{importNotice}</div>
+                    )}
 
                     <div className="ledger-form-stack">
                         <div className="ledger-field-card">
@@ -329,6 +372,7 @@ export default function HoldingsBudgetSection({
                         </button>
                     </div>
                 </div>
+                {importModal}
             </section>
         );
     }
@@ -348,8 +392,26 @@ export default function HoldingsBudgetSection({
     return (
         <section id="step-holdings" className="workspace-section" aria-labelledby="monthly-step2-heading" tabIndex={-1}>
             <div className="dashboard-card wizard-card">
-                <h3 id="monthly-step2-heading" className="card-title">{t('monthly_step2_label')}</h3>
-                <p className="panel-copy">{t('monthly_step2_intro')}</p>
+                <div className="holdings-step-head">
+                    <div>
+                        <h3 id="monthly-step2-heading" className="card-title">{t('monthly_step2_label')}</h3>
+                        <p className="panel-copy">{t('monthly_step2_intro')}</p>
+                    </div>
+                    {handleApplyHoldingsImport && (
+                        <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => setImportOpen(true)}
+                        >
+                            <FileSpreadsheet size={15} aria-hidden="true" />
+                            <span>{t('import_open_cta')}</span>
+                        </button>
+                    )}
+                </div>
+
+                {importNotice && (
+                    <div role="status" className="inline-alert inline-alert-success">{importNotice}</div>
+                )}
 
                 {legacyCodes.length > 0 && (
                     <div role="alert" className="inline-alert inline-alert-warning">
@@ -419,6 +481,7 @@ export default function HoldingsBudgetSection({
                     </button>
                 </div>
             </div>
+            {importModal}
         </section>
     );
 }
