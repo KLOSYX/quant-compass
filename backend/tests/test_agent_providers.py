@@ -63,7 +63,7 @@ def test_openai_and_gemini_tool_schemas_are_valid_for_all_workbench_tools():
     original = deepcopy([tool.definition() for tool in WORKBENCH_TOOLS])
     oa_schemas = [_openai_tool_schema(tool) for tool in WORKBENCH_TOOLS]
     gm_decls = [_gemini_tool_declaration(tool) for tool in WORKBENCH_TOOLS]
-    assert len(oa_schemas) == len(WORKBENCH_TOOLS) == 6
+    assert len(oa_schemas) == len(WORKBENCH_TOOLS) == 7
     assert {s["function"]["name"] for s in oa_schemas} == {
         t.name for t in WORKBENCH_TOOLS
     }
@@ -252,6 +252,11 @@ def test_local_runtime_executes_all_six_tools_keeps_history_and_isolates_provide
         "inspect_asset": {"code": "A"},
         "get_decision_history": {},
         "get_portfolio_diagnostics": {},
+        "run_python_analysis": {
+            "code": "result = {'sum': 1 + 2}",
+            "purpose": "test",
+            "include_workbench_data": False,
+        },
     }
 
     class ScriptedAdapter:

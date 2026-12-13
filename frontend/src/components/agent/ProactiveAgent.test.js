@@ -321,3 +321,54 @@ test('mixed simulation and intermediate tools keep comparison inline while cance
     expect(simCard.querySelector('.agent-card-body')).toBeInTheDocument();
     expect(document.querySelector('details.agent-steps-group')).not.toHaveAttribute('open');
 });
+
+test('run_python_analysis tool card renders computed result, stdout, and code safely without XSS', async () => {
+    const wb = makePlanWorkbench();
+    global.fetch
+        .mockResolvedValueOnce(asJson({
+            enabled: true,
+            default_provider: 'gemini',
+            providers: {
+                gemini: { configured: true, model: 'gemini-2.5-flash', retention: 'local_session' },
+                openai: { configured: false, model: null, retention: 'local_session' }
+            }
+        }))
+        .mockResolvedValueOnce(sseStream(
+            sseEvent('session', 1, { mode: 'send', provider: 'gemini', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })
+            + sseEvent('tool_start', 2, { tool: 'run_python_analysis', tool_id: 'py1' })
+            + sseEvent('tool_result', 3, {
+                tool: 'run_python_analysis',
+                tool_id: 'py1',
+                status: 'ok',
+                error: null,
+                data: {
+                    kind: 'python_analysis',
+                    purpose: '计算组合夏普与95% CVaR',
+                    code: 'result = {"sharpe": 1.24} # <script>alert(1)</script>',
+                    stdout: 'sharpe=1.24',
+                    stdout_truncated: false,
+                    has_result: true,
+                    result: { sharpe: 1.24 },
+                    non_finite_sanitized: false,
+                    packages_used: ['numpy', 'scipy'],
+                    as_of: '2026-12-13',
+                    elapsed_ms: 42
+                }
+            })
+            + sseEvent('text_delta', 4, { part_id: 'p1', output_index: 0, content_index: 0, op: 'append', text: '夏普比率为 1.24（历史估计）。' })
+            + sseEvent('done', 5, { status: 'completed' })
+        ));
+
+    render(
+        <LanguageProvider>
+            <AgentDrawer workbench={wb} pendingTrigger={buildCioBriefRequest(k => k)} onTriggerConsumed={jest.fn()} />
+        </LanguageProvider>
+    );
+
+    await screen.findByText('夏普比率为 1.24（历史估计）。');
+    expect(screen.getByText('已分析 · 调用 1 次工具')).toBeInTheDocument();
+    expect(screen.getAllByText('计算组合夏普与95% CVaR').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('sharpe=1.24')).toBeInTheDocument();
+    const codeBlock = screen.getByText(/<script>alert\(1\)<\/script>/);
+    expect(codeBlock.querySelector('script')).toBeNull();
+});

@@ -21,12 +21,14 @@ from core.risk import calculate_nav_max_drawdown
 
 __all__ = [
     "DRIFT_TOLERANCE",
+    "adjacent_daily_returns",
     "build_unspent_breakdown",
     "classify_drift_direction",
     "compare_plan_drift",
     "compute_plan_drift",
     "extract_recorded_drift",
     "scan_portfolio_risks",
+    "verified_total_return_series",
 ]
 
 HIGH_CORRELATION_THRESHOLD = 0.80
@@ -37,7 +39,7 @@ MIN_CORR_WEIGHT = 0.05
 _SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
 
 
-def _verified_series(
+def verified_total_return_series(
     decision_input: DecisionInput, code: str
 ) -> tuple[pd.Series | None, str | None]:
     snapshot = decision_input.market_snapshot
@@ -75,7 +77,7 @@ def _verified_series(
     return series, None
 
 
-def _adjacent_daily_returns(series: pd.Series) -> pd.Series:
+def adjacent_daily_returns(series: pd.Series) -> pd.Series:
     starts, ends = series.index[:-1], series.index[1:]
     days = (ends - starts).days
     adjacent = (days == 1) | ((days == 3) & (starts.weekday == 4) & (ends.weekday == 0))
@@ -133,7 +135,7 @@ def _risk_findings(
     quality_issues: list[dict[str, Any]] = []
     for row in risk_rows:
         code = row["code"]
-        series, reason = _verified_series(decision_input, code)
+        series, reason = verified_total_return_series(decision_input, code)
         if reason is not None or series is None:
             quality_issues.append({"code": code, "reason": reason})
             continue
@@ -148,7 +150,7 @@ def _risk_findings(
             )
             continue
         verified[code] = sliced
-        returns = _adjacent_daily_returns(sliced)
+        returns = adjacent_daily_returns(sliced)
         if len(returns) >= 2:
             daily_returns[code] = returns
 

@@ -123,6 +123,12 @@ const labels = {
     count: ['记录数', 'Count'], items: ['记录', 'Items'], truncated: ['仅显示最近记录', 'Latest records only'],
     unavailable: ['暂不可用', 'Unavailable'], group_target_deviations: ['替代组偏差', 'Group deviations'],
     get_portfolio_diagnostics: ['组合漂移与隐性风险诊断', 'Portfolio drift & risk diagnostics'],
+    run_python_analysis: ['Python 统计运算', 'Python statistical analysis'],
+    py_result: ['计算结果', 'Computed result'],
+    py_stdout: ['输出日志', 'Output log'],
+    py_code: ['查看执行代码', 'View Python code'],
+    py_truncated: ['输出已按上限截断。', 'Output truncated to size limit.'],
+    py_non_finite: ['非有限数值（NaN/Inf）已转换为空值。', 'Non-finite values (NaN/Inf) were converted to null.'],
     localRuntimeRetention: [
         '对话历史与工具编排均在本机内存运行，清空对话立即释放，不再创建云端托管 Agent 会话。仅在您主动发起提问或简报时，将问题与必要的脱敏工具摘要发送给所配置的模型 API 进行单次推理；原始持仓账本与成交明细始终留在本机。',
         'Conversation history and tool orchestration run locally in memory and clear immediately without creating hosted cloud agent sessions. Only your active question and needed tool summaries are sent to your configured model API for inference; raw ledgers and fills stay local.'

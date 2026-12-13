@@ -51,9 +51,49 @@ function Simulation({ data, t, language }) {
         }} t={t} /></details></>;
 }
 
+function PythonAnalysis({ data, t }) {
+    const metaParts = [];
+    if (data.as_of) metaParts.push(`${t('agent_as_of')} · ${data.as_of}`);
+    if (typeof data.elapsed_ms === 'number') metaParts.push(`${data.elapsed_ms} ms`);
+    if (Array.isArray(data.packages_used) && data.packages_used.length) {
+        metaParts.push(data.packages_used.join(', '));
+    }
+    return <>
+        {data.purpose && <p className="agent-py-purpose">{data.purpose}</p>}
+        {metaParts.length > 0 && <p className="agent-sim-meta">{metaParts.join(' · ')}</p>}
+        {data.has_result && data.result !== null && data.result !== undefined && (
+            <div className="agent-py-section">
+                <strong className="agent-py-label">{t('agent_py_result')}</strong>
+                <DataView value={data.result} t={t} />
+            </div>
+        )}
+        {data.stdout && (
+            <div className="agent-py-section">
+                <strong className="agent-py-label">{t('agent_py_stdout')}</strong>
+                <pre className="agent-py-pre">{data.stdout}</pre>
+                {data.stdout_truncated && <p className="agent-sim-note">{t('agent_py_truncated')}</p>}
+            </div>
+        )}
+        {data.non_finite_sanitized && <p className="agent-sim-note">{t('agent_py_non_finite')}</p>}
+        {data.code && (
+            <details className="agent-step-constraints">
+                <summary>{t('agent_py_code')}</summary>
+                <pre className="agent-py-code">{data.code}</pre>
+            </details>
+        )}
+    </>;
+}
+
 function stepMeta(card, t) {
     const data = card.data;
     if (!data || typeof data !== 'object') return null;
+    if (data.kind === 'python_analysis') {
+        if (typeof data.purpose === 'string' && data.purpose.trim()) {
+            const text = data.purpose.trim();
+            return text.length > 36 ? text.slice(0, 35) + '…' : text;
+        }
+        return typeof data.elapsed_ms === 'number' ? `${data.elapsed_ms} ms` : null;
+    }
     if (typeof data.section === 'string') {
         const key = 'agent_' + data.section;
         const translated = t(key);
@@ -78,6 +118,7 @@ function StepStatusIcon({ status }) {
 function ToolCardContent({ card, t, language }) {
     if (card.error) return <p className="agent-step-error">{t('agent_unavailable')} · {card.error.code}</p>;
     if (card.data?.kind === 'simulation') return <Simulation data={card.data} t={t} language={language} />;
+    if (card.data?.kind === 'python_analysis') return <PythonAnalysis data={card.data} t={t} />;
     return card.data ? <DataView value={card.data} t={t} /> : null;
 }
 

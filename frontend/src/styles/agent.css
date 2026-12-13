@@ -353,6 +353,15 @@
 .agent-data { margin: 0.4rem 0; font-size: 0.8rem; }
 .agent-data dt { color: var(--text-secondary); font-weight: 600; }
 .agent-data dd { margin: 0 0 0.35rem 0.65rem; color: var(--text-primary); }
+.agent-py-purpose { margin: 0 0 0.3rem; font-size: 0.8rem; font-weight: 600; color: var(--text-primary); }
+.agent-py-section { margin: 0.38rem 0; }
+.agent-py-label { display: block; font-size: 0.74rem; color: var(--text-secondary); margin-bottom: 0.2rem; }
+.agent-py-pre, .agent-py-code {
+    margin: 0.25rem 0 0; padding: 0.5rem 0.65rem; border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary);
+    font-family: 'Cascadia Mono', Consolas, monospace; font-size: 0.74rem; line-height: 1.45;
+    overflow: auto; max-height: 14rem; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 
 @keyframes agent-spin { to { transform: rotate(360deg); } }
 .agent-spin { animation: agent-spin 1s linear infinite; }

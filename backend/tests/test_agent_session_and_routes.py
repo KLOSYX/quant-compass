@@ -160,6 +160,7 @@ def test_agent_http_stream_recovery_cancel_and_delete(
             "explain_plan_reconciliation",
             "get_decision_history",
             "get_portfolio_diagnostics",
+            "run_python_analysis",
         }
 
         # Duplicate request_id returns 409 DUPLICATE_REQUEST with session_id
