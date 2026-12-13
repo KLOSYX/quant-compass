@@ -340,6 +340,9 @@
 
 @keyframes agent-spin { to { transform: rotate(360deg); } }
 .agent-spin { animation: agent-spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+    .agent-spin { animation-duration: 3s; }
+}
 
 @media (prefers-reduced-motion: no-preference) {
     details.agent-steps-group::details-content,

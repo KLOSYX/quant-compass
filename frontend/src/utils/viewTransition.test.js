@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import App from '../App';
 import { LanguageProvider } from '../LanguageContext';
 import {
+    focusMainAfterViewChange,
     getViewDirection,
     prefersReducedMotion,
     runViewTransition
@@ -138,4 +139,55 @@ test('App applies directional fallback stage classes and directional wizard step
     await waitFor(() => {
         expect(container.querySelector('.workbench-stage')).toHaveClass('is-fallback-backward');
     });
+
+    // Lateral transition: home -> goal -> research
+    fireEvent.click(screen.getByRole('button', { name: '管理目标与基金池' }));
+    expect(container.querySelector('.workbench-stage')).toHaveClass('is-fallback-forward');
+    fireEvent.click(screen.getByRole('button', { name: '历史回测与研究' }));
+    expect(container.querySelector('.workbench-stage')).toHaveClass('is-fallback-lateral');
+});
+
+test('runViewTransition handles synchronous throws and rejected finished promises gracefully', async () => {
+    window.matchMedia = jest.fn().mockReturnValue({ matches: false });
+    document.startViewTransition = jest.fn().mockImplementation(() => {
+        throw new Error('Transition aborted');
+    });
+
+    const update = jest.fn();
+    const after = jest.fn();
+    expect(runViewTransition({ scope: 'page', type: 'forward', update, onAfterDomUpdate: after })).toBe(false);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(document.documentElement.dataset.vt).toBeUndefined();
+    expect(document.documentElement.dataset.vtScope).toBeUndefined();
+
+    document.startViewTransition = jest.fn().mockImplementation(cb => {
+        cb();
+        return { finished: Promise.reject(new Error('Skipped')) };
+    });
+    const finished = jest.fn();
+    expect(runViewTransition({ scope: 'modal', type: 'modal-close', update: jest.fn(), onFinished: finished })).toBe(true);
+    await waitFor(() => expect(finished).toHaveBeenCalledTimes(1));
+    expect(document.documentElement.dataset.vt).toBeUndefined();
+    expect(document.documentElement.dataset.vtScope).toBeUndefined();
+});
+
+test('focusMainAfterViewChange rescues focus from replaced stage while preserving header focus', () => {
+    document.body.innerHTML = `
+        <header class="app-header"><button id="hdr-btn">Research</button></header>
+        <main id="main-content" tabindex="-1">
+            <div class="workbench-stage"><button id="stage-btn">Inner</button></div>
+        </main>
+    `;
+    const main = document.getElementById('main-content');
+    const hdrBtn = document.getElementById('hdr-btn');
+    const stageBtn = document.getElementById('stage-btn');
+
+    hdrBtn.focus();
+    focusMainAfterViewChange();
+    expect(hdrBtn).toHaveFocus();
+
+    stageBtn.focus();
+    focusMainAfterViewChange();
+    expect(main).toHaveFocus();
 });

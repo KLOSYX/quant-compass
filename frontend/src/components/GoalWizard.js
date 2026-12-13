@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { ArrowLeft, Check } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
-import { prefersReducedMotion, useStepDirection } from '../utils/viewTransition';
+import { useStepDirection, useStepScrollReset } from '../utils/viewTransition';
 import AssetSetupSection from './AssetSetupSection';
 import FrontierSection from './FrontierSection';
 
@@ -61,20 +61,7 @@ export default function GoalWizard({
     const { t } = useLanguage();
     const canOpenStep2 = Boolean(hasReview || loading.analysis);
     const stepDir = useStepDirection(goalStep);
-    const prevStepRef = useRef(goalStep);
-
-    useEffect(() => {
-        if (prevStepRef.current !== goalStep) {
-            prevStepRef.current = goalStep;
-            if (typeof window !== 'undefined' && window.scrollY > 120) {
-                try {
-                    window.scrollTo?.({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
-                } catch {
-                    // Ignore unimplemented scrollTo in test environments.
-                }
-            }
-        }
-    }, [goalStep]);
+    useStepScrollReset(goalStep);
 
     return (
         <section className="wizard-shell" aria-labelledby="goal-wizard-heading">

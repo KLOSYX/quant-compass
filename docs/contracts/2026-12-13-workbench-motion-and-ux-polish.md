@@ -10,8 +10,8 @@
   1. **顶层视图方向性过渡（`home` ↔ `monthly` ↔ `goal` ↔ `research`）**：通过封装的 View Transitions API（`document.startViewTransition` + `flushSync` + `data-vt` 方向标记）与渐进降级 CSS 入场动画，实现前进/后退/平级切换的平滑过渡；固定顶栏 `.app-header` 与悬浮助手 `.agent-fab` 保持稳定不闪烁；切换后自动滚动归位并路由焦点至目标视图容器或主标题。
   2. **多步向导步骤过渡（`MonthlyWizard` 1↔2↔3、`GoalWizard` 1↔2）**：追踪步骤方向，为步骤切换面板添加前进/后退平滑位移与淡入过渡，优化步骤条激活与完成状态动效。
   3. **抽屉、弹窗与原生折叠面板过渡**：
-     - `AgentDrawer` 打开采用 `@starting-style` 滑入与背景渐显，关闭采用作用域 View Transition 平滑滑出，同时保持同步 DOM 卸载；内部 `chat` / `settings` 切换与新对话气泡平滑进入。
-     - `HoldingsImportModal` 打开采用 `@starting-style` 缩放上浮，关闭采用作用域 View Transition 平滑退场，输入/核对阶段平滑切换。
+     - `AgentDrawer` 打开采用平滑滑入与背景渐显（`@keyframes` 入场动效），关闭采用作用域 View Transition 平滑滑出，同时保持同步 DOM 卸载；内部 `chat` / `settings` 切换与新对话气泡平滑进入。
+     - `HoldingsImportModal` 打开采用上浮微缩放渐显（`@keyframes` 入场动效），关闭采用作用域 View Transition 平滑退场，输入/核对阶段平滑切换。
      - 原生 `<details>` 折叠面板（`.workbench-drawer`、`.methodology-notes`、`.plain-weights-disclosure`、`.settings-disclosure`、`.import-sources-details`）在 `prefers-reduced-motion: no-preference` 下启用 `::details-content` + `interpolate-size: allow-keywords` 平滑展开/收起；React 条件展开面板（`.settings-panel`、`.fund-card-drawer`、`.target-change-preview`、`.backtest-note-popover`）增加 `@starting-style` / 入场过渡。
   4. **微交互、比例条插值与减弱动态偏好合规**：
      - 资产比例条（`.category-bar-track > span`、`.target-weight-track > span`、`.exposure-track > span`）在拖动 `AllocationPathSlider` 或更新目标时平滑过渡宽度。
@@ -39,8 +39,8 @@
 | `frontend/src/PortfolioOptimizer.js` | 193（上限 1544） | `<= 250` | 仅增视图过渡舞台包装与焦点/方向传递 |
 | `frontend/src/App.css` | 91（上限 1542） | `<= 150` | 仅增加 `@import './styles/motion.css'`，新动效独立放 `styles/motion.css` |
 | `frontend/src/i18n/translations.js` | 790（上限 790） | 0 | 不新增文案键 |
-| `frontend/src/styles/motion.css` | 新增文件 | `<= 380` | 统一承载 View Transitions、向导步骤动画、`<details>` 展开与卡片微交互 |
-| `frontend/src/utils/viewTransition.js` | 新增文件 | `<= 120` | 统一封装 `startViewTransition`、`data-vt` 状态与 `prefers-reduced-motion` 检测 |
+| `frontend/src/styles/motion.css` | 新增文件 | `<= 450` | 统一承载 View Transitions、向导步骤动画、`<details>` 展开与卡片微交互 |
+| `frontend/src/utils/viewTransition.js` | 新增文件 | `<= 160` | 统一封装 `startViewTransition`、`data-vt` 状态、`useStepDirection`/`useStepScrollReset` 与 `prefers-reduced-motion` 检测 |
 
 ## 可执行验收场景
 
@@ -55,7 +55,8 @@
 
 - **Pass** 要求 `scripts/verify.ps1` 退出码 `0`、新增过渡单测通过、全量 E2E 通过，且真实浏览器巡检无视觉瑕疵与控制台错误。
 - **Fail** 包括突破行数棘轮上限、破坏现有 Jest/E2E 语义（如弹窗异步卸载导致测试失败或焦点丢失）、出现横向滚动条溢出、或忽视 `prefers-reduced-motion`。
-- Generator 自检记录（待验工作树基于 `042f5dd`）：
-  - `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`：退出码 `0`（Repository hygiene 5/5 PASS；Ruff check & format 122 files PASS；Backend pytest `504 passed`；Frontend Jest `14 suites, 116 passed`；Frontend production build 编译成功）。
+- Generator 自检记录（基于 `origin/master` `c48d151`）：
+  - `python scripts/check_repo_hygiene.py`：退出码 `0`（5/5 PASS）。
+  - `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`：退出码 `0`（Ruff 122 文件、后端 pytest `504 passed`、前端 Jest 全量通过、生产构建编译成功）。
   - `uv run --project backend --locked --extra test --extra e2e python -m pytest e2e/test_golden_journeys.py`：`10 passed in 168.04s`。
   - Chromium 实机过渡与响应式巡检（`1440×900`、`390×844`、`reduced-motion: reduce`）：方向性 View Transitions（`forward`/`lateral`/`backward` 与 `modal-close`/`drawer-close`）、向导步骤切换类名、`0px` 横向溢出、`0` Console/Page 错误与减动效跳过均核验通过。

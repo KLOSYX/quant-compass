@@ -30,6 +30,7 @@
 
 .workbench-stage {
     min-width: 0;
+    overflow-x: clip;
 }
 
 /* Smooth proportional width interpolation for allocation bars */
@@ -342,9 +343,6 @@
     }
     .loading-panel i {
         animation: none;
-    }
-    .agent-spin {
-        animation-duration: 3s;
     }
 }
 

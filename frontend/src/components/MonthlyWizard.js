@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { ArrowLeft, Check, RefreshCw } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
-import { prefersReducedMotion, useStepDirection } from '../utils/viewTransition';
+import { useStepDirection, useStepScrollReset } from '../utils/viewTransition';
 import HoldingsBudgetSection from './HoldingsBudgetSection';
 import MonthlyRecommendation from '../MonthlyRecommendation';
 
@@ -49,20 +49,7 @@ export default function MonthlyWizard({
     const { t } = useLanguage();
     const canOpenStep3 = Boolean(hasRecommendation || submittedPlan || loading.recommendation);
     const stepDir = useStepDirection(hasTarget ? monthlyStep : 0);
-    const prevStepRef = useRef(monthlyStep);
-
-    useEffect(() => {
-        if (prevStepRef.current !== monthlyStep) {
-            prevStepRef.current = monthlyStep;
-            if (typeof window !== 'undefined' && window.scrollY > 120) {
-                try {
-                    window.scrollTo?.({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
-                } catch {
-                    // Ignore unimplemented scrollTo in test environments.
-                }
-            }
-        }
-    }, [monthlyStep]);
+    useStepScrollReset(monthlyStep);
 
     return (
         <section className="wizard-shell" aria-labelledby="monthly-wizard-heading">

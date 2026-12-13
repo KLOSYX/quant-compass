@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 const VIEW_DEPTH = {
@@ -18,6 +18,22 @@ export function useStepDirection(step) {
     if (state.current > state.prev) return 'forward';
     if (state.current < state.prev) return 'backward';
     return 'none';
+}
+
+export function useStepScrollReset(step) {
+    const prevStepRef = useRef(step);
+    useEffect(() => {
+        if (prevStepRef.current !== step) {
+            prevStepRef.current = step;
+            if (typeof window !== 'undefined' && window.scrollY > 120) {
+                try {
+                    window.scrollTo?.({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+                } catch {
+                    // Ignore unimplemented scrollTo in test environments.
+                }
+            }
+        }
+    }, [step]);
 }
 
 export function prefersReducedMotion() {
