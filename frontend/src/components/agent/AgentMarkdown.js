@@ -1,9 +1,10 @@
 import React from 'react';
 
 const ESCAPABLE_PUNCTUATION = /^\\([\\`*_~[\]()#+\-.!|>])/;
-const SAFE_URL_SCHEME = /^(https?:|mailto:)/i;
-const SAFE_RELATIVE_URL = /^(\/(?!\/)|\.\/|\.\.\/|#)/;
+const SAFE_URL_SCHEME = /^(https?:\/\/|mailto:)/i;
+const SAFE_RELATIVE_URL = /^(\/(?![/\\])|\.\/|\.\.\/|#)/;
 const MAX_INLINE_DEPTH = 12;
+const MAX_BLOCK_DEPTH = 12;
 
 function isWordChar(ch) {
     return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
@@ -343,8 +344,13 @@ function isBlockStart(lines, index) {
     return false;
 }
 
-function parseBlocks(markdown) {
-    const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+function parseBlocks(markdown, depth = 0) {
+    const normalized = String(markdown || '').replace(/\r\n?/g, '\n');
+    if (depth >= MAX_BLOCK_DEPTH) {
+        const fallback = normalized.trim();
+        return fallback ? [{ type: 'paragraph', text: fallback }] : [];
+    }
+    const lines = normalized.split('\n');
     const blocks = [];
     let i = 0;
 
@@ -393,7 +399,7 @@ function parseBlocks(markdown) {
                 quoteLines.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
                 i += 1;
             }
-            blocks.push({ type: 'blockquote', blocks: parseBlocks(quoteLines.join('\n')) });
+            blocks.push({ type: 'blockquote', blocks: parseBlocks(quoteLines.join('\n'), depth + 1) });
             continue;
         }
 
@@ -451,14 +457,15 @@ function parseBlocks(markdown) {
                     }
 
                     const nextMarker = matchListMarker(next);
+                    const nextIndent = next.match(/^(\s*)/)[1].length;
                     if (nextMarker && nextMarker.indent <= baseIndent + 1) break;
-                    if (!nextMarker && isBlockStart(lines, i)) break;
+                    if (!nextMarker && nextIndent < childStrip && isBlockStart(lines, i)) break;
 
                     itemLines.push(next.replace(new RegExp(`^\\s{0,${childStrip}}`), ''));
                     i += 1;
                 }
 
-                const parsedItem = parseBlocks(itemLines.join('\n'));
+                const parsedItem = parseBlocks(itemLines.join('\n'), depth + 1);
                 items.push(parsedItem);
             }
 

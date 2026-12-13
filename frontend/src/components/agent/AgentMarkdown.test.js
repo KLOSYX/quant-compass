@@ -105,7 +105,7 @@ test('renders standard chat markdown blocks, nested lists, tables, and code fenc
 test('prevents XSS, blocks unsafe link protocols, preserves snake_case, and tolerates streaming partials', () => {
     const md = [
         '保留标识 manual_review_required 与 _斜体_。',
-        '恶意链接 [点我](javascript:alert(1)) 和 <img src=x onerror=alert(1)>。',
+        '恶意链接 [点我](javascript:alert(1))、[反斜杠](/\\evil.com)、[伪协议](http:evil.com) 和 <img src=x onerror=alert(1)>。',
         '未闭合 **流式加粗 与 `未闭合代码',
         '```python',
         'print("streaming")'
@@ -122,11 +122,32 @@ test('prevents XSS, blocks unsafe link protocols, preserves snake_case, and tole
     expect(container.querySelector('pre code')).toHaveTextContent('print("streaming")');
 });
 
+test('supports nested code/blockquotes inside list items and caps deep block recursion', () => {
+    const md = [
+        '- 第一项',
+        '  > 嵌套引用',
+        '  ```json',
+        '  {"nested": true}',
+        '  ```',
+        '- 第二项'
+    ].join('\n');
+
+    const { container } = render(<AgentMarkdown content={md} />);
+    const items = container.querySelectorAll('ul > li');
+    expect(items).toHaveLength(2);
+    expect(items[0].querySelector('blockquote.agent-md-quote')).toHaveTextContent('嵌套引用');
+    expect(items[0].querySelector('pre.agent-md-pre code.language-json')).toHaveTextContent('{"nested": true}');
+
+    const deepQuotes = `${'> '.repeat(25)}deeply nested`;
+    const { container: deepContainer } = render(<AgentMarkdown content={deepQuotes} />);
+    expect(deepContainer.textContent).toContain('deeply nested');
+});
+
 test('parseBriefSections cleans markdown prefixes and colon-inside-bold headings', () => {
     const text = [
-        '### ① **本月为何这样买/卖**',
+        '### **① 本月为何这样买/卖**',
         '买入低配标的。',
-        '**② 相比上月漂移：** 收窄 5%。'
+        '- **② 相比上月漂移：** 收窄 5%。'
     ].join('\n');
 
     const parsed = parseBriefSections(text);
@@ -134,7 +155,7 @@ test('parseBriefSections cleans markdown prefixes and colon-inside-bold headings
     expect(parsed.sections).toHaveLength(2);
     expect(parsed.sections[0]).toEqual({
         marker: '①',
-        heading: '**本月为何这样买/卖**',
+        heading: '本月为何这样买/卖',
         body: '买入低配标的。'
     });
     expect(parsed.sections[1]).toEqual({

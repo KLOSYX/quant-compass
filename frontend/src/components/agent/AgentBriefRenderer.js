@@ -6,7 +6,7 @@ import { buildBriefFollowUps } from './proactiveSignals';
 
 const MARKERS = ['①', '②', '③', '④'];
 const SPLIT_REGEX = /(?=[①②③④])/u;
-const PREFIX_BEFORE_MARKER = /^[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+|\*\*[ \t]*)(?=[①②③④])/gmu;
+const PREFIX_BEFORE_MARKER = /^[ \t]*(?:(?:#{1,6}|[-*+]|\d+[.)])[ \t]+(?:\*\*[ \t]*)?|\*\*[ \t]*)(?=[①②③④])/gmu;
 
 function stripHeadingSyntaxLength(text) {
     return text.replace(/[`*_~]/g, '').trim().length;
