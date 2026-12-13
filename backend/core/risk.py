@@ -113,7 +113,8 @@ def calculate_asset_diagnostics(
         for code in df_nav.columns
     }
 
-    rf_return = float(optimizer_expected_returns.get("RiskFree", 0.0) * 12)
+    raw_rf = float(optimizer_expected_returns.get("RiskFree", 0.0) * 12)
+    rf_return = raw_rf if np.isfinite(raw_rf) else 0.0
     risky_sharpes = {}
     for code in df_nav.columns:
         if code == "RiskFree":

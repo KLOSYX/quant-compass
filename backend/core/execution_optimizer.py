@@ -587,23 +587,23 @@ def allocate_buy_amounts(
         substitute_for=relationships,
         planned_purchase_days=planned_purchase_days,
     )
-    if allocation_method == "proportional_gap":
+
+    def _fallback(status: str, message: str | None) -> BuyAllocationResult:
         return _fallback_result(
             fund_codes=codes,
             envelope=envelope,
             buy_fees=fees,
             method=allocation_method,
-            status="ok",
-            message=None,
+            status=status,
+            message=message,
         )
+
+    if allocation_method == "proportional_gap":
+        return _fallback("ok", None)
     if covariance is None:
-        return _fallback_result(
-            fund_codes=codes,
-            envelope=envelope,
-            buy_fees=fees,
-            method=allocation_method,
-            status="fallback_missing_covariance",
-            message="insufficient overlapping history for constrained tracking",
+        return _fallback(
+            "fallback_missing_covariance",
+            "insufficient overlapping history for constrained tracking",
         )
     missing_cov_codes = [
         code
@@ -619,13 +619,9 @@ def allocate_buy_amounts(
             for code in missing_cov_codes
         )
         if not inert_missing:
-            return _fallback_result(
-                fund_codes=codes,
-                envelope=envelope,
-                buy_fees=fees,
-                method=allocation_method,
-                status="fallback_invalid_covariance",
-                message="execution covariance does not cover the complete execution universe",
+            return _fallback(
+                "fallback_invalid_covariance",
+                "execution covariance does not cover the complete execution universe",
             )
         present_codes = [code for code in codes if code not in set(missing_cov_codes)]
         present_cov = covariance.reindex(index=present_codes, columns=present_codes)
@@ -634,13 +630,9 @@ def allocate_buy_amounts(
             or present_cov.isna().any().any()
             or not np.isfinite(present_cov.to_numpy()).all()
         ):
-            return _fallback_result(
-                fund_codes=codes,
-                envelope=envelope,
-                buy_fees=fees,
-                method=allocation_method,
-                status="fallback_invalid_covariance",
-                message="execution covariance does not cover the complete execution universe",
+            return _fallback(
+                "fallback_invalid_covariance",
+                "execution covariance does not cover the complete execution universe",
             )
         covariance = covariance.reindex(index=codes, columns=codes).fillna(0.0)
     else:
@@ -649,13 +641,9 @@ def allocate_buy_amounts(
             covariance.isna().any().any()
             or not np.isfinite(covariance.to_numpy()).all()
         ):
-            return _fallback_result(
-                fund_codes=codes,
-                envelope=envelope,
-                buy_fees=fees,
-                method=allocation_method,
-                status="fallback_invalid_covariance",
-                message="execution covariance does not cover the complete execution universe",
+            return _fallback(
+                "fallback_invalid_covariance",
+                "execution covariance does not cover the complete execution universe",
             )
 
     current = np.array(
@@ -680,83 +668,86 @@ def allocate_buy_amounts(
     covariance_scale = max(float(np.max(np.diag(covariance_values))), 1e-12)
     optimization_covariance = covariance_values / covariance_scale
     wealth_scale = max(float(targets.sum()), float(current.sum()), 1.0)
+    inv_fee_factors = 1.0 / fee_factors
+    base_deviation = (current - targets) / wealth_scale
+    ones = np.ones(len(codes), dtype=float)
 
-    def post_trade(gross_buys: np.ndarray) -> np.ndarray:
-        return current + gross_buys / fee_factors
-
-    def objective(gross_buys: np.ndarray) -> float:
-        deviation = (post_trade(gross_buys) - targets) / wealth_scale
+    def objective(scaled_buys: np.ndarray) -> float:
+        deviation = base_deviation + scaled_buys * inv_fee_factors
         return float(deviation @ optimization_covariance @ deviation)
+
+    def objective_jac(scaled_buys: np.ndarray) -> np.ndarray:
+        deviation = base_deviation + scaled_buys * inv_fee_factors
+        return 2.0 * (optimization_covariance @ deviation) * inv_fee_factors
 
     initial = np.array(
         [envelope.safe_gross_allocations.get(code, 0.0) for code in codes], dtype=float
     )
-    bounds = [(0.0, envelope.upper_gross_allocations[code]) for code in codes]
+    bounds = [
+        (0.0, envelope.upper_gross_allocations[code] / wealth_scale) for code in codes
+    ]
+    max_gross_scaled = envelope.max_gross_cash_out / wealth_scale
+    agg_net_scaled = envelope.aggregate_net_gap / wealth_scale
     constraints = [
         {
             "type": "ineq",
-            "fun": lambda buys: float(envelope.max_gross_cash_out - np.sum(buys)),
+            "fun": lambda buys: float(max_gross_scaled - np.sum(buys)),
+            "jac": lambda _: -ones,
         },
         {
             "type": "ineq",
-            "fun": lambda buys: float(
-                envelope.aggregate_net_gap - np.sum(buys / fee_factors)
-            ),
+            "fun": lambda buys: float(agg_net_scaled - float(buys @ inv_fee_factors)),
+            "jac": lambda _: -inv_fee_factors,
         },
     ]
     safe_total = float(np.sum(initial))
     if safe_total > OPTIMIZER_EPSILON:
+        safe_total_scaled = safe_total / wealth_scale
         constraints.append(
             {
                 "type": "ineq",
-                "fun": lambda buys: float(np.sum(buys) - safe_total),
+                "fun": lambda buys: float(np.sum(buys) - safe_total_scaled),
+                "jac": lambda _: ones,
             }
         )
     for primary, members in envelope.group_members.items():
-        indices = tuple(codes.index(code) for code in members)
-        cap = envelope.group_net_caps.get(primary, 0.0)
+        group_weights = np.zeros(len(codes), dtype=float)
+        for code in members:
+            idx = codes.index(code)
+            group_weights[idx] += inv_fee_factors[idx]
+        cap_scaled = envelope.group_net_caps.get(primary, 0.0) / wealth_scale
         constraints.append(
             {
                 "type": "ineq",
-                "fun": lambda buys, member_indices=indices, group_cap=cap: float(
-                    group_cap
-                    - sum(buys[index] / fee_factors[index] for index in member_indices)
+                "fun": lambda buys, weights=group_weights, group_cap=cap_scaled: float(
+                    group_cap - float(buys @ weights)
                 ),
+                "jac": lambda _, weights=group_weights: -weights,
             }
         )
     result = minimize(
         objective,
-        initial,
+        initial / wealth_scale,
+        jac=objective_jac,
         method="SLSQP",
         bounds=bounds,
         constraints=constraints,
-        options={"ftol": 1e-12, "maxiter": 500},
+        options={"ftol": 1e-14, "maxiter": 500},
     )
     if not result.success or not np.all(np.isfinite(result.x)):
-        return _fallback_result(
-            fund_codes=codes,
-            envelope=envelope,
-            buy_fees=fees,
-            method=allocation_method,
-            status="fallback_solver_failure",
-            message=str(result.message),
-        )
-    optimized = {code: max(0.0, float(result.x[idx])) for idx, code in enumerate(codes)}
+        return _fallback("fallback_solver_failure", str(result.message))
+    gross_solution = result.x * wealth_scale
+    optimized = {
+        code: max(0.0, float(gross_solution[idx])) for idx, code in enumerate(codes)
+    }
     validation = validate_execution_constraints(
         gross_allocations=optimized,
         buy_fees=fees,
         envelope=envelope,
     )
     if not validation.feasible:
-        return _fallback_result(
-            fund_codes=codes,
-            envelope=envelope,
-            buy_fees=fees,
-            method=allocation_method,
-            status="fallback_constraint_residual",
-            message=str(validation.residuals),
-        )
-    post = post_trade(result.x)
+        return _fallback("fallback_constraint_residual", str(validation.residuals))
+    post = current + gross_solution * inv_fee_factors
     unspent = max(0.0, envelope.max_gross_cash_out - sum(optimized.values()))
     substitute_purchases = {
         code: optimized[code]

@@ -41,15 +41,15 @@ export function buildAgentContext(state) {
     const {fundCodes, fundNames, fundAssetCategories, fundSubstituteFor, confirmedPoint,
         analysisResult, strategyResult, recommendationResult, submittedPlan, binding, planInputs, isCurrentPlan} = state;
     const rawTarget = confirmedPoint?.weights || null;
+    const validTargetCodes = new Set([...fundCodes, 'RiskFree']);
+    const target = rawTarget && Object.entries(rawTarget).every(([code, w]) =>
+        validTargetCodes.has(code) && Number.isFinite(w) && w >= 0 && w <= 1) ? rawTarget : null;
     const codes = [...fundCodes];
-    if (Object.hasOwn(rawTarget || {}, 'RiskFree') || Object.hasOwn(analysisResult?.asset_categories || {}, 'RiskFree')
+    if (Object.hasOwn(target || {}, 'RiskFree') || Object.hasOwn(analysisResult?.asset_categories || {}, 'RiskFree')
         || (isCurrentPlan && Object.hasOwn(recommendationResult?.asset_categories || {}, 'RiskFree'))) {
         codes.push('RiskFree');
     }
     const assets = assetsFrom(codes, fundNames, fundAssetCategories, fundSubstituteFor);
-    const assetCodeSet = new Set(assets.map(asset => asset.code));
-    const target = rawTarget && Object.entries(rawTarget).every(([code, w]) =>
-        assetCodeSet.has(code) && Number.isFinite(w) && w >= 0 && w <= 1) ? rawTarget : null;
     const current = Boolean(binding && submittedPlan === binding.submission && isCurrentPlan
         && binding.submission.inputs === planInputs && recommendationResult?.decision_hash === binding.hash);
     const plan = binding ? {status: current ? 'current' : 'stale', decision_hash: binding.hash, meta: binding.meta}

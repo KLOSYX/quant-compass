@@ -78,7 +78,7 @@ export function buildExecutionPayload(s, live = false) {
     const allowedCodes = Array.isArray(s.fundCodes) ? new Set([...s.fundCodes, 'RiskFree']) : null;
     const nonEmpty = obj => Object.fromEntries(
         Object.entries(obj || {})
-            .filter(([c, v]) => (!allowedCodes || allowedCodes.has(c)) && v !== '' && v !== null && v !== undefined)
+            .filter(([c, v]) => (!allowedCodes || allowedCodes.has(c)) && v !== null && v !== undefined && String(v).trim() !== '')
             .map(([c, v]) => [c, Number(v)])
             .filter(([, num]) => Number.isFinite(num))
     );

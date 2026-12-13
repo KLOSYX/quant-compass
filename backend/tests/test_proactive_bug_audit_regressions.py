@@ -76,6 +76,55 @@ def test_open_fund_nav_rejects_conflicting_same_day_values(monkeypatch):
         core_data._get_fund_nav("000001", "混合型")
 
 
+def test_open_fund_nav_records_warning_on_conflicting_cumulative_nav(monkeypatch):
+    unit_frame = pd.DataFrame(
+        {
+            "净值日期": ["2025-01-02", "2025-01-03"],
+            "单位净值": ["1.0000", "1.0200"],
+        }
+    )
+    cum_conflict_frame = pd.DataFrame(
+        {
+            "净值日期": ["2025-01-02", "2025-01-02", "2025-01-03"],
+            "累计净值": ["1.0000", "1.0500", "1.0200"],
+        }
+    )
+    empty_actions = pd.DataFrame()
+
+    def fake_em(symbol: str, indicator: str):
+        if indicator == "单位净值走势":
+            return unit_frame.copy()
+        if indicator == "累计净值走势":
+            return cum_conflict_frame.copy()
+        return empty_actions.copy()
+
+    monkeypatch.setattr(core_data.ak, "fund_open_fund_info_em", fake_em)
+    monkeypatch.setattr(core_data, "OPEN_FUND_NAV_CACHE", {})
+
+    nav = core_data._get_fund_nav("000001", "混合型")
+    quality = nav.attrs["return_quality"]
+    assert quality.status == "partial"
+    assert any(
+        "累计净值存在同日冲突记录" in w and "2025-01-02" in w for w in quality.warnings
+    )
+
+
+def test_asset_diagnostics_handles_single_row_nav_with_risk_free():
+    single_nav = pd.DataFrame(
+        {"000001": [1.0], "RiskFree": [1.0]},
+        index=pd.DatetimeIndex(["2025-01-31"]),
+    )
+    diagnostics = calculate_asset_diagnostics(
+        single_nav, {"000001": "Bond", "RiskFree": "RiskFree"}, []
+    )
+    by_code = {item["code"]: item for item in diagnostics}
+    assert by_code["000001"]["sharpe_vs_riskfree"] == 0.0
+    assert by_code["000001"]["sharpe_rank"] == 1
+    assert by_code["000001"]["status"] == "below_risk_free"
+    assert by_code["RiskFree"]["sharpe_vs_riskfree"] is None
+    assert by_code["RiskFree"]["status"] == "risk_free_anchor"
+
+
 def test_fund_list_deduplicates_codes_on_init(monkeypatch):
     dup_list = pd.DataFrame(
         {
@@ -270,3 +319,53 @@ def test_agent_settings_validation_failure_preserves_existing_bridges(
         assert response.status_code == 400
         assert fake_bridge.close.await_count == 0
         assert agent_routes.SERVICE.gemini_bridge is fake_bridge
+
+
+def test_constrained_tracking_qp_converges_accurately_across_wealth_scales():
+    from core.execution_optimizer import allocate_buy_amounts
+
+    cov = pd.DataFrame(
+        [
+            [0.040, 0.039, 0.000],
+            [0.039, 0.040, 0.000],
+            [0.000, 0.000, 0.040],
+        ],
+        index=["A", "S", "B"],
+        columns=["A", "S", "B"],
+    )
+    for scale in (1.0, 1000.0):
+        result = allocate_buy_amounts(
+            fund_codes=["A", "S", "B"],
+            post_sell_holdings={"A": 0.0, "S": 0.0, "B": 500.0 * scale},
+            target_holdings={"A": 500.0 * scale, "S": 0.0, "B": 500.0 * scale},
+            target_weights={"A": 0.5, "S": 0.0, "B": 0.5},
+            buy_fees={"A": 0.0, "S": 0.0, "B": 0.0},
+            max_cash_to_spend=500.0 * scale,
+            investment_limits={"A": {"monthly_limit": 0.0}},
+            timestamp="2025-01-01",
+            allocation_method="constrained_tracking",
+            covariance=cov,
+            substitute_for={"S": "A"},
+        )
+        assert result.diagnostics.status == "ok"
+        assert not result.diagnostics.fallback_used
+        assert result.gross_allocations["S"] == pytest.approx(
+            487.5 * scale, rel=0.0, abs=1e-6 * scale
+        )
+
+
+def test_agent_openapi_pins_rfc9110_error_descriptions():
+    from main import app
+
+    paths = app.openapi()["paths"]
+    agent_operations = [
+        operation
+        for path, methods in paths.items()
+        if path.startswith("/api/agent/")
+        for operation in methods.values()
+        if isinstance(operation, dict) and "responses" in operation
+    ]
+    assert agent_operations
+    for operation in agent_operations:
+        assert operation["responses"]["413"]["description"] == "Content Too Large"
+        assert operation["responses"]["422"]["description"] == "Unprocessable Content"

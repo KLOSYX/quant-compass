@@ -52,7 +52,7 @@ test('buildExecutionPayload filters out removed funds and non-finite exception v
         availableCash: '500',
         pendingProceeds: '100',
         redemptionLimits: { '000001': '1000', '000002': '2500', RiskFree: '300', '000003': 'abc' },
-        pendingSells: { '000001': '400', '000002': '200', '000004': '' }
+        pendingSells: { '000001': '400', '000002': '200', RiskFree: '   ', '000004': '' }
     }, true);
 
     expect(payload.redemption_limits).toEqual({ '000002': 2500, RiskFree: 300 });
@@ -97,7 +97,7 @@ test('buildAgentContext drops incompatible confirmed target, sanitizes substitut
         fundNames: { '000002': 'Bond Fund' },
         fundAssetCategories: { '000002': 'bond' },
         fundSubstituteFor: { '000002': '000001' },
-        confirmedPoint: { weights: { '000001': 0.5, '000002': 0.5 } },
+        confirmedPoint: { weights: { '000001': 0.5, '000002': 0.3, RiskFree: 0.2 } },
         analysisResult: null,
         strategyResult: {
             inputs: 'plan-A',

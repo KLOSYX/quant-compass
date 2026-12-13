@@ -262,6 +262,10 @@ def reconcile_open_fund_actions(
                 if len(grp) >= 2 and float(grp.max() - grp.min()) > 1e-12
             ]
             if cum_conflicts:
+                conflict_dates = ", ".join(
+                    pd.Timestamp(dt).strftime("%Y-%m-%d") for dt in cum_conflicts[:5]
+                )
+                quality_warnings.append(f"累计净值存在同日冲突记录: {conflict_dates}")
                 raise ValueError("累计净值存在同日冲突记录")
             cum_deduped = cum_df.sort_values("date", kind="mergesort").drop_duplicates(
                 subset=["date"], keep="first"
