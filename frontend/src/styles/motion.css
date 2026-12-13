@@ -197,12 +197,18 @@
         animation: vt-stage-rise-in 260ms var(--ease-out-ledger) both;
     }
 
-    /* Drawer Exit (View Transition) */
+    /* Drawer Entry & Exit (View Transition — keeps live DOM free of X-transform rounding) */
     html[data-vt-scope="drawer"]::view-transition-group(agent-backdrop) {
         z-index: 40;
     }
     html[data-vt-scope="drawer"]::view-transition-group(agent-drawer) {
         z-index: 41;
+    }
+    html[data-vt="drawer-open"]::view-transition-new(agent-backdrop):only-child {
+        animation: vt-fade-in 220ms var(--ease-out-ledger) both;
+    }
+    html[data-vt="drawer-open"]::view-transition-new(agent-drawer):only-child {
+        animation: vt-drawer-in-right 280ms var(--ease-out-ledger) both;
     }
     html[data-vt="drawer-close"]::view-transition-old(agent-backdrop):only-child {
         animation: vt-fade-out 220ms var(--ease-in-ledger) both;
@@ -247,13 +253,9 @@
         animation: vt-step-fade 200ms var(--ease-out-ledger) both;
     }
 
-    /* Drawer & Modal Entry Animations */
-    .agent-overlay {
-        animation: vt-fade-in 220ms var(--ease-out-ledger) both;
-    }
+    /* Drawer & Modal Animations */
     .agent-drawer {
         transition: width 260ms var(--ease-out-ledger);
-        animation: vt-drawer-in-right 280ms var(--ease-out-ledger) both;
     }
     .agent-panel-stage {
         animation: vt-step-fade 200ms var(--ease-out-ledger) both;

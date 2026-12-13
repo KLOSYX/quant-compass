@@ -38,7 +38,8 @@ export default function AgentDrawer({
     const [scope, setScope] = useState('auto');
     const [text, setText] = useState('');
     const [deferredTrigger, setDeferredTrigger] = useState(null);
-    const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null), bodyRef = useRef(null), prevTurnsLen = useRef(0);
+    const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null), bodyRef = useRef(null), prevTurnsLen = useRef(0), openRef = useRef(open);
+    openRef.current = open;
     const openai = useAgentConversation('openai'), gemini = useAgentConversation('gemini');
     const [provider, setSelection] = useState(() => {
         if (gemini.ids.pending) return 'gemini';
@@ -67,6 +68,13 @@ export default function AgentDrawer({
     );
     const { signals } = deriveProactiveSignals(workbench, t);
     const label = key => t('agent_' + key);
+    const openDrawer = useCallback(() => {
+        runViewTransition({
+            scope: 'drawer',
+            type: openRef.current ? 'none' : 'drawer-open',
+            update: () => setOpen(true)
+        });
+    }, []);
     const close = useCallback(() => {
         runViewTransition({
             scope: 'drawer',
@@ -109,13 +117,19 @@ export default function AgentDrawer({
 
     useEffect(() => {
         if (!pendingTrigger) return;
-        setDeferredTrigger(pendingTrigger);
-        setOpen(true);
-        setView('chat');
-        if (pendingTrigger.scope && stages.includes(pendingTrigger.scope)) {
-            setScope(pendingTrigger.scope);
-        }
         onTriggerConsumed?.();
+        runViewTransition({
+            scope: 'drawer',
+            type: openRef.current ? 'none' : 'drawer-open',
+            update: () => {
+                setDeferredTrigger(pendingTrigger);
+                setOpen(true);
+                setView('chat');
+                if (pendingTrigger.scope && stages.includes(pendingTrigger.scope)) {
+                    setScope(pendingTrigger.scope);
+                }
+            }
+        });
     }, [pendingTrigger, onTriggerConsumed]);
 
     useEffect(() => {
@@ -239,7 +253,7 @@ export default function AgentDrawer({
 
     return <>
         <button type="button" className="agent-fab" ref={trigger} aria-label={label('open')}
-            aria-controls="workbench-agent" aria-expanded={open} onClick={() => setOpen(true)}>
+            aria-controls="workbench-agent" aria-expanded={open} onClick={openDrawer}>
             <Sparkles size={17} aria-hidden="true" />
             <span>{label('open')}</span>
             {signals.length > 0 && (
