@@ -85,7 +85,9 @@ export default function AgentSettingsPanel({
         setBusy(prev => ({ ...prev, test: true }));
         setFeedback(null);
         try {
-            const hasEdits = Boolean(current.api_key.trim() || current.clear_api_key
+            const needsEnvModelSave = Boolean(meta?.key_source && meta.key_source !== 'none' && !meta?.model && current.model.trim());
+            const hasEdits = Boolean(current.api_key.trim() || current.clear_api_key || needsEnvModelSave
+                || defaultProvider !== (status?.default_provider || 'gemini')
                 || current.model.trim() !== (meta?.model || meta?.default_model || PRESETS[tab][0])
                 || current.base_url.trim() !== (meta?.base_url || '')
                 || Boolean(current.use_system_proxy) !== Boolean(meta?.use_system_proxy));

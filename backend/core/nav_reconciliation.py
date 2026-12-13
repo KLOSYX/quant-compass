@@ -247,10 +247,34 @@ def reconcile_open_fund_actions(
                 "cumulative_nav",
             )
             precision_basis_items.append(cumulative_precision_basis)
+            cum_dates = pd.to_datetime(cumulative_frame["净值日期"], errors="coerce")
+            cum_vals = pd.to_numeric(cumulative_frame["累计净值"], errors="coerce")
+            valid_cum = cum_dates.notna() & cum_vals.notna()
+            cum_df = pd.DataFrame(
+                {
+                    "date": cum_dates.loc[valid_cum].values,
+                    "val": cum_vals.loc[valid_cum].to_numpy(dtype=float),
+                }
+            )
+            cum_conflicts = [
+                dt
+                for dt, grp in cum_df.groupby("date", sort=True)["val"]
+                if len(grp) >= 2 and float(grp.max() - grp.min()) > 1e-12
+            ]
+            if cum_conflicts:
+                conflict_dates = ", ".join(
+                    pd.Timestamp(dt).strftime("%Y-%m-%d") for dt in cum_conflicts[:5]
+                )
+                quality_warnings.append(f"累计净值存在同日冲突记录: {conflict_dates}")
+                raise ValueError("累计净值存在同日冲突记录")
+            cum_deduped = cum_df.sort_values("date", kind="mergesort").drop_duplicates(
+                subset=["date"], keep="first"
+            )
             cumulative = pd.Series(
-                pd.to_numeric(cumulative_frame["累计净值"], errors="coerce").values,
-                index=pd.to_datetime(cumulative_frame["净值日期"], errors="coerce"),
-            ).dropna()
+                cum_deduped["val"].to_numpy(dtype=float),
+                index=pd.DatetimeIndex(cum_deduped["date"]),
+                dtype=float,
+            )
             if any(action.kind == "split" for action in actions):
                 total_return_coverage_complete = False
             (

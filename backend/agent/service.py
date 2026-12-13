@@ -81,7 +81,7 @@ class AgentService:
         self.by_owner.clear()
         self._requests.clear()
 
-    async def reset_bridges(self):
+    def ensure_idle(self):
         if any(
             s.active or s.deleting or s.delete_attempted for s in self.by_owner.values()
         ):
@@ -89,6 +89,9 @@ class AgentService:
                 "TURN_ACTIVE",
                 "Finish active or pending turns before updating settings.",
             )
+
+    async def reset_bridges(self):
+        self.ensure_idle()
         for bridge in self._owned:
             await bridge.close()
         self._owned.clear()

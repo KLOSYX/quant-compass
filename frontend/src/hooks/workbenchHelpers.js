@@ -8,6 +8,13 @@ export const getStoredJson = (key, fallback) => {
     catch { return fallback; }
 };
 
+export const getStoredBool = (key, fallback) => {
+    try {
+        const raw = localStorage.getItem(key);
+        return raw === null ? fallback : Boolean(JSON.parse(raw));
+    } catch { return fallback; }
+};
+
 export const parseOr = (value, fallback, parse = parseFloat) => {
     const parsed = parse(value);
     return Number.isNaN(parsed) ? fallback : parsed;
@@ -34,13 +41,24 @@ export function targetProblem(point, fundCodes, substitutes, t) {
     return '';
 }
 
+function formatErrorDetail(detail, status) {
+    if (typeof detail === 'string' && detail) return detail;
+    if (Array.isArray(detail) && detail.length > 0) {
+        return detail.map(item => (typeof item === 'string' ? item : item?.msg || JSON.stringify(item))).join('; ');
+    }
+    return `Request failed (${status})`;
+}
+
 export async function postPortfolioRequest(endpoint, payload) {
     const response = await fetch(`/api/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
     });
-    if (!response.ok) throw new Error((await response.json()).detail);
+    if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(formatErrorDetail(body?.detail, response.status));
+    }
     return response.json();
 }
 
@@ -57,17 +75,21 @@ export function buildLimitsPayload(fundInvestmentLimits) {
 }
 
 export function buildExecutionPayload(s, live = false) {
+    const allowedCodes = Array.isArray(s.fundCodes) ? new Set([...s.fundCodes, 'RiskFree']) : null;
     const nonEmpty = obj => Object.fromEntries(
-        Object.entries(obj || {}).filter(([, v]) => v !== '').map(([c, v]) => [c, Number(v)])
+        Object.entries(obj || {})
+            .filter(([c, v]) => (!allowedCodes || allowedCodes.has(c)) && v !== null && v !== undefined && String(v).trim() !== '')
+            .map(([c, v]) => [c, Number(v)])
+            .filter(([, num]) => Number.isFinite(num))
     );
     return {
         rebalance_enabled: s.rebalanceEnabled,
         rebalance_trim_mode: s.rebalanceTrimMode,
-        rebalance_band: Number(s.rebalanceBand) / 100,
-        available_existing_cash: Number(s.availableCash),
+        rebalance_band: parseOr(s.rebalanceBand, 0) / 100,
+        available_existing_cash: parseOr(s.availableCash, 0),
         redemption_limits: nonEmpty(s.redemptionLimits),
         ...(live ? {
-            pending_sale_proceeds: Number(s.pendingProceeds),
+            pending_sale_proceeds: parseOr(s.pendingProceeds, 0),
             pending_sell_amounts: nonEmpty(s.pendingSells)
         } : {})
     };
@@ -103,9 +125,14 @@ export function removeFundFromMaps(codeToRemove, state) {
     return {
         fundCodes: state.fundCodes.filter(code => code !== codeToRemove),
         fundFees: omit(state.fundFees),
+        fundBuyFees: omit(state.fundBuyFees),
+        fundSellFees: omit(state.fundSellFees),
         fundInvestmentLimits: omit(state.fundInvestmentLimits),
         fundAssetCategories: omit(state.fundAssetCategories),
         fundHistoryProxies: omit(state.fundHistoryProxies),
+        pendingSells: omit(state.pendingSells),
+        redemptionLimits: omit(state.redemptionLimits),
+        addedExceptionCodes: (state.addedExceptionCodes || []).filter(code => code !== codeToRemove),
         fundSubstituteFor: Object.fromEntries(
             Object.entries(state.fundSubstituteFor).filter(
                 ([substitute, primary]) => substitute !== codeToRemove && primary !== codeToRemove

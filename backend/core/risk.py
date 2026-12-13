@@ -113,15 +113,16 @@ def calculate_asset_diagnostics(
         for code in df_nav.columns
     }
 
-    rf_return = float(optimizer_expected_returns.get("RiskFree", 0.0) * 12)
+    raw_rf = float(optimizer_expected_returns.get("RiskFree", 0.0) * 12)
+    rf_return = raw_rf if np.isfinite(raw_rf) else 0.0
     risky_sharpes = {}
     for code in df_nav.columns:
         if code == "RiskFree":
             continue
-        vol = float(annualized_volatility.get(code, 0.0))
-        excess_return = float(
-            optimizer_expected_returns.get(code, 0.0) * 12 - rf_return
-        )
+        raw_vol = float(annualized_volatility.get(code, 0.0))
+        vol = raw_vol if np.isfinite(raw_vol) else 0.0
+        raw_opt = float(optimizer_expected_returns.get(code, 0.0))
+        excess_return = (raw_opt if np.isfinite(raw_opt) else 0.0) * 12 - rf_return
         if vol <= 1e-12:
             risky_sharpes[code] = float("inf") if excess_return > 0 else 0.0
         else:
@@ -144,9 +145,12 @@ def calculate_asset_diagnostics(
             if years > 0 and nav_series.iloc[0] > 0 and nav_series.iloc[-1] > 0
             else 0.0
         )
-        ann_return = float(raw_expected_returns.get(code, 0.0) * 12)
-        optimizer_return = float(optimizer_expected_returns.get(code, 0.0) * 12)
-        vol = float(annualized_volatility.get(code, 0.0))
+        raw_ann = float(raw_expected_returns.get(code, 0.0) * 12)
+        ann_return = raw_ann if np.isfinite(raw_ann) else 0.0
+        raw_opt_ret = float(optimizer_expected_returns.get(code, 0.0) * 12)
+        optimizer_return = raw_opt_ret if np.isfinite(raw_opt_ret) else 0.0
+        raw_vol = float(annualized_volatility.get(code, 0.0))
+        vol = raw_vol if np.isfinite(raw_vol) else 0.0
         max_drawdown = calculate_nav_max_drawdown(nav_series)
         weights = frontier_weight_series.get(code, np.array([], dtype=float))
         points_used = int(np.sum(weights > 1e-6))

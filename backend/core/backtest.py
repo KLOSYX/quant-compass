@@ -666,13 +666,7 @@ def simulate_strategy_frontier(
             rebalance_trim_mode=rebalance_trim_mode,
         )
 
-        days = (pd.to_datetime(end_date) - pd.to_datetime(start_date)).days
-        years = days / 365.25
-        if years <= 0:
-            years = 1
-
-        final_nav = result.get("final_unit_nav", 1.0)
-        strategy_return_annualized = (final_nav) ** (1 / years) - 1
+        strategy_return_annualized = float(result["annualized_return"])
 
         # 2. Strategy Risk (Drawdown? or Volatility?)
         # MV Frontier X-axis is Volatility.

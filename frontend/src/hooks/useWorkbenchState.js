@@ -12,6 +12,7 @@ import {
 
 import {
     getStoredJson,
+    getStoredBool,
     parseFees,
     targetProblem,
     postPortfolioRequest,
@@ -101,17 +102,11 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     };
 
     const [minimumCashReserve, setMinimumCashReserve] = useState(() => getStoredNumber('minimumCashReserve', 0));
-    const [enableCvarConstraint, setEnableCvarConstraint] = useState(() => {
-        const saved = localStorage.getItem('enableCvarConstraint');
-        return saved === null ? true : JSON.parse(saved);
-    });
+    const [enableCvarConstraint, setEnableCvarConstraint] = useState(() => getStoredBool('enableCvarConstraint', true));
     const [cvarConfidence, setCvarConfidence] = useState(() => getStoredPercentWithLegacyRatioSupport('cvarConfidence', 95));
     const [cvarLimit, setCvarLimit] = useState(() => getStoredPercentWithLegacyRatioSupport('cvarLimit', 8));
     const [riskHorizonDays, setRiskHorizonDays] = useState(() => getStoredNumber('riskHorizonDays', 21));
-    const [enableDrawdownConstraint, setEnableDrawdownConstraint] = useState(() => {
-        const saved = localStorage.getItem('enableDrawdownConstraint');
-        return saved === null ? true : JSON.parse(saved);
-    });
+    const [enableDrawdownConstraint, setEnableDrawdownConstraint] = useState(() => getStoredBool('enableDrawdownConstraint', true));
     const [maxDrawdownLimit, setMaxDrawdownLimit] = useState(() => getStoredPercentWithLegacyRatioSupport('maxDrawdownLimit', 20));
     const [planningPeriodDays, setPlanningPeriodDays] = useState(() => getStoredNumber('planningPeriodDays', 30));
     const [plannedPurchaseDays, setPlannedPurchaseDays] = useState(() => getStoredNumber('estimatedTradingDays', 21));
@@ -230,20 +225,21 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     const handleRemoveAsset = codeToRemove => {
         clearAnalysisOutputs();
         const next = removeFundFromMaps(codeToRemove, {
-            fundCodes, fundFees, fundInvestmentLimits, fundAssetCategories,
-            fundHistoryProxies, fundSubstituteFor
+            fundCodes, fundFees, fundBuyFees, fundSellFees, fundInvestmentLimits,
+            fundAssetCategories, fundHistoryProxies, fundSubstituteFor,
+            pendingSells, redemptionLimits, addedExceptionCodes
         });
         saveHistoryProxies(next.fundHistoryProxies);
-        setFundCodes(next.fundCodes);
-        setFundFees(next.fundFees);
+        setFundCodes(next.fundCodes); setFundFees(next.fundFees);
+        setFundBuyFees(next.fundBuyFees); setFundSellFees(next.fundSellFees);
         setFundInvestmentLimits(next.fundInvestmentLimits);
         setFundAssetCategories(next.fundAssetCategories);
         setFundSubstituteFor(next.fundSubstituteFor);
-        localStorage.setItem('fundCodes', JSON.stringify(next.fundCodes));
-        localStorage.setItem('fundFees', JSON.stringify(next.fundFees));
-        localStorage.setItem('fundInvestmentLimits', JSON.stringify(next.fundInvestmentLimits));
-        localStorage.setItem('fundAssetCategories', JSON.stringify(next.fundAssetCategories));
-        localStorage.setItem('fundSubstituteFor', JSON.stringify(next.fundSubstituteFor));
+        setPendingSells(next.pendingSells); setRedemptionLimits(next.redemptionLimits);
+        setAddedExceptionCodes(next.addedExceptionCodes);
+        ['fundCodes', 'fundFees', 'fundBuyFees', 'fundSellFees', 'fundInvestmentLimits',
+            'fundAssetCategories', 'fundSubstituteFor', 'pendingSells', 'redemptionLimits']
+            .forEach(key => localStorage.setItem(key, JSON.stringify(next[key])));
     };
 
     const handleAssetCategoryChange = (code, category) => {
@@ -276,7 +272,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     };
 
     const executionSettings = (live = false) => buildExecutionPayload({
-        rebalanceEnabled, rebalanceTrimMode, rebalanceBand, availableCash,
+        fundCodes, rebalanceEnabled, rebalanceTrimMode, rebalanceBand, availableCash,
         redemptionLimits, pendingProceeds, pendingSells
     }, live);
 
@@ -475,7 +471,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
 
     const handleStrategySubmit = async () => {
         if (!planInputs || loading.recommendation) return;
-        if (!monthlyInvestment) {
+        if (String(monthlyInvestment ?? '').trim() === '') {
             setBudgetError(t('monthly_budget_required'));
             setMonthlyStep(1);
             return;

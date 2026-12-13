@@ -1,12 +1,21 @@
 export const stages = ['assets', 'frontier', 'holdings_budget', 'recommendation', 'backtest'];
 const hashPattern = /^[a-f0-9]{64}$/;
 const numberOrNull = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
+const nonNegativeOrNull = value => {
+    const num = numberOrNull(value);
+    return num !== null && num >= 0 ? num : null;
+};
 
 function assetsFrom(codes, names, categories, substitutes) {
-    return [...new Set(codes)].map(code => ({
-        code, name: names?.[code] || null, category: categories?.[code] || null,
-        substitute_for: substitutes?.[code] || null
-    }));
+    const unique = [...new Set(codes)];
+    const codeSet = new Set(unique);
+    return unique.map(code => {
+        const sub = substitutes?.[code] || null;
+        return {
+            code, name: names?.[code] || null, category: categories?.[code] || null,
+            substitute_for: sub && sub !== code && codeSet.has(sub) ? sub : null
+        };
+    });
 }
 
 export function bindRecommendation(submission, result) {
@@ -31,7 +40,10 @@ function backtestValues(result) {
 export function buildAgentContext(state) {
     const {fundCodes, fundNames, fundAssetCategories, fundSubstituteFor, confirmedPoint,
         analysisResult, strategyResult, recommendationResult, submittedPlan, binding, planInputs, isCurrentPlan} = state;
-    const target = confirmedPoint?.weights || null;
+    const rawTarget = confirmedPoint?.weights || null;
+    const validTargetCodes = new Set([...fundCodes, 'RiskFree']);
+    const target = rawTarget && Object.entries(rawTarget).every(([code, w]) =>
+        validTargetCodes.has(code) && Number.isFinite(w) && w >= 0 && w <= 1) ? rawTarget : null;
     const codes = [...fundCodes];
     if (Object.hasOwn(target || {}, 'RiskFree') || Object.hasOwn(analysisResult?.asset_categories || {}, 'RiskFree')
         || (isCurrentPlan && Object.hasOwn(recommendationResult?.asset_categories || {}, 'RiskFree'))) {
@@ -44,6 +56,10 @@ export function buildAgentContext(state) {
         : {status: 'missing', decision_hash: null, meta: null};
     const point = state.targetPreview?.point || confirmedPoint || analysisResult?.fallback_target;
     const period = analysisResult?.backtest_period;
+    const backtestCurrent = strategyResult?.inputs !== undefined
+        ? strategyResult.inputs === planInputs
+        : Boolean(isCurrentPlan);
+    const backtestWindow = strategyResult?.history_window;
     const inferStage = () => {
         if (state.activeView === 'research') return 'backtest';
         if (state.activeView === 'goal') return state.goalStep === 2 ? 'frontier' : 'assets';
@@ -57,10 +73,12 @@ export function buildAgentContext(state) {
         analysis: analysisResult ? {status: analysisResult.analysis_status || 'available',
             as_of: period?.end_date || null, candidate_count: analysisResult.efficient_frontier?.length || 0,
             selected_point: point?.weights ? {weights: point.weights, return: numberOrNull(point.return), risk: numberOrNull(point.risk)} : null} : null,
-        budget: {monthly_budget: numberOrNull(state.monthlyInvestment), current_cash: numberOrNull(state.currentCash),
-            available_existing_cash: numberOrNull(state.availableCash), minimum_cash_reserve: numberOrNull(state.minimumCashReserve)},
-        backtest: strategyResult ? {status: isCurrentPlan ? 'current' : 'stale', start_date: period?.start_date || null,
-            end_date: period?.end_date || null, reference: backtestValues(strategyResult.ideal_fixed_target),
+        budget: {monthly_budget: nonNegativeOrNull(state.monthlyInvestment), current_cash: nonNegativeOrNull(state.currentCash),
+            available_existing_cash: nonNegativeOrNull(state.availableCash), minimum_cash_reserve: nonNegativeOrNull(state.minimumCashReserve)},
+        backtest: strategyResult ? {status: backtestCurrent ? 'current' : 'stale',
+            start_date: backtestWindow?.actual_start_date || period?.start_date || null,
+            end_date: backtestWindow?.actual_end_date || period?.end_date || null,
+            reference: backtestValues(strategyResult.ideal_fixed_target),
             actual: backtestValues(strategyResult.actual_fixed_target)} : null
     };
 }

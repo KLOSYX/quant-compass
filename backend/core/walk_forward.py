@@ -733,18 +733,20 @@ def evaluate_executable_walk_forward(
                 bool(allocation_diagnostics.get("fallback_used"))
             )
             acquired_value = execution.total_gross_buy
-            risk_free_purchase = max(
-                0.0, execution.risk_free_after - execution.current_risk_free
-            )
+            risk_free_purchase = execution.risk_free_gross_buy
             if acquired_value + risk_free_purchase > 0:
                 state.purchase_lots.append(
                     (len(state.returns) + 1, acquired_value + risk_free_purchase)
                 )
-            period_trade = execution.total_gross_buy + execution.total_gross_sell
+            period_trade = (
+                execution.total_gross_buy
+                + execution.risk_free_gross_buy
+                + execution.total_gross_sell
+            )
             state.total_trade_value += period_trade
             state.sell_count += sum(
                 1 for item in execution.funds.values() if item.gross_sell > 1e-9
-            )
+            ) + int(execution.risk_free_gross_sell > 1e-9)
             gross_target_gaps = sum(
                 max(0.0, item.target_holding - item.current_holding)
                 * (1 + item.buy_fee_rate)
@@ -838,12 +840,8 @@ def evaluate_executable_walk_forward(
                 for code, item in execution.funds.items()
             }
             trade_signature["RiskFree"] = {
-                "gross_buy": float(
-                    max(0.0, execution.risk_free_after - execution.current_risk_free)
-                ),
-                "gross_sell": float(
-                    max(0.0, execution.current_risk_free - execution.risk_free_after)
-                ),
+                "gross_buy": float(execution.risk_free_gross_buy),
+                "gross_sell": float(execution.risk_free_gross_sell),
             }
             monthly_execution_snapshots[strategy_name] = trade_signature
 

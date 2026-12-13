@@ -175,12 +175,27 @@ async def lifespan(app):
             await service.close()
 
 
+# Pin RFC 9110 phrases so OpenAPI output stays identical across Python 3.12 and 3.13+.
+HTTP_STATUS_DESCRIPTIONS = {
+    413: "Content Too Large",
+    422: "Unprocessable Content",
+}
+
+
 router = APIRouter(
     lifespan=lifespan,
     prefix="/agent",
     route_class=LocalAgentRoute,
     responses={
-        code: {"model": AgentError} for code in sorted(set(HTTP_ERRORS.values()))
+        code: {
+            "model": AgentError,
+            **(
+                {"description": HTTP_STATUS_DESCRIPTIONS[code]}
+                if code in HTTP_STATUS_DESCRIPTIONS
+                else {}
+            ),
+        }
+        for code in sorted(set(HTTP_ERRORS.values()))
     },
 )
 
@@ -215,8 +230,9 @@ async def save_agent_settings(
             samesite="strict",
             path="/api/agent",
         )
-    await SERVICE.reset_bridges()
+    SERVICE.ensure_idle()
     update_settings(payload.model_dump(exclude_none=True))
+    await SERVICE.reset_bridges()
     response.headers["Cache-Control"] = "no-store"
     return AgentStatus(**provider_status())
 

@@ -168,6 +168,8 @@ def apply_history_proxies_to_loaded_data(
     returns = dict(daily_tr)
     splices = []
     for code, spec in (history_proxies or {}).items():
+        if code not in daily_tr:
+            raise ValueError(f"history_proxies contains unknown fund code: {code}")
         extended, report = resolve_history_proxy_series(
             code, daily_tr[code], spec, end_date=end_date
         )

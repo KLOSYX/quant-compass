@@ -78,7 +78,7 @@ export default function AgentDrawer({ workbench }) {
 
         function keyboard(event) {
             if (event.key === 'Escape') { event.preventDefault(); close(); return; }
-            if (event.key !== 'Tab') return;
+            if (event.key !== 'Tab' || !dialog.current) return;
             const focusable = [...dialog.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select,textarea,summary,[tabindex="0"]')]
                 .filter(element => !element.closest('details:not([open])') || element.tagName === 'SUMMARY');
             const first = focusable[0], last = focusable[focusable.length - 1];
