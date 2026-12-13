@@ -375,3 +375,90 @@ def test_custom_openai_compatible_base_url_preserves_explicit_paths():
         str(cfg_custom.client().base_url).rstrip("/")
         == "https://open.bigmodel.cn/api/paas/v4"
     )
+
+
+def test_trim_history_aligns_on_user_turn_boundary_and_gemini_omits_synthetic_id():
+    from agent.bridge import trim_history
+
+    long_history = []
+    for i in range(15):
+        long_history.extend(
+            [
+                {"role": "user", "content": f"q{i}"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"call_id": f"c{i}"}],
+                },
+                {"role": "tool", "call_id": f"c{i}", "name": "t", "content": "{}"},
+                {"role": "assistant", "content": f"a{i}", "tool_calls": []},
+            ]
+        )
+    trimmed = trim_history(long_history, limit=40)
+    assert len(trimmed) <= 40
+    assert trimmed[0]["role"] == "user"
+
+    # Gemini FunctionCall with id=None must NOT pass a synthetic id to FunctionResponse
+    async def run():
+        closed = False
+
+        class ClosableIter(_AsyncIter):
+            async def aclose(self):
+                nonlocal closed
+                closed = True
+
+        async def gen_stream(**kwargs):
+            return ClosableIter(
+                [
+                    SimpleNamespace(
+                        candidates=[
+                            SimpleNamespace(
+                                content=SimpleNamespace(
+                                    parts=[
+                                        genai_types.Part(
+                                            function_call=genai_types.FunctionCall(
+                                                id=None,
+                                                name="get_workbench_snapshot",
+                                                args={},
+                                            )
+                                        )
+                                    ]
+                                )
+                            )
+                        ]
+                    )
+                ]
+            )
+
+        fake_client = SimpleNamespace(
+            aio=SimpleNamespace(
+                models=SimpleNamespace(generate_content_stream=gen_stream),
+                aclose=lambda: asyncio.sleep(0),
+            ),
+            close=lambda: None,
+        )
+        adapter = GeminiGenerateAdapter(fake_client, "gemini-2.5-flash")
+        step = await adapter.stream_step(
+            [{"role": "user", "content": "hi"}],
+            instructions="sys",
+            tools=WORKBENCH_TOOLS,
+            on_text=lambda _: None,
+        )
+        assert closed is True
+        assert step.tool_calls[0].upstream_id is None
+        contents = adapter._to_contents(
+            [
+                {"role": "user", "content": "hi"},
+                step.assistant_record,
+                {
+                    "role": "tool",
+                    "call_id": step.tool_calls[0].call_id,
+                    "upstream_id": step.tool_calls[0].upstream_id,
+                    "name": "get_workbench_snapshot",
+                    "content": '{"ok":true}',
+                },
+            ]
+        )
+        assert contents[2].parts[0].function_response.id is None
+
+    asyncio.run(run())

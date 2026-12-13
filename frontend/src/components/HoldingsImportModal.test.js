@@ -210,6 +210,93 @@ test('buildHoldingsImportUpdate preserves unmatched holdings by default and adds
     expect(next.addedCodes).toEqual(['012870']);
 });
 
+test('role filtering does not silently zero cash/holdings and resolving unmatched fund prevents wipe', async () => {
+    const onConfirm = jest.fn();
+    const onClose = jest.fn();
+    const responseWithUnmatchedOverlap = {
+        ...mockParseResponse,
+        unmatched_existing_holdings: [
+            { code: '012870', name: '易方达纳斯达克C', current_amount: 8000 },
+            { code: '000300', name: '沪深300旧持仓', current_amount: 5000 }
+        ]
+    };
+    global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => responseWithUnmatchedOverlap
+    });
+
+    const { rerender } = render(
+        <LanguageProvider>
+            <HoldingsImportModal
+                open
+                onClose={onClose}
+                fundCodes={['270023', '000300', '012870']}
+                fundNames={{ '270023': '广发全球精选股票(QDII)A', '000300': '沪深300旧持仓', '012870': '易方达纳斯达克C' }}
+                initialHoldings={{ '270023': '90000', '000300': '5000', '012870': '8000' }}
+                currentCash="20000"
+                hasConfirmedTarget
+                targetHasRiskFree={false}
+                onConfirmImport={onConfirm}
+            />
+        </LanguageProvider>
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /粘贴文本/ }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '资产名称,2026年11月\n广发,110000' } });
+    fireEvent.click(screen.getByRole('button', { name: /开始智能解析/ }));
+
+    await waitFor(() => expect(screen.getByText(/易方达纳斯达克C/)).toBeInTheDocument());
+
+    // Unchecking 家庭共享 filters out the Cash row (50000 -> 0); Cash MUST NOT be zeroed on confirm
+    fireEvent.click(screen.getByLabelText('家庭共享'));
+    // Resolve 012870 which was also in unmatched_existing_holdings
+    fireEvent.change(screen.getByLabelText(/请选择已核验的真实基金代码/), { target: { value: '012870' } });
+
+    // 012870 should dynamically disappear from unmatched_existing_holdings
+    await waitFor(() => expect(screen.queryByRole('radio', { name: /保留原值 ¥8000.00/ })).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /确认写入持仓与现金/ }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const plan = onConfirm.mock.calls[0][0];
+    expect(plan.applyCash).toBe(false);
+    expect(plan.unmatchedDecisions).toEqual({ '000300': 'keep' });
+
+    // Defensive check in buildHoldingsImportUpdate: unmatched zero NEVER overwrites imported code
+    const applied = buildHoldingsImportUpdate(
+        {
+            fundCodes: ['012870'],
+            fundNames: { '012870': 'NDX' },
+            fundAssetCategories: { '012870': 'equity' },
+            fundFees: {},
+            fundInvestmentLimits: {},
+            initialHoldings: { '012870': '8000' },
+            currentCash: '20000'
+        },
+        {
+            fundEntries: [{ code: '012870', name: 'NDX', amount: 10000, assetCategory: 'equity', addToPool: false }],
+            riskFreeAmount: null,
+            cashAmount: 0,
+            applyCash: false,
+            unmatchedDecisions: { '012870': 'zero' }
+        }
+    );
+    expect(applied.nextInitialHoldings['012870']).toBe('10000');
+    expect(applied.nextCurrentCash).toBe('20000');
+
+    // Closing and reopening resets stale draft back to input stage
+    rerender(
+        <LanguageProvider>
+            <HoldingsImportModal open={false} onClose={onClose} fundCodes={[]} fundNames={{}} initialHoldings={{}} currentCash="0" onConfirmImport={onConfirm} />
+        </LanguageProvider>
+    );
+    rerender(
+        <LanguageProvider>
+            <HoldingsImportModal open onClose={onClose} fundCodes={[]} fundNames={{}} initialHoldings={{}} currentCash="0" onConfirmImport={onConfirm} />
+        </LanguageProvider>
+    );
+    expect(screen.getByRole('button', { name: /开始智能解析/ })).toBeInTheDocument();
+});
+
 test('importTranslations Chinese and English keys and placeholders match 100%', () => {
     const { zh, en } = importTranslations;
     expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort());

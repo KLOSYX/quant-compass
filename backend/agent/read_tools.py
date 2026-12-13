@@ -78,14 +78,15 @@ def saved_plan(context):
 
 def summary_of(context, plan):
     assets = context.plan.meta.assets if context.plan.meta else []
+    categories = {asset.code: asset.category for asset in assets if asset.category}
+    if plan.metadata.project_risk_free and "RiskFree" not in categories:
+        categories["RiskFree"] = "cash_equivalent"
     return summarize_recommendation(
         plan.decision_input,
         plan.result,
         plan.metadata.unique_fund_codes,
         project_risk_free=plan.metadata.project_risk_free,
-        asset_categories={
-            asset.code: asset.category for asset in assets if asset.category
-        },
+        asset_categories=categories,
     )
 
 

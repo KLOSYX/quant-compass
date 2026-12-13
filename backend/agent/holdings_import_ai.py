@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 from typing import Any, Sequence
 
@@ -18,16 +19,22 @@ _JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 _VALID_BUCKETS = frozenset({"fund", "risk_free", "cash", "exclude"})
 
 
+def _reject_non_finite(_token: str):
+    raise ValueError("Non-finite JSON constant is not allowed.")
+
+
 def _parse_json_payload(raw_text: str) -> Any:
     text = str(raw_text or "").strip()
     match = _JSON_FENCE.search(text)
     if match:
         text = match.group(1).strip()
-    return json.loads(text)
+    return json.loads(text, parse_constant=_reject_non_finite)
 
 
-async def _ask_json(config: AgentConfig, system_prompt: str, user_prompt: str) -> Any:
-    if config.provider == "gemini":
+async def _ask_json(
+    provider: str, config: AgentConfig, system_prompt: str, user_prompt: str
+) -> Any:
+    if provider == "gemini":
         http_options: dict[str, Any] = {
             "timeout": int(AI_IMPORT_TIMEOUT * 1000),
             "client_args": {"trust_env": config.use_system_proxy},
@@ -97,7 +104,7 @@ async def extract_rows_from_text(
         payload = await (
             caller(system_prompt, user_prompt)
             if caller is not None
-            else _ask_json(config, system_prompt, user_prompt)
+            else _ask_json(provider, config, system_prompt, user_prompt)
         )
         raw_rows = payload.get("rows") if isinstance(payload, dict) else None
         if not isinstance(raw_rows, list):
@@ -108,7 +115,14 @@ async def extract_rows_from_text(
                 continue
             name = str(item.get("raw_name") or item.get("name") or "").strip()
             amount = item.get("amount")
-            if not name or not isinstance(amount, (int, float)) or amount < 0:
+            if (
+                not name
+                or isinstance(amount, bool)
+                or not isinstance(amount, (int, float))
+                or not math.isfinite(amount)
+                or amount < 0
+                or amount > 1e12
+            ):
                 continue
             rows.append(
                 {
@@ -183,7 +197,7 @@ async def disambiguate_ambiguous_groups(
         payload = await (
             caller(system_prompt, user_prompt)
             if caller is not None
-            else _ask_json(config, system_prompt, user_prompt)
+            else _ask_json(provider, config, system_prompt, user_prompt)
         )
         raw_items = payload.get("suggestions") if isinstance(payload, dict) else None
         if not isinstance(raw_items, list):

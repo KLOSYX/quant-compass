@@ -20,11 +20,21 @@ _NAME_HEADERS = (
     "名称",
     "标的",
     "项目",
+    "asset name",
+    "fund name",
     "name",
-    "asset",
     "fund",
+    "asset",
 )
-_CATEGORY_HEADERS = ("分类", "类别", "资产分类", "类型", "category", "type")
+_CATEGORY_HEADERS = (
+    "分类",
+    "类别",
+    "资产分类",
+    "类型",
+    "asset category",
+    "category",
+    "type",
+)
 _CHANNEL_HEADERS = ("渠道", "平台", "账户", "机构", "channel", "platform")
 _ROLE_HEADERS = (
     "家庭角色",
@@ -67,7 +77,15 @@ _EXCLUDE_KEYWORDS = (
     "历史数据",
 )
 _CASH_KEYWORDS = ("现金", "活期", "余额宝", "微信零钱", "零钱", "储蓄", "银行卡")
-_MONEY_MARKET_KEYWORDS = ("货币基金", "货基", "小金库", "零钱通", "朝朝宝", "余利宝")
+_MONEY_MARKET_KEYWORDS = (
+    "货币基金",
+    "货币",
+    "货基",
+    "小金库",
+    "零钱通",
+    "朝朝宝",
+    "余利宝",
+)
 _FUND_CATEGORY_HINTS = ("基金", "黄金", "债券", "股票", "etf", "qdii", "理财")
 
 
@@ -102,14 +120,23 @@ def _month_sort_key(header: str) -> tuple[int, int] | None:
     return (year, month) if 1 <= month <= 12 else None
 
 
-def _find_header(headers: Sequence[str], aliases: tuple[str, ...]) -> str | None:
-    lowered = {h.strip().lower(): h for h in headers if h is not None}
+def _find_header(
+    headers: Sequence[str],
+    aliases: tuple[str, ...],
+    *,
+    exclude: set[str] | None = None,
+) -> str | None:
+    blocked = exclude or set()
+    candidates = [h for h in headers if h is not None and h not in blocked]
+    lowered = {h.strip().lower(): h for h in candidates}
     for alias in aliases:
         if alias.lower() in lowered:
             return lowered[alias.lower()]
-    for h in headers:
-        if h and any(alias.lower() in h.strip().lower() for alias in aliases):
-            return h
+    for alias in aliases:
+        low_alias = alias.lower()
+        for h in candidates:
+            if low_alias in h.strip().lower():
+                return h
     return None
 
 
@@ -226,13 +253,25 @@ def parse_asset_ledger_csv(
     if not headers:
         raise ValueError("Missing CSV header row.")
 
-    name_col = _find_header(headers, _NAME_HEADERS)
+    cat_col = _find_header(headers, _CATEGORY_HEADERS)
+    channel_col = _find_header(
+        headers, _CHANNEL_HEADERS, exclude={c for c in (cat_col,) if c}
+    )
+    role_col = _find_header(
+        headers, _ROLE_HEADERS, exclude={c for c in (cat_col, channel_col) if c}
+    )
+    updated_col = _find_header(
+        headers,
+        _UPDATED_HEADERS,
+        exclude={c for c in (cat_col, channel_col, role_col) if c},
+    )
+    name_col = _find_header(
+        headers,
+        _NAME_HEADERS,
+        exclude={c for c in (cat_col, channel_col, role_col, updated_col) if c},
+    )
     if name_col is None:
         raise ValueError("Could not locate an asset name column in the CSV header.")
-    cat_col = _find_header(headers, _CATEGORY_HEADERS)
-    channel_col = _find_header(headers, _CHANNEL_HEADERS)
-    role_col = _find_header(headers, _ROLE_HEADERS)
-    updated_col = _find_header(headers, _UPDATED_HEADERS)
 
     month_cols = [
         (key, col) for col in headers if (key := _month_sort_key(col)) is not None
@@ -259,12 +298,16 @@ def parse_asset_ledger_csv(
     parse_warnings: list[str] = []
 
     for index, raw_row in enumerate(reader, start=1):
-        cleaned = {(k or "").strip(): (v or "").strip() for k, v in raw_row.items()}
+        cleaned = {
+            k.strip(): (v.strip() if isinstance(v, str) else "")
+            for k, v in raw_row.items()
+            if isinstance(k, str)
+        }
         name = cleaned.get(name_col, "")
         if not name:
             continue
         amount = _parse_amount(cleaned.get(value_col))
-        if amount is None or amount < 0:
+        if amount is None or amount < 0 or amount > 1e12:
             parse_warnings.append(f"Row {index} ({name}): invalid amount value")
             continue
         role = cleaned.get(role_col, "") if role_col else ""

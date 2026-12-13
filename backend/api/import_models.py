@@ -12,11 +12,24 @@ class ImportStrictModel(BaseModel):
 class ParseHoldingsImportRequest(ImportStrictModel):
     input_mode: Literal["csv", "text"] = "csv"
     content: Annotated[str, Field(min_length=1, max_length=240000)]
-    selected_month: str | None = None
-    selected_roles: list[str] | None = None
-    workbench_funds: dict[str, str] = Field(default_factory=dict)
-    current_holdings: dict[str, float] = Field(default_factory=dict)
-    current_cash: float = Field(default=0.0, ge=0)
+    selected_month: Annotated[str, Field(max_length=32)] | None = None
+    selected_roles: (
+        Annotated[list[Annotated[str, Field(max_length=40)]], Field(max_length=32)]
+        | None
+    ) = None
+    workbench_funds: Annotated[
+        dict[
+            Annotated[str, Field(max_length=32)], Annotated[str, Field(max_length=120)]
+        ],
+        Field(max_length=128),
+    ] = Field(default_factory=dict)
+    current_holdings: Annotated[
+        dict[
+            Annotated[str, Field(max_length=32)], Annotated[float, Field(ge=0, le=1e12)]
+        ],
+        Field(max_length=128),
+    ] = Field(default_factory=dict)
+    current_cash: float = Field(default=0.0, ge=0, le=1e12)
     target_has_risk_free: bool = False
     use_ai: bool = False
     provider: Literal["gemini", "openai"] = "gemini"

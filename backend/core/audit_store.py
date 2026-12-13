@@ -253,7 +253,7 @@ def read_decision_history(limit=5, decision_hashes=()):
                json_extract(result_json,'$.execution_plan.transaction_fees') AS transaction_fees,
                json_extract(result_json,'$.execution_plan.cash_after') AS cash_after,
                json_extract(result_json,'$.execution_plan.pending_sale_proceeds') AS pending_after
-               FROM decisions {where} ORDER BY created_at DESC, decision_hash DESC LIMIT ?""",
+               FROM decisions {where} ORDER BY julianday(created_at) DESC, created_at DESC, decision_hash DESC LIMIT ?""",
             (*decision_hashes, limit),
         )
         output = []
@@ -301,28 +301,28 @@ def read_previous_decision_hash(
         if conn is None:
             return None
         current = conn.execute(
-            "SELECT created_at FROM decisions WHERE decision_hash = ?",
+            "SELECT created_at, julianday(created_at) FROM decisions WHERE decision_hash = ?",
             (current_decision_hash,),
         ).fetchone()
-        if current is not None:
-            row = conn.execute(
-                """SELECT decision_hash FROM decisions
-                   WHERE decision_hash != ?
-                     AND (created_at < ? OR (created_at = ? AND decision_hash < ?))
-                   ORDER BY created_at DESC, decision_hash DESC LIMIT 1""",
-                (
-                    current_decision_hash,
-                    current[0],
-                    current[0],
-                    current_decision_hash,
-                ),
-            ).fetchone()
-            if row is not None:
-                return str(row[0])
-        fallback = conn.execute(
+        if current is None:
+            return None
+        row = conn.execute(
             """SELECT decision_hash FROM decisions
                WHERE decision_hash != ?
-               ORDER BY created_at DESC, decision_hash DESC LIMIT 1""",
-            (current_decision_hash,),
+                 AND (
+                     julianday(created_at) < ?
+                     OR (julianday(created_at) = ? AND created_at < ?)
+                     OR (julianday(created_at) = ? AND created_at = ? AND decision_hash < ?)
+                 )
+               ORDER BY julianday(created_at) DESC, created_at DESC, decision_hash DESC LIMIT 1""",
+            (
+                current_decision_hash,
+                current[1],
+                current[1],
+                current[0],
+                current[1],
+                current[0],
+                current_decision_hash,
+            ),
         ).fetchone()
-        return str(fallback[0]) if fallback is not None else None
+        return str(row[0]) if row is not None else None

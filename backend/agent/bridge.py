@@ -30,6 +30,22 @@ __all__ = [
 ]
 
 
+def trim_history(history: list[dict], limit: int = MAX_HISTORY_MESSAGES) -> list[dict]:
+    """Keep at most `limit` messages while always starting on a complete user turn."""
+    if len(history) <= limit:
+        return list(history)
+    start = len(history) - limit
+    while start < len(history) and history[start].get("role") != "user":
+        start += 1
+    if start < len(history):
+        return list(history[start:])
+    # Fallback: keep the latest user turn even if a single turn exceeds `limit`.
+    for idx in range(len(history) - 1, -1, -1):
+        if history[idx].get("role") == "user":
+            return list(history[idx:])
+    return []
+
+
 class LocalAgentRuntime:
     """Self-contained local tool-calling runtime backed by any stateless LLM adapter."""
 
@@ -172,7 +188,9 @@ class LocalAgentRuntime:
 
                     working_history.append(step.assistant_record)
                     if not step.tool_calls:
-                        session.history = working_history[-MAX_HISTORY_MESSAGES:]
+                        session.history = trim_history(
+                            working_history, MAX_HISTORY_MESSAGES
+                        )
                         session.finish(turn, "completed")
                         return
 
@@ -185,8 +203,8 @@ class LocalAgentRuntime:
                         if turn.cancel_requested:
                             session.finish(turn, "cancelled")
                             return
-                        key = (action.turn_id, action.call_id)
                         call = await self._run_tool(turn, action)
+                        key = (f"step_{step_index}", call.tool_id)
                         turn.tool_calls[key] = call
                         outcome = call.outcome
                         payload = (
@@ -198,6 +216,7 @@ class LocalAgentRuntime:
                             {
                                 "role": "tool",
                                 "call_id": call.call_id,
+                                "upstream_id": getattr(action, "upstream_id", None),
                                 "name": call.tool,
                                 "content": encode_json(payload),
                             }

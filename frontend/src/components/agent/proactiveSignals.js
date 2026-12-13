@@ -52,7 +52,15 @@ export function extractWorkbenchSignalCodes(state) {
         push('duplicate_exposure_warning');
     }
     const hw = analysis?.history_window;
-    if (hw && (hw.is_short_window || hw.warning_level === 'warning' || (Array.isArray(hw.short_funds) && hw.short_funds.length > 0))) {
+    if (
+        hw && (
+            hw.needs_attention
+            || hw.is_truncated
+            || hw.short_sample_level === 'warning'
+            || hw.short_sample_level === 'critical'
+            || (Array.isArray(hw.limiting_funds) && hw.limiting_funds.length > 0)
+        )
+    ) {
         push('history_window_short');
     }
     return codes.slice(0, 12);

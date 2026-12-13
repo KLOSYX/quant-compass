@@ -41,7 +41,7 @@ export function targetProblem(point, fundCodes, substitutes, t) {
     return '';
 }
 
-function formatErrorDetail(detail, status) {
+export function formatErrorDetail(detail, status) {
     if (typeof detail === 'string' && detail) return detail;
     if (Array.isArray(detail) && detail.length > 0) {
         return detail.map(item => (typeof item === 'string' ? item : item?.msg || JSON.stringify(item))).join('; ');

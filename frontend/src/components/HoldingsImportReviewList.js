@@ -7,17 +7,21 @@ const money = value => Number.isFinite(value) ? `¥${Number(value).toFixed(2)}` 
 function CandidatePicker({ item, onPickCode, t }) {
     const [query, setQuery] = useState('');
     const [results, setResults] = useState(null);
+    const [searchError, setSearchError] = useState(false);
     const [searching, setSearching] = useState(false);
 
     const runSearch = async () => {
         const trimmed = query.trim();
         if (!trimmed) return;
         setSearching(true);
+        setSearchError(false);
         try {
             const resp = await fetch(`/api/holdings/search_funds?q=${encodeURIComponent(trimmed)}&limit=8`);
+            if (!resp.ok) throw new Error();
             const data = await resp.json();
             setResults(Array.isArray(data.items) ? data.items : []);
         } catch {
+            setSearchError(true);
             setResults([]);
         } finally {
             setSearching(false);
@@ -62,7 +66,9 @@ function CandidatePicker({ item, onPickCode, t }) {
             </div>
             {results !== null && (
                 <div className="import-search-results">
-                    {results.length === 0 ? (
+                    {searchError ? (
+                        <span className="field-help">{t('import_parse_error')}</span>
+                    ) : results.length === 0 ? (
                         <span className="field-help">{t('import_search_empty')}</span>
                     ) : results.map(hit => (
                         <button
@@ -97,7 +103,7 @@ export default function HoldingsImportReviewList({
         <div className="import-review-list">
             {items.map(item => {
                 const isFund = item.bucket === 'fund';
-                const unresolved = item.included && isFund && !item.selectedCode;
+                const unresolved = Boolean(item.effectiveIncluded) && isFund && !item.selectedCode;
                 const inPool = Boolean(item.selectedCode && fundCodes.includes(item.selectedCode));
                 const showPicker = isFund && (!item.selectedCode || editingGroupId === item.group_id);
                 const warningKey = item.warning ? `import_warn_${item.warning}` : null;
@@ -106,7 +112,7 @@ export default function HoldingsImportReviewList({
                 return (
                     <article
                         key={item.group_id}
-                        className={`import-review-card${unresolved ? ' is-review' : ''}${!item.included ? ' is-excluded' : ''}`}
+                        className={`import-review-card${unresolved ? ' is-review' : ''}${!item.effectiveIncluded ? ' is-excluded' : ''}`}
                     >
                         <div className="import-card-top">
                             <label className="import-check-wrap">

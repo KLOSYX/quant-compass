@@ -25,9 +25,11 @@ export function buildHoldingsImportUpdate(currentState, importPlan) {
     const nextFundInvestmentLimits = { ...fundInvestmentLimits };
     const addedCodes = [];
 
+    const importedCodes = new Set();
     for (const entry of importPlan.fundEntries || []) {
         const code = String(entry.code || '').trim();
         if (!code || code === 'Cash' || code === 'PendingCash') continue;
+        importedCodes.add(code);
         nextInitialHoldings[code] = toMoneyString(entry.amount);
         if (entry.name) {
             nextFundNames[code] = entry.name;
@@ -45,11 +47,12 @@ export function buildHoldingsImportUpdate(currentState, importPlan) {
     }
 
     if (Number.isFinite(importPlan.riskFreeAmount) && importPlan.riskFreeAmount >= 0) {
+        importedCodes.add('RiskFree');
         nextInitialHoldings.RiskFree = toMoneyString(importPlan.riskFreeAmount);
     }
 
     for (const [code, decision] of Object.entries(importPlan.unmatchedDecisions || {})) {
-        if (decision === 'zero') {
+        if (decision === 'zero' && !importedCodes.has(code)) {
             nextInitialHoldings[code] = '0';
         }
     }
@@ -87,6 +90,7 @@ export function commitHoldingsImport(state, setters, importPlan) {
         localStorage.setItem('fundAssetCategories', JSON.stringify(next.nextFundAssetCategories));
         localStorage.setItem('fundFees', JSON.stringify(next.nextFundFees));
         localStorage.setItem('fundInvestmentLimits', JSON.stringify(next.nextFundInvestmentLimits));
+        setters.setAnalysisResult?.(null);
     }
     if (next.nextFundNames !== state.fundNames) {
         setters.setFundNames(next.nextFundNames);

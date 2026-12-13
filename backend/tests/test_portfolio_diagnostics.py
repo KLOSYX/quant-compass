@@ -128,8 +128,18 @@ def test_diagnostics_tool_is_strictly_read_only_and_enriches_reconciliation(
 
     assert recon.status == "ok", recon.error
     assert recon.model_data["asset_names"]["Z"] == "Fund Z"
-    assert "current_holding" not in str(recon.model_data)
-    assert "current_holding" not in str(diag.model_data)
+    recon_wire = str(recon.model_data)
+    diag_wire = str(diag.model_data)
+    assert "current_holding" not in recon_wire
+    assert "current_holding" not in diag_wire
+    # Privacy regression: exact per-asset weights must never be sent to cloud model
+    for forbidden in (
+        "executable_weight",
+        "projected_weight",
+        "combined_projected_weight",
+        "projected_exposure",
+    ):
+        assert f"'{forbidden}'" not in diag_wire
 
 
 def test_cross_month_drift_narrowed_widened_and_hidden_risks(monkeypatch, tmp_path):
@@ -219,6 +229,30 @@ def test_cross_month_drift_narrowed_widened_and_hidden_risks(monkeypatch, tmp_pa
     assert diag3.status == "ok", diag3.error
     assert diag3.data["drift_vs_previous"]["same_target_weights"] is False
     assert diag3.data["top_hidden_risk"]["kind"] == "cash_reserve_shortfall"
+
+    # Earliest plan (first_result) MUST NOT compare against newer future plans (second/third)
+    ctx1 = _context_for(first_result, base_payload)
+    diag1 = execute_bounded(DIAGNOSTICS_TOOL, ctx1, {})
+    assert diag1.status == "ok", diag1.error
+    assert diag1.data["drift_vs_previous"]["status"] == "no_previous_plan"
+    assert diag1.data["drift_vs_previous"]["previous_decision_hash"] is None
+
+
+def test_extract_recorded_drift_handles_malformed_and_non_finite_json():
+    from core.portfolio_diagnostics import extract_recorded_drift
+
+    for bad_in, bad_out in (
+        ("null", "null"),
+        ("[]", "{}"),
+        ("{}", '{"execution_plan":{"funds":{"A":{"current_holding":NaN}}}}'),
+    ):
+        res = extract_recorded_drift(bad_in, bad_out)
+        assert res == {
+            "l1_weight_drift_after": None,
+            "max_abs_weight_drift_after": None,
+            "target_reached": None,
+            "unspent_amount": None,
+        }
 
 
 def test_context_header_is_sanitized_and_includes_signals(common_recommendation):

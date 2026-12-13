@@ -1735,13 +1735,20 @@
           },
           "current_cash": {
             "default": 0.0,
+            "maximum": 1000000000000.0,
             "minimum": 0.0,
             "title": "Current Cash",
             "type": "number"
           },
           "current_holdings": {
             "additionalProperties": {
+              "maximum": 1000000000000.0,
+              "minimum": 0.0,
               "type": "number"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 32
             },
             "title": "Current Holdings",
             "type": "object"
@@ -1767,6 +1774,7 @@
           "selected_month": {
             "anyOf": [
               {
+                "maxLength": 32,
                 "type": "string"
               },
               {
@@ -1779,8 +1787,10 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 40,
                   "type": "string"
                 },
+                "maxItems": 32,
                 "type": "array"
               },
               {
@@ -1801,7 +1811,12 @@
           },
           "workbench_funds": {
             "additionalProperties": {
+              "maxLength": 120,
               "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 32
             },
             "title": "Workbench Funds",
             "type": "object"

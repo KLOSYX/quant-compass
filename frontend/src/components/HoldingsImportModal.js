@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, FileSpreadsheet, Sparkles, Upload, X } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
+import { formatErrorDetail } from '../hooks/workbenchHelpers';
 import HoldingsImportReviewList from './HoldingsImportReviewList';
 import '../styles/importModal.css';
 
@@ -56,7 +57,18 @@ export default function HoldingsImportModal({
     const closeRef = useRef(null);
 
     useEffect(() => {
-        if (!open) return undefined;
+        if (!open) {
+            setTab('csv');
+            setRawContent('');
+            setFileName('');
+            setError('');
+            setParsed(null);
+            setItems([]);
+            setSelectedRoles([]);
+            setUnmatchedDecisions({});
+            setApplyCash(true);
+            return undefined;
+        }
         closeRef.current?.focus();
         const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } };
         document.addEventListener('keydown', onKey);
@@ -99,9 +111,9 @@ export default function HoldingsImportModal({
                     cloud_consent: useAi
                 })
             });
-            const data = await response.json();
+            const data = await response.json().catch(() => null);
             if (!response.ok) {
-                throw new Error(data.detail || t('import_parse_error'));
+                throw new Error(formatErrorDetail(data?.detail, response.status) || t('import_parse_error'));
             }
             setParsed(data);
             setItems(hydrateDraftItems(data.grouped_items, fundCodes));
@@ -134,23 +146,40 @@ export default function HoldingsImportModal({
                 ...row,
                 roleAllowed: !row.role || roleSet.size === 0 || roleSet.has(row.role)
             }));
+            const activeSourceRows = rowsWithRole.filter(row => row.roleAllowed && row.included);
+            const hasActiveRows = activeSourceRows.length > 0;
             const computedAmount = Number(
-                rowsWithRole
-                    .filter(row => row.roleAllowed && row.included)
+                activeSourceRows
                     .reduce((sum, row) => sum + Number(row.amount || 0), 0)
                     .toFixed(2)
             );
-            return { ...item, source_rows: rowsWithRole, computedAmount };
+            const effectiveIncluded = Boolean(item.included && item.bucket !== 'exclude' && hasActiveRows);
+            return { ...item, source_rows: rowsWithRole, hasActiveRows, effectiveIncluded, computedAmount };
         })
     ), [items, roleSet]);
 
     const activeItems = computedItems.filter(item => item.bucket !== 'exclude');
     const excludedItems = computedItems.filter(item => item.bucket === 'exclude');
 
+    const resolvedImportCodes = useMemo(() => {
+        const set = new Set();
+        for (const item of computedItems) {
+            if (!item.effectiveIncluded) continue;
+            if (item.bucket === 'fund' && item.selectedCode) set.add(item.selectedCode);
+            if (item.bucket === 'risk_free') set.add('RiskFree');
+        }
+        return set;
+    }, [computedItems]);
+
+    const visibleUnmatched = useMemo(() => (
+        (parsed?.unmatched_existing_holdings || []).filter(row => !resolvedImportCodes.has(row.code))
+    ), [parsed, resolvedImportCodes]);
+
     const totals = useMemo(() => {
         let fundTotal = 0, riskFreeTotal = 0, cashTotal = 0, needsReview = 0, newPoolAdds = 0;
+        let hasActiveCash = false;
         for (const item of computedItems) {
-            if (!item.included) continue;
+            if (!item.effectiveIncluded) continue;
             if (item.bucket === 'fund') {
                 fundTotal += item.computedAmount;
                 if (!item.selectedCode) needsReview += 1;
@@ -159,28 +188,39 @@ export default function HoldingsImportModal({
                 riskFreeTotal += item.computedAmount;
             } else if (item.bucket === 'cash') {
                 cashTotal += item.computedAmount;
+                hasActiveCash = true;
             }
         }
         return {
             fundTotal: Number(fundTotal.toFixed(2)),
             riskFreeTotal: Number(riskFreeTotal.toFixed(2)),
             cashTotal: Number(cashTotal.toFixed(2)),
+            hasActiveCash,
             needsReview,
             newPoolAdds
         };
     }, [computedItems, fundCodes]);
 
-    const toggleItem = groupId => setItems(prev => prev.map(item => (
-        item.group_id === groupId ? { ...item, included: !item.included } : item
-    )));
+    const toggleItem = groupId => setItems(prev => prev.map(item => {
+        if (item.group_id !== groupId) return item;
+        const nextIncluded = !item.included;
+        if (nextIncluded && item.bucket === 'exclude') {
+            return { ...item, included: true, bucket: 'fund', selectedCode: null, selectedName: null };
+        }
+        return { ...item, included: nextIncluded };
+    }));
 
     const changeBucket = (groupId, nextBucket) => setItems(prev => prev.map(item => {
         if (item.group_id !== groupId) return item;
         const included = nextBucket !== 'exclude';
+        const hasRealFund = item.matched_code && !['Cash', 'RiskFree'].includes(item.matched_code);
         const selectedCode = nextBucket === 'cash' ? 'Cash'
             : nextBucket === 'risk_free' ? 'RiskFree'
-                : (item.matched_code && !['Cash', 'RiskFree'].includes(item.matched_code) ? item.matched_code : null);
-        return { ...item, bucket: nextBucket, included, selectedCode };
+                : (nextBucket === 'fund' && hasRealFund ? item.matched_code : null);
+        const selectedName = nextBucket === 'cash' ? 'Cash'
+            : nextBucket === 'risk_free' ? 'RiskFree'
+                : (nextBucket === 'fund' && hasRealFund ? item.matched_name : null);
+        return { ...item, bucket: nextBucket, included, selectedCode, selectedName };
     }));
 
     const pickCandidate = (groupId, cand) => setItems(prev => prev.map(item => (
@@ -219,7 +259,7 @@ export default function HoldingsImportModal({
         let hasCash = false;
 
         for (const item of computedItems) {
-            if (!item.included) continue;
+            if (!item.effectiveIncluded) continue;
             if (item.bucket === 'fund' && item.selectedCode) {
                 const prev = byCode.get(item.selectedCode);
                 if (prev) {
@@ -241,12 +281,16 @@ export default function HoldingsImportModal({
             }
         }
 
+        const activeUnmatchedDecisions = Object.fromEntries(
+            visibleUnmatched.map(row => [row.code, unmatchedDecisions[row.code] || 'keep'])
+        );
+
         onConfirmImport({
             fundEntries: [...byCode.values()],
             riskFreeAmount,
             cashAmount: totals.cashTotal,
-            applyCash: applyCash && hasCash,
-            unmatchedDecisions
+            applyCash: applyCash && hasCash && totals.cashTotal > 0,
+            unmatchedDecisions: activeUnmatchedDecisions
         });
         onClose();
     };
@@ -442,12 +486,12 @@ export default function HoldingsImportModal({
                                 </details>
                             )}
 
-                            {parsed.unmatched_existing_holdings?.length > 0 && (
+                            {visibleUnmatched.length > 0 && (
                                 <div className="import-unmatched-box">
                                     <h4>{t('import_unmatched_title')}</h4>
                                     <p className="field-help">{t('import_unmatched_desc')}</p>
                                     <ul>
-                                        {parsed.unmatched_existing_holdings.map(row => (
+                                        {visibleUnmatched.map(row => (
                                             <li key={row.code}>
                                                 <span><strong>{row.name}</strong> <span className="asset-code">{row.code}</span></span>
                                                 <div className="import-unmatched-radios">
@@ -482,7 +526,7 @@ export default function HoldingsImportModal({
                                 </div>
                             )}
 
-                            {totals.cashTotal > 0 && (
+                            {totals.hasActiveCash && totals.cashTotal > 0 && (
                                 <label className="checkbox-label import-cash-toggle">
                                     <input type="checkbox" checked={applyCash} onChange={e => setApplyCash(e.target.checked)} />
                                     <span>{t('import_update_cash_toggle').replace('{amount}', money(totals.cashTotal))}</span>

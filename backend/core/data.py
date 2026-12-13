@@ -1,6 +1,7 @@
 from dataclasses import replace
 import math
 import re
+import threading
 import time
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
@@ -25,6 +26,7 @@ from core.market_data import (
 from core.nav_reconciliation import reconcile_open_fund_actions
 
 FUND_LIST_CACHE = None
+_FUND_LIST_LOCK = threading.Lock()
 MONEY_FUND_NAV_CACHE = {}
 MONEY_FUND_NAV_CACHE_TTL_SECONDS = 6 * 60 * 60
 OPEN_FUND_NAV_CACHE = {}
@@ -48,18 +50,22 @@ class _FundDataSchemaError(ValueError):
 
 def _get_fund_list() -> pd.DataFrame:
     global FUND_LIST_CACHE
-    if FUND_LIST_CACHE is None:
-        try:
-            print("Initializing fund list cache...")
-            FUND_LIST_CACHE = ak.fund_name_em().drop_duplicates(
-                subset=["基金代码"], keep="first"
-            )
-            FUND_LIST_CACHE.set_index("基金代码", inplace=True)
-            print("Fund list cache initialized.")
-        except Exception as e:
-            raise FundListUnavailableError(
-                f"Failed to initialize fund list cache: {e}"
-            ) from e
+    if FUND_LIST_CACHE is not None:
+        return FUND_LIST_CACHE
+    with _FUND_LIST_LOCK:
+        if FUND_LIST_CACHE is None:
+            try:
+                print("Initializing fund list cache...")
+                frame = ak.fund_name_em().drop_duplicates(
+                    subset=["基金代码"], keep="first"
+                )
+                frame = frame.set_index("基金代码")
+                FUND_LIST_CACHE = frame
+                print("Fund list cache initialized.")
+            except Exception as e:
+                raise FundListUnavailableError(
+                    f"Failed to initialize fund list cache: {e}"
+                ) from e
     return FUND_LIST_CACHE
 
 

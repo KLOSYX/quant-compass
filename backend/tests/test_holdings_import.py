@@ -258,7 +258,149 @@ def test_holdings_import_http_routes_and_origin_guard(monkeypatch):
         )
         assert unstructured.status_code == 422
 
-        # Catalog search endpoint returns verified matches
+        # Catalog search endpoint returns verified matches with no-store header
         search = client.get("/api/holdings/search_funds", params={"q": "002611"})
         assert search.status_code == 200
+        assert search.headers.get("cache-control") == "no-store"
         assert search.json()["items"][0]["code"] == "002611"
+        assert resp.headers.get("cache-control") == "no-store"
+
+        # Non-JSON content type rejected before parsing
+        bad_ct = client.post(
+            "/api/holdings/parse_import",
+            content="raw text",
+            headers={"content-type": "text/plain"},
+        )
+        assert bad_ct.status_code == 415
+
+        # NaN JSON rejected before Pydantic
+        nan_body = client.post(
+            "/api/holdings/parse_import",
+            content='{"input_mode":"csv","content":"a,2026年11月\\nx,1","current_cash":NaN}',
+            headers={"content-type": "application/json"},
+        )
+        assert nan_body.status_code == 400
+
+
+def test_csv_trailing_commas_english_headers_money_market_and_placeholder_workbench():
+    csv_edge = (
+        "Asset Category,Asset Name,2026年11月\n"
+        "基金,广发全球精选股票(QDII)A,12000.00,trailing_extra\n"
+        "基金,南方天天利货币B,5000.00\n"
+        "基金,易方达现金增利货币A,3000.00\n"
+    )
+    parsed = parse_asset_ledger_csv(csv_edge)
+    assert len(parsed["rows"]) == 3
+    matched = match_and_aggregate_rows(
+        parsed["rows"],
+        # Placeholder name equal to code must NOT overwrite official catalog name
+        workbench_funds={"270023": "270023"},
+        catalog_funds=MOCK_CATALOG,
+        current_holdings={},
+        current_cash=0.0,
+        target_has_risk_free=True,
+    )
+    by_code = {
+        i["matched_code"]: i for i in matched["grouped_items"] if i["matched_code"]
+    }
+    assert by_code["270023"]["total_amount"] == 12000.0
+    assert by_code["270023"]["in_workbench"] is True
+    assert by_code["RiskFree"]["total_amount"] == 8000.0
+
+    # Offline catalog with single A-class fund in workbench must still flag missing share class
+    offline = match_and_aggregate_rows(
+        [
+            {
+                "row_id": "r1",
+                "raw_name": "大成纳斯达克100ETF联接",
+                "category": "基金",
+                "channel": "",
+                "role": "",
+                "amount": 5000.0,
+                "updated_at": "",
+            }
+        ],
+        workbench_funds={"000834": "大成纳斯达克100ETF联接(QDII)A"},
+        catalog_funds={},
+        current_holdings={},
+        current_cash=0.0,
+    )
+    assert offline["grouped_items"][0]["status"] == "needs_review"
+    assert offline["grouped_items"][0]["warning"] == "ambiguous_share_class"
+
+
+def test_ask_json_real_paths_for_gemini_and_openai_and_rejects_booleans_and_nan(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+    from agent import holdings_import_ai
+    from agent.config import AgentConfig
+
+    class FakeGenaiClient:
+        def __init__(self, **kwargs):
+            self.aio = SimpleNamespace(
+                models=SimpleNamespace(generate_content=self._gen),
+                aclose=self._aclose,
+            )
+
+        async def _gen(self, **kwargs):
+            return SimpleNamespace(
+                text='{"rows":[{"raw_name":"博时黄金ETF联接C","amount":5000},{"raw_name":"bad_bool","amount":true}]}'
+            )
+
+        async def _aclose(self):
+            return None
+
+        def close(self):
+            return None
+
+    class FakeOpenAIClient:
+        def __init__(self):
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self._create)
+            )
+
+        async def _create(self, **kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content='{"rows":[{"raw_name":"广发全球精选股票(QDII)A","amount":8888}]}'
+                        )
+                    )
+                ]
+            )
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(holdings_import_ai.genai, "Client", FakeGenaiClient)
+    monkeypatch.setattr(
+        AgentConfig,
+        "from_environment",
+        classmethod(lambda cls, provider="gemini": AgentConfig(model="m", api_key="k")),
+    )
+    monkeypatch.setattr(AgentConfig, "client", lambda self: FakeOpenAIClient())
+
+    gm_rows, gm_status = asyncio.run(
+        extract_rows_from_text("some text", provider="gemini")
+    )
+    assert gm_status == "applied"
+    assert len(gm_rows) == 1 and gm_rows[0]["raw_name"] == "博时黄金ETF联接C"
+
+    oa_rows, oa_status = asyncio.run(
+        extract_rows_from_text("some text", provider="openai")
+    )
+    assert oa_status == "applied"
+    assert len(oa_rows) == 1 and oa_rows[0]["amount"] == 8888.0
+
+    # Non-finite JSON constant in AI reply falls back cleanly
+    async def bad_nan_caller(s, u):
+        return holdings_import_ai._parse_json_payload(
+            '{"rows":[{"raw_name":"X","amount":NaN}]}'
+        )
+
+    nan_rows, nan_status = asyncio.run(
+        extract_rows_from_text("x", caller=bad_nan_caller)
+    )
+    assert nan_rows == [] and nan_status == "failed_fallback"

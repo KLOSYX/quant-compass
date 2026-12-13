@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from difflib import SequenceMatcher
 from typing import Any, Mapping, Sequence
@@ -30,23 +31,72 @@ def _has_share_class(norm_name: str) -> bool:
     return bool(_SHARE_CLASS.search(norm_name))
 
 
+_CATALOG_CACHE: dict[str, Any] = {"source_id": None, "size": 0, "entries": None}
+
+
+def _is_placeholder_name(code: str, name: str | None) -> bool:
+    text = str(name or "").strip()
+    return not text or text == code or "(名称未找到)" in text
+
+
+def _normalized_catalog_base(
+    catalog_funds: Mapping[str, str],
+) -> list[tuple[str, str, str]]:
+    src_id = id(catalog_funds)
+    size = len(catalog_funds)
+    if (
+        _CATALOG_CACHE["source_id"] == src_id
+        and _CATALOG_CACHE["size"] == size
+        and _CATALOG_CACHE["entries"] is not None
+    ):
+        return _CATALOG_CACHE["entries"]
+    built = [
+        (code, str(name), normalize_asset_name(name))
+        for code, name in catalog_funds.items()
+        if code and name and code not in {"Cash", "PendingCash", "RiskFree"}
+    ]
+    _CATALOG_CACHE["source_id"] = src_id
+    _CATALOG_CACHE["size"] = size
+    _CATALOG_CACHE["entries"] = built
+    return built
+
+
 def _build_catalog_index(
     workbench_funds: Mapping[str, str],
     catalog_funds: Mapping[str, str],
 ) -> tuple[dict[str, str], dict[str, list[str]], list[tuple[str, str, str, bool]]]:
-    merged: dict[str, str] = {
-        **catalog_funds,
-        **{k: v for k, v in workbench_funds.items() if v},
+    wb_codes = {
+        code
+        for code in workbench_funds
+        if code and code not in {"Cash", "PendingCash", "RiskFree"}
     }
+    merged: dict[str, str] = {}
     by_norm: dict[str, list[str]] = {}
     entries: list[tuple[str, str, str, bool]] = []
-    for code, name in merged.items():
-        if not code or code in {"Cash", "PendingCash", "RiskFree"}:
+
+    for code, name, norm in _normalized_catalog_base(catalog_funds):
+        in_wb = code in wb_codes
+        wb_name = workbench_funds.get(code)
+        effective_name = (
+            str(wb_name) if in_wb and not _is_placeholder_name(code, wb_name) else name
+        )
+        effective_norm = (
+            normalize_asset_name(effective_name) if effective_name != name else norm
+        )
+        merged[code] = effective_name
+        by_norm.setdefault(effective_norm, []).append(code)
+        if effective_norm != norm:
+            by_norm.setdefault(norm, []).append(code)
+        entries.append((code, effective_name, effective_norm, in_wb))
+
+    for code in wb_codes:
+        if code in merged:
             continue
-        norm = normalize_asset_name(name)
-        in_wb = code in workbench_funds
+        wb_name = str(workbench_funds.get(code) or code)
+        norm = normalize_asset_name(wb_name)
+        merged[code] = wb_name
         by_norm.setdefault(norm, []).append(code)
-        entries.append((code, str(name), norm, in_wb))
+        entries.append((code, wb_name, norm, True))
     return merged, by_norm, entries
 
 
@@ -171,13 +221,14 @@ def _match_fund_row(
             "candidates": [],
         }
 
-    if not _has_share_class(norm) and len(candidates) >= 2:
+    if not _has_share_class(norm):
         top_classes = {
             _SHARE_CLASS.search(normalize_asset_name(c["name"])).group(1)
             for c in candidates[:3]
             if _SHARE_CLASS.search(normalize_asset_name(c["name"]))
         }
-        if len(top_classes) >= 2:
+        top_norm = normalize_asset_name(candidates[0]["name"])
+        if len(top_classes) >= 2 or (top_classes and top_norm != norm):
             return {
                 "status": "needs_review",
                 "matched_code": None,
@@ -234,18 +285,31 @@ def match_and_aggregate_rows(
             preferred_codes.update(by_norm[norm])
 
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    match_cache: dict[str, dict[str, Any]] = {}
     for row in active_rows:
         raw_name = str(row.get("raw_name") or "").strip()
         category = str(row.get("category") or "").strip()
-        amount = round(float(row.get("amount") or 0.0), 2)
+        raw_amt = row.get("amount") or 0.0
+        if (
+            isinstance(raw_amt, bool)
+            or not isinstance(raw_amt, (int, float))
+            or not math.isfinite(raw_amt)
+            or raw_amt < 0
+            or raw_amt > 1e12
+        ):
+            continue
+        amount = round(float(raw_amt), 2)
         bucket, reason = default_bucket(
             raw_name, category, amount, target_has_risk_free=target_has_risk_free
         )
 
         if bucket == "fund":
-            match = _match_fund_row(
-                raw_name, merged, by_norm, entries, workbench_funds, preferred_codes
-            )
+            match = match_cache.get(raw_name)
+            if match is None:
+                match = _match_fund_row(
+                    raw_name, merged, by_norm, entries, workbench_funds, preferred_codes
+                )
+                match_cache[raw_name] = match
             key_id = (
                 match["matched_code"]
                 if match["matched_code"]

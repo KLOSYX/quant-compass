@@ -267,7 +267,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
 
     const handleApplyHoldingsImport = importPlan => commitHoldingsImport(
         { fundCodes, fundNames, fundAssetCategories, fundFees, fundInvestmentLimits, initialHoldings, currentCash },
-        { setInitialHoldings, setCurrentCash, setFundCodes, setFundNames, setFundAssetCategories, setFundFees, setFundInvestmentLimits, setStrategyResult, setRecommendationResult },
+        { setInitialHoldings, setCurrentCash, setFundCodes, setFundNames, setFundAssetCategories, setFundFees, setFundInvestmentLimits, setAnalysisResult, setStrategyResult, setRecommendationResult },
         importPlan
     );
 

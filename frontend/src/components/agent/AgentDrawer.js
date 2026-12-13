@@ -60,7 +60,11 @@ export default function AgentDrawer({
     );
     const { signals } = deriveProactiveSignals(workbench, t);
     const label = key => t('agent_' + key);
-    const close = useCallback(() => { setOpen(false); trigger.current?.focus(); }, []);
+    const close = useCallback(() => {
+        setDeferredTrigger(null);
+        setOpen(false);
+        trigger.current?.focus();
+    }, []);
 
     const toggleWide = () => {
         setWide(prev => {
@@ -153,6 +157,10 @@ export default function AgentDrawer({
 
     useEffect(() => {
         if (!deferredTrigger || !open || !status || status.error) return;
+        if (deferredTrigger.kind === 'cio_brief' && baseContext.plan.status !== 'current') {
+            setDeferredTrigger(null);
+            return;
+        }
         if (deferredTrigger.reuseIfPresent && deferredTrigger.kind === 'cio_brief'
             && conversation.latestBriefHash
             && conversation.latestBriefHash === baseContext.plan.decision_hash) {
@@ -163,7 +171,7 @@ export default function AgentDrawer({
         const action = deferredTrigger;
         setDeferredTrigger(null);
         dispatchAction(action);
-    }, [deferredTrigger, open, status, readyToSend, baseContext.plan.decision_hash, conversation.latestBriefHash, dispatchAction]);
+    }, [deferredTrigger, open, status, readyToSend, baseContext.plan.status, baseContext.plan.decision_hash, conversation.latestBriefHash, dispatchAction]);
 
     function submit(event) {
         if (event) event.preventDefault();

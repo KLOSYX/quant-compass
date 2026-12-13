@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
 from agent.holdings_import_ai import (
     disambiguate_ambiguous_groups,
@@ -25,7 +28,67 @@ from core.holdings_import import (
 )
 
 IMPORT_BODY_LIMIT = 256 * 1024
-router = APIRouter(prefix="/holdings")
+
+
+def _reject_non_finite(_token: str):
+    raise ValueError("Invalid JSON number")
+
+
+class LocalImportRoute(APIRoute):
+    """Enforce localhost origin, JSON content type, and 256 KiB streaming cap before parsing."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def run(request: Request):
+            origin = request.headers.get("origin")
+            if origin is not None and not _allowed_origin(request, origin):
+                return JSONResponse(
+                    {"detail": "This origin is outside the local workbench."},
+                    status_code=403,
+                    headers={"Cache-Control": "no-store"},
+                )
+            if request.method == "POST":
+                ctype = (
+                    request.headers.get("content-type", "")
+                    .split(";")[0]
+                    .strip()
+                    .lower()
+                )
+                if ctype != "application/json":
+                    return JSONResponse(
+                        {"detail": "Use application/json."},
+                        status_code=415,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                raw = bytearray()
+                async for chunk in request.stream():
+                    if len(raw) + len(chunk) > IMPORT_BODY_LIMIT:
+                        return JSONResponse(
+                            {"detail": "The import payload exceeds 256 KiB."},
+                            status_code=413,
+                            headers={"Cache-Control": "no-store"},
+                        )
+                    raw.extend(chunk)
+                try:
+                    parsed = json.loads(
+                        raw.decode("utf-8"), parse_constant=_reject_non_finite
+                    )
+                    json.dumps(parsed, ensure_ascii=False, allow_nan=False)
+                except (UnicodeError, ValueError, RecursionError):
+                    return JSONResponse(
+                        {"detail": "Invalid UTF-8 JSON."},
+                        status_code=400,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                request._body = bytes(raw)
+                request._json = parsed
+            return await handler(request)
+
+        return run
+
+
+router = APIRouter(prefix="/holdings", route_class=LocalImportRoute)
 
 
 def _load_catalog_map() -> tuple[dict[str, str], bool]:
@@ -42,22 +105,11 @@ def _load_catalog_map() -> tuple[dict[str, str], bool]:
         return {}, False
 
 
-def _enforce_local_origin(request: Request) -> None:
-    origin = request.headers.get("origin")
-    if origin is not None and not _allowed_origin(request, origin):
-        raise HTTPException(
-            status_code=403, detail="This origin is outside the local workbench."
-        )
-
-
 @router.post("/parse_import", response_model=ParseHoldingsImportResponse)
-async def parse_holdings_import(payload: ParseHoldingsImportRequest, request: Request):
-    _enforce_local_origin(request)
-    if len(payload.content.encode("utf-8")) > IMPORT_BODY_LIMIT:
-        raise HTTPException(
-            status_code=413, detail="The import payload exceeds 256 KiB."
-        )
-
+async def parse_holdings_import(
+    payload: ParseHoldingsImportRequest, response: Response
+):
+    response.headers["Cache-Control"] = "no-store"
     catalog, catalog_available = await asyncio.to_thread(_load_catalog_map)
     ai_status = "not_requested"
     available_months: list[str] = []
@@ -110,7 +162,8 @@ async def parse_holdings_import(payload: ParseHoldingsImportRequest, request: Re
                     detail="AI text extraction could not parse any holdings.",
                 )
 
-    matched = match_and_aggregate_rows(
+    matched = await asyncio.to_thread(
+        match_and_aggregate_rows,
         rows,
         workbench_funds=payload.workbench_funds,
         catalog_funds=catalog,
@@ -145,13 +198,17 @@ async def parse_holdings_import(payload: ParseHoldingsImportRequest, request: Re
 
 @router.get("/search_funds", response_model=FundSearchResponse)
 async def search_funds(
-    request: Request,
+    response: Response,
     q: str = Query(..., min_length=1, max_length=64),
     limit: int = Query(10, ge=1, le=25),
 ):
-    _enforce_local_origin(request)
+    response.headers["Cache-Control"] = "no-store"
     catalog, catalog_available = await asyncio.to_thread(_load_catalog_map)
-    items = search_fund_catalog(
-        q, workbench_funds={}, catalog_funds=catalog, limit=limit
+    items = await asyncio.to_thread(
+        search_fund_catalog,
+        q,
+        workbench_funds={},
+        catalog_funds=catalog,
+        limit=limit,
     )
     return FundSearchResponse(query=q, items=items, catalog_available=catalog_available)

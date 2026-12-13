@@ -31,6 +31,7 @@ class ToolAction:
     name: str
     arguments: Any
     turn_id: str = "local"
+    upstream_id: str | None = None
 
 
 @dataclass
@@ -346,12 +347,16 @@ class GeminiGenerateAdapter:
                         )
                     except ValueError:
                         response_obj = {"result": t_item["content"]}
+                    fn_resp_kwargs: dict[str, Any] = {
+                        "name": t_item["name"],
+                        "response": response_obj,
+                    }
+                    if t_item.get("upstream_id"):
+                        fn_resp_kwargs["id"] = t_item["upstream_id"]
                     resp_parts.append(
                         genai_types.Part(
                             function_response=genai_types.FunctionResponse(
-                                id=t_item["call_id"],
-                                name=t_item["name"],
-                                response=response_obj,
+                                **fn_resp_kwargs
                             )
                         )
                     )
@@ -390,43 +395,54 @@ class GeminiGenerateAdapter:
         call_records: list[dict[str, Any]] = []
         preserved_parts: list[genai_types.Part] = []
 
-        async for chunk in stream:
-            candidates = getattr(chunk, "candidates", None) or []
-            if not candidates:
-                continue
-            content = getattr(candidates[0], "content", None)
-            parts = getattr(content, "parts", None) or []
-            for part in parts:
-                is_thought = bool(getattr(part, "thought", False))
-                part_text = getattr(part, "text", None)
-                fn_call = getattr(part, "function_call", None)
-                if part_text and not is_thought:
-                    text_parts.append(part_text)
-                    on_text(part_text)
-                    preserved_parts.append(part)
-                elif fn_call is not None:
-                    call_id = getattr(fn_call, "id", None) or f"call_{uuid4().hex[:12]}"
-                    args = dict(getattr(fn_call, "args", None) or {})
-                    sig = getattr(part, "thought_signature", None)
-                    actions.append(
-                        ToolAction(
-                            call_id=str(call_id),
-                            name=str(fn_call.name),
-                            arguments=args,
+        try:
+            async for chunk in stream:
+                candidates = getattr(chunk, "candidates", None) or []
+                if not candidates:
+                    continue
+                content = getattr(candidates[0], "content", None)
+                parts = getattr(content, "parts", None) or []
+                for part in parts:
+                    is_thought = bool(getattr(part, "thought", False))
+                    part_text = getattr(part, "text", None)
+                    fn_call = getattr(part, "function_call", None)
+                    if part_text and not is_thought:
+                        text_parts.append(part_text)
+                        on_text(part_text)
+                        preserved_parts.append(part)
+                    elif fn_call is not None:
+                        raw_id = getattr(fn_call, "id", None)
+                        upstream_id = str(raw_id) if raw_id else None
+                        call_id = upstream_id or f"call_{uuid4().hex[:12]}"
+                        args = dict(getattr(fn_call, "args", None) or {})
+                        sig = getattr(part, "thought_signature", None)
+                        actions.append(
+                            ToolAction(
+                                call_id=call_id,
+                                name=str(fn_call.name),
+                                arguments=args,
+                                upstream_id=upstream_id,
+                            )
                         )
-                    )
-                    call_records.append(
-                        {
-                            "call_id": str(call_id),
-                            "name": str(fn_call.name),
-                            "arguments": args,
-                            "raw_arguments": json.dumps(args, ensure_ascii=False),
-                            "thought_signature": sig,
-                        }
-                    )
-                    preserved_parts.append(part)
-                elif is_thought and getattr(part, "thought_signature", None):
-                    preserved_parts.append(part)
+                        call_records.append(
+                            {
+                                "call_id": call_id,
+                                "upstream_id": upstream_id,
+                                "name": str(fn_call.name),
+                                "arguments": args,
+                                "raw_arguments": json.dumps(args, ensure_ascii=False),
+                                "thought_signature": sig,
+                            }
+                        )
+                        preserved_parts.append(part)
+                    elif is_thought and getattr(part, "thought_signature", None):
+                        preserved_parts.append(part)
+        finally:
+            closer = getattr(stream, "aclose", None) or getattr(stream, "close", None)
+            if callable(closer):
+                maybe = closer()
+                if hasattr(maybe, "__await__"):
+                    await maybe
 
         full_text = "".join(text_parts)
         return StepOutcome(

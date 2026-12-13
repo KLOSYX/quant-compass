@@ -95,6 +95,54 @@ test('deriveProactiveSignals detects deterministic anomalies without financial r
     ]));
     expect(signals[0].id).toBe('cash_reserve_shortfall');
     expect(signals[0].severity).toBe('high');
+
+    // Verify real backend build_history_window_summary fields trigger history_window_short
+    const withShortHistory = {
+        ...wb,
+        analysisResult: {
+            history_window: {
+                is_truncated: true,
+                short_sample_level: 'warning',
+                needs_attention: true,
+                limiting_funds: [{ code: 'Z' }]
+            }
+        }
+    };
+    expect(deriveProactiveSignals(withShortHistory, key => key).signalCodes).toContain('history_window_short');
+});
+
+test('closing AgentDrawer clears deferredTrigger so abandoned intent never auto-fires later', async () => {
+    const wb = makePlanWorkbench();
+    global.fetch
+        .mockResolvedValueOnce(asJson({
+            enabled: true,
+            default_provider: null,
+            providers: {
+                gemini: { configured: false, model: null, retention: 'local_session' },
+                openai: { configured: false, model: null, retention: 'local_session' }
+            }
+        }))
+        .mockResolvedValueOnce(asJson({
+            enabled: true,
+            default_provider: 'gemini',
+            providers: {
+                gemini: { configured: true, model: 'gemini-2.5-flash', retention: 'local_session' },
+                openai: { configured: false, model: null, retention: 'local_session' }
+            }
+        }));
+
+    const trigger = buildCioBriefRequest(k => k);
+    render(
+        <LanguageProvider>
+            <AgentDrawer workbench={wb} pendingTrigger={trigger} onTriggerConsumed={jest.fn()} />
+        </LanguageProvider>
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: '关闭助手' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '关闭助手' }));
+    // Reopen drawer later when API is ready — abandoned trigger MUST NOT auto-call /api/agent/chat
+    fireEvent.click(screen.getByRole('button', { name: '工作台助手' }));
+    await waitFor(() => expect(screen.getByText(/gemini-2.5-flash/)).toBeInTheDocument());
+    expect(global.fetch).toHaveBeenCalledTimes(2);
 });
 
 test('parseBriefSections splits 4-section IC brief safely into structured cards', () => {
