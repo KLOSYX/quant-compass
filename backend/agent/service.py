@@ -5,13 +5,17 @@ import hashlib
 import hmac
 import secrets
 from time import monotonic
+from urllib.parse import urlparse
 
 import httpx
 
-from agent.bridge import AgentBridge
+from agent.bridge import LocalAgentRuntime
 from agent.config import AgentConfig
-from agent.gemini_bridge import GeminiBridge
-from agent.gemini_interactions import HOST as GEMINI_HOST, GeminiSession
+from agent.model_adapters import (
+    GEMINI_HOST,
+    GeminiGenerateAdapter,
+    OpenAIChatAdapter,
+)
 from agent.turn import BridgeError, ManagedSession, TERMINAL_STATES
 from agent.tools import encode_json
 
@@ -53,12 +57,14 @@ class AgentService:
                     "AGENT_UNAVAILABLE", "Configure the selected provider first."
                 )
             if provider == "openai":
-                bridge = self.bridge = AgentBridge(
-                    config.client(), config.model, worker_slots=self.worker_slots
+                bridge = self.bridge = LocalAgentRuntime(
+                    OpenAIChatAdapter.from_config(config),
+                    worker_slots=self.worker_slots,
                 )
             else:
-                bridge = self.gemini_bridge = GeminiBridge(
-                    config, worker_slots=self.worker_slots
+                bridge = self.gemini_bridge = LocalAgentRuntime(
+                    GeminiGenerateAdapter.from_config(config),
+                    worker_slots=self.worker_slots,
                 )
             self._owned.append(bridge)
         return bridge
@@ -114,7 +120,7 @@ class AgentService:
             headers = {"x-goog-api-key": config.api_key}
         else:
             base = (config.base_url or "https://api.openai.com/v1").rstrip("/")
-            if config.base_url and not base.endswith("/v1"):
+            if config.base_url and urlparse(base).path in {"", "/"}:
                 base += "/v1"
             url = f"{base}/models/{config.model}"
             headers = {"Authorization": f"Bearer {config.api_key}"}
@@ -217,9 +223,7 @@ class AgentService:
             raise error
         bridge = self.get_bridge(provider)
         if session is None:
-            session = (GeminiSession if provider == "gemini" else ManagedSession)(
-                remote_id=""
-            )
+            session = ManagedSession(provider=provider)
         turn = bridge.start(
             session, payload.request_id, payload.workbench_context, payload.message
         )

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import AgentDrawer from './components/agent/AgentDrawer';
 import HomeLedger from './components/HomeLedger';
 import MonthlyWizard from './components/MonthlyWizard';
@@ -10,32 +10,48 @@ import { useWorkbenchState } from './hooks/useWorkbenchState';
 function PortfolioOptimizer({ onProgressChange, activeView: externalView, onViewChange }) {
     const { t, language } = useLanguage();
     const state = useWorkbenchState({ t, language, onProgressChange, externalView, onViewChange });
+    const [agentTrigger, setAgentTrigger] = useState(null);
+    const [briefedHash, setBriefedHash] = useState(null);
+    const handleAskAgent = useCallback(trigger => {
+        if (trigger) setAgentTrigger({ ...trigger, _nonce: Date.now() });
+    }, []);
+    const clearAgentTrigger = useCallback(() => setAgentTrigger(null), []);
+    const workbenchSnapshot = {
+        activeView: state.activeView,
+        monthlyStep: state.monthlyStep,
+        goalStep: state.goalStep,
+        fundCodes: state.fundCodes,
+        fundNames: state.fundNames,
+        fundAssetCategories: state.fundAssetCategories,
+        fundSubstituteFor: state.fundSubstituteFor,
+        confirmedPoint: state.confirmedPoint,
+        incompatibility: state.incompatibility,
+        analysisResult: state.analysisResult,
+        strategyResult: state.strategyResult,
+        recommendationResult: state.recommendationResult,
+        submittedPlan: state.submittedPlan,
+        binding: state.agentBinding,
+        planInputs: state.planInputs,
+        isCurrentPlan: state.isCurrentPlan,
+        targetPreview: state.targetPreview,
+        monthlyInvestment: state.monthlyInvestment,
+        currentCash: state.currentCash,
+        availableCash: state.settings.availableCash,
+        minimumCashReserve: state.settings.minimumCashReserve
+    };
+    const hasBriefForCurrentPlan = Boolean(
+        state.isCurrentPlan
+        && state.recommendationResult?.decision_hash
+        && briefedHash === state.recommendationResult.decision_hash
+    );
 
     return (
         <div className="portfolio-optimizer">
             <AgentDrawer
-                workbench={{
-                    activeView: state.activeView,
-                    monthlyStep: state.monthlyStep,
-                    goalStep: state.goalStep,
-                    fundCodes: state.fundCodes,
-                    fundNames: state.fundNames,
-                    fundAssetCategories: state.fundAssetCategories,
-                    fundSubstituteFor: state.fundSubstituteFor,
-                    confirmedPoint: state.confirmedPoint,
-                    analysisResult: state.analysisResult,
-                    strategyResult: state.strategyResult,
-                    recommendationResult: state.recommendationResult,
-                    submittedPlan: state.submittedPlan,
-                    binding: state.agentBinding,
-                    planInputs: state.planInputs,
-                    isCurrentPlan: state.isCurrentPlan,
-                    targetPreview: state.targetPreview,
-                    monthlyInvestment: state.monthlyInvestment,
-                    currentCash: state.currentCash,
-                    availableCash: state.settings.availableCash,
-                    minimumCashReserve: state.settings.minimumCashReserve
-                }}
+                workbench={workbenchSnapshot}
+                pendingTrigger={agentTrigger}
+                onTriggerConsumed={clearAgentTrigger}
+                onBriefStateChange={setBriefedHash}
             />
 
             {state.activeView === 'home' && (
@@ -50,6 +66,8 @@ function PortfolioOptimizer({ onProgressChange, activeView: externalView, onView
                     initialHoldings={state.initialHoldings}
                     currentCash={state.currentCash}
                     hasRecommendation={state.hasRecommendation}
+                    workbench={workbenchSnapshot}
+                    onAskAgent={handleAskAgent}
                     onOpenMonthly={state.openMonthly}
                     onOpenGoal={state.openGoal}
                 />
@@ -60,6 +78,7 @@ function PortfolioOptimizer({ onProgressChange, activeView: externalView, onView
                     monthlyStep={state.monthlyStep}
                     setMonthlyStep={state.setMonthlyStep}
                     hasTarget={state.hasTarget}
+                    hasConfirmedTarget={state.hasConfirmedTarget}
                     analysisResult={state.analysisResult}
                     selectedPoint={state.selectedPoint}
                     fundCodes={state.fundCodes}
@@ -72,6 +91,7 @@ function PortfolioOptimizer({ onProgressChange, activeView: externalView, onView
                     setMonthlyInvestment={state.setMonthlyInvestment}
                     handleHoldingChange={state.handleHoldingChange}
                     handleClearStoredHolding={state.handleClearStoredHolding}
+                    handleApplyHoldingsImport={state.handleApplyHoldingsImport}
                     settings={state.settings}
                     handleStrategySubmit={state.handleStrategySubmit}
                     loading={state.loading}
@@ -81,6 +101,8 @@ function PortfolioOptimizer({ onProgressChange, activeView: externalView, onView
                     isCurrentPlan={state.isCurrentPlan}
                     hasRecommendation={state.hasRecommendation}
                     recommendationResult={state.recommendationResult}
+                    hasBriefForCurrentPlan={hasBriefForCurrentPlan}
+                    onAskAgent={handleAskAgent}
                     checkedActions={state.checkedActions}
                     toggleActionChecked={state.toggleActionChecked}
                     onExport={state.handleExport}

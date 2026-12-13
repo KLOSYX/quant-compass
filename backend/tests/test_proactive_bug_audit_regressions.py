@@ -12,9 +12,9 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from agent.gemini_bridge import GeminiBridge
-from agent.gemini_interactions import GeminiSession, Node
-from agent.turn import BridgeError
+from agent.bridge import LocalAgentRuntime
+from agent.model_adapters import StepOutcome, ToolAction
+from agent.turn import ManagedSession
 from agent.workbench_context import WorkbenchContext
 from api import agent_routes, routes
 from core import data as core_data
@@ -265,9 +265,32 @@ def test_apply_history_proxies_raises_value_error_for_unknown_code():
         )
 
 
-def test_gemini_bridge_does_not_emit_duplicate_error_event_when_cancelling():
+def test_local_runtime_does_not_emit_duplicate_error_event():
     async def run():
-        bridge = object.__new__(GeminiBridge)
+        class ExceedingAdapter:
+            provider = "gemini"
+
+            async def close(self):
+                return None
+
+            async def stream_step(self, history, *, instructions, tools, on_text):
+                return StepOutcome(
+                    tool_calls=[
+                        ToolAction(
+                            call_id=f"c{i}",
+                            name="get_workbench_snapshot",
+                            arguments={},
+                        )
+                        for i in range(9)
+                    ],
+                    assistant_record={
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [],
+                    },
+                )
+
+        runtime = LocalAgentRuntime(ExceedingAdapter())
         ctx = WorkbenchContext(
             version=1,
             language="zh",
@@ -279,24 +302,13 @@ def test_gemini_bridge_does_not_emit_duplicate_error_event_when_cancelling():
             budget=None,
             backtest=None,
         )
-        session = GeminiSession(remote_id="i0")
-        turn = session.reserve(uuid4(), ctx)
-        session.nodes["i1"] = Node("i1", "i0")
-        turn.upstream_id = "i1"
-        turn.submitted = True
-
-        async def fail_follow(*args, **kwargs):
-            raise BridgeError("TOOL_LIMIT", "The turn exceeded its local tool limit.")
-
-        async def fake_cancel(s, rid):
-            return "cancelling"
-
-        bridge._follow = fail_follow
-        bridge.cancel = fake_cancel
-        await bridge._drive(session, turn, None)
+        session = ManagedSession(provider="gemini")
+        turn = runtime.start(session, uuid4(), ctx, "test")
+        await turn.task
         error_events = [event for event in turn.events if event[0] == "error"]
         assert len(error_events) == 1
         assert error_events[0][1]["code"] == "TOOL_LIMIT"
+        assert turn.status == "failed"
 
     asyncio.run(run())
 

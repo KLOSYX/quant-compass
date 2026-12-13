@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
@@ -59,8 +60,10 @@ class AgentConfig:
         if not self.configured:
             raise ValueError("The workbench agent is not configured")
         base_url = self.base_url or "https://api.openai.com/v1"
-        if not base_url.rstrip("/").endswith("/v1") and self.base_url:
-            base_url = base_url.rstrip("/") + "/v1"
+        if self.base_url:
+            parsed = urlparse(base_url.rstrip("/"))
+            if parsed.path in {"", "/"}:
+                base_url = base_url.rstrip("/") + "/v1"
         return AsyncOpenAI(
             api_key=self.api_key,
             base_url=base_url,
@@ -73,15 +76,12 @@ class AgentConfig:
 def provider_status():
     stored = load_settings()
     providers = {}
-    for name, retention in (
-        ("gemini", "gemini_stored_interactions"),
-        ("openai", "openai_hosted_session"),
-    ):
+    for name in ("gemini", "openai"):
         config = AgentConfig.from_environment(name)
         providers[name] = dict(
             configured=config.configured,
             model=config.model,
-            retention=retention,
+            retention="local_session",
             base_url=config.base_url,
             use_system_proxy=config.use_system_proxy,
             api_key_masked=config.api_key_masked,

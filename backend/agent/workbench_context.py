@@ -6,6 +6,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 Stage = Literal["assets", "frontier", "holdings_budget", "recommendation", "backtest"]
+SignalCode = Literal[
+    "plan_ready",
+    "plan_stale",
+    "cash_reserve_shortfall",
+    "purchase_limit_applied",
+    "unspent_cash_remaining",
+    "pending_settlement",
+    "target_not_reached",
+    "risk_preference_exceeded",
+    "duplicate_exposure_warning",
+    "history_window_short",
+    "target_unconfirmed",
+    "target_incompatible",
+]
 Code = Annotated[str, Field(min_length=1, max_length=32, pattern=r"^\S+$")]
 ShortText = Annotated[str, Field(max_length=120)]
 Weight = Annotated[float, Field(ge=0, le=1)]
@@ -103,6 +117,14 @@ class WorkbenchContext(AssetSnapshot):
     analysis: Analysis | None
     budget: Budget | None
     backtest: Backtest | None
+    status_signals: Annotated[list[SignalCode], Field(max_length=12)] | None = None
+
+    @field_validator("status_signals")
+    @classmethod
+    def unique_signals(cls, value):
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("Duplicate status signals are not supported")
+        return value
 
     @field_validator("version", mode="before")
     @classmethod

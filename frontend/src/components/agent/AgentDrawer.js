@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Maximize2, MessageSquare, Minimize2, Send, Settings, Sparkles, Square, Trash2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FileText, Maximize2, MessageSquare, Minimize2, Radar, Send, Settings, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { buildAgentContext, stages } from './AgentContextBuilder';
 import { agentRequest, savedProvider, saveProvider } from './agentTransport';
 import useAgentConversation from './useAgentConversation';
 import AgentToolCard from './AgentToolCard';
 import AgentSettingsPanel from './AgentSettingsPanel';
+import AgentBriefRenderer from './AgentBriefRenderer';
+import { buildCioBriefRequest, deriveProactiveSignals } from './proactiveSignals';
 import '../../styles/agent.css';
 
 const WIDE_STORAGE_KEY = 'quantCompass.agent.wide';
@@ -14,7 +16,12 @@ function storedWideMode() {
     try { return localStorage.getItem(WIDE_STORAGE_KEY) === 'true'; } catch { return false; }
 }
 
-export default function AgentDrawer({ workbench }) {
+export default function AgentDrawer({
+    workbench,
+    pendingTrigger = null,
+    onTriggerConsumed,
+    onBriefStateChange
+}) {
     const { language, t } = useLanguage();
     const [open, setOpen] = useState(false);
     const [view, setView] = useState('chat');
@@ -23,6 +30,7 @@ export default function AgentDrawer({ workbench }) {
     const [attempt, setAttempt] = useState(0);
     const [scope, setScope] = useState('auto');
     const [text, setText] = useState('');
+    const [deferredTrigger, setDeferredTrigger] = useState(null);
     const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null);
     const openai = useAgentConversation('openai'), gemini = useAgentConversation('gemini');
     const [provider, setSelection] = useState(() => {
@@ -45,10 +53,18 @@ export default function AgentDrawer({ workbench }) {
         saveProvider(next);
     }
 
-    const context = buildAgentContext({ ...workbench, language });
-    if (scope !== 'auto') context.stage = scope;
+    const baseContext = useMemo(() => buildAgentContext({ ...workbench, language }), [workbench, language]);
+    const context = useMemo(
+        () => (scope === 'auto' ? baseContext : { ...baseContext, stage: scope }),
+        [baseContext, scope]
+    );
+    const { signals } = deriveProactiveSignals(workbench, t);
     const label = key => t('agent_' + key);
-    const close = useCallback(() => { setOpen(false); trigger.current?.focus(); }, []);
+    const close = useCallback(() => {
+        setDeferredTrigger(null);
+        setOpen(false);
+        trigger.current?.focus();
+    }, []);
 
     const toggleWide = () => {
         setWide(prev => {
@@ -57,6 +73,23 @@ export default function AgentDrawer({ workbench }) {
             return next;
         });
     };
+
+    useEffect(() => {
+        if (onBriefStateChange) {
+            onBriefStateChange(conversation.latestBriefHash);
+        }
+    }, [conversation.latestBriefHash, onBriefStateChange]);
+
+    useEffect(() => {
+        if (!pendingTrigger) return;
+        setDeferredTrigger(pendingTrigger);
+        setOpen(true);
+        setView('chat');
+        if (pendingTrigger.scope && stages.includes(pendingTrigger.scope)) {
+            setScope(pendingTrigger.scope);
+        }
+        onTriggerConsumed?.();
+    }, [pendingTrigger, onTriggerConsumed]);
 
     useEffect(() => {
         if (!open) return undefined;
@@ -98,8 +131,47 @@ export default function AgentDrawer({ workbench }) {
     }, [open, attempt, close]);
 
     const enabled = Boolean(status?.enabled && config?.configured && activeProvider);
-    const canSend = enabled && text.trim() && [...text.trim()].length <= 4000
-        && !conversation.busy && !conversation.deletePending && !conversation.ids.pending && !conversation.lost;
+    const readyToSend = enabled && !conversation.busy && !conversation.deletePending && !conversation.ids.pending && !conversation.lost;
+    const canSend = readyToSend && text.trim() && [...text.trim()].length <= 4000;
+
+    const dispatchAction = useCallback((action) => {
+        if (!action?.prompt) return;
+        const scoped = action.scope && stages.includes(action.scope)
+            ? { ...baseContext, stage: action.scope }
+            : context;
+        if (action.reuseIfPresent && action.kind === 'cio_brief'
+            && conversation.latestBriefHash
+            && conversation.latestBriefHash === scoped.plan.decision_hash) {
+            return;
+        }
+        if (!readyToSend) {
+            setDeferredTrigger(action);
+            return;
+        }
+        saveProvider(activeProvider);
+        conversation.send(action.prompt, scoped, true, {
+            kind: action.kind || 'insight',
+            displayLabel: action.displayLabel || action.ctaLabel || action.label || null
+        });
+    }, [activeProvider, baseContext, context, conversation, readyToSend]);
+
+    useEffect(() => {
+        if (!deferredTrigger || !open || !status || status.error) return;
+        if (deferredTrigger.kind === 'cio_brief' && baseContext.plan.status !== 'current') {
+            setDeferredTrigger(null);
+            return;
+        }
+        if (deferredTrigger.reuseIfPresent && deferredTrigger.kind === 'cio_brief'
+            && conversation.latestBriefHash
+            && conversation.latestBriefHash === baseContext.plan.decision_hash) {
+            setDeferredTrigger(null);
+            return;
+        }
+        if (!readyToSend) return;
+        const action = deferredTrigger;
+        setDeferredTrigger(null);
+        dispatchAction(action);
+    }, [deferredTrigger, open, status, readyToSend, baseContext.plan.status, baseContext.plan.decision_hash, conversation.latestBriefHash, dispatchAction]);
 
     function submit(event) {
         if (event) event.preventDefault();
@@ -126,12 +198,23 @@ export default function AgentDrawer({ workbench }) {
             setSelection(chosen);
             saveProvider(chosen);
         }
+        if (deferredTrigger && updatedStatus?.providers?.[chosen]?.configured) {
+            setView('chat');
+        }
     }
+
+    const canRunCioBrief = baseContext.plan.status === 'current';
+    const hasCurrentBrief = Boolean(canRunCioBrief && conversation.latestBriefHash === baseContext.plan.decision_hash);
+    const radarSignals = signals.filter(item => item.id !== 'plan_ready').slice(0, 3);
 
     return <>
         <button type="button" className="agent-fab" ref={trigger} aria-label={label('open')}
             aria-controls="workbench-agent" aria-expanded={open} onClick={() => setOpen(true)}>
-            <Sparkles size={17} aria-hidden="true" /><span>{label('open')}</span>
+            <Sparkles size={17} aria-hidden="true" />
+            <span>{label('open')}</span>
+            {signals.length > 0 && (
+                <span className="agent-fab-dot" aria-hidden="true">{signals.length}</span>
+            )}
         </button>
         {open && <div className="agent-overlay" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
             <section className={`agent-drawer ${wide ? 'is-wide' : ''}`} id="workbench-agent" role="dialog" aria-modal="true"
@@ -190,6 +273,11 @@ export default function AgentDrawer({ workbench }) {
                         ) : !enabled && (
                             <div className="agent-onboarding">
                                 <h3>{label('onboardingTitle')}</h3>
+                                {deferredTrigger && (
+                                    <p className="agent-pending-intent">
+                                        {label('pendingIntentHint').replace('{action}', deferredTrigger.displayLabel || label('cio_brief_btn'))}
+                                    </p>
+                                )}
                                 <p>{label('onboardingCopy')}</p>
                                 <button type="button" className="agent-send" onClick={() => setView('settings')}>
                                     <Settings size={15} />{label('openSettings')}
@@ -204,18 +292,59 @@ export default function AgentDrawer({ workbench }) {
                                     <span>{label('provider')}</span>
                                     <select value={activeProvider} disabled={switchLocked} onChange={event => choose(event.target.value)}>
                                         <option value="gemini">Google Gemini</option>
-                                        <option value="openai">OpenAI</option>
+                                        <option value="openai">OpenAI / Compatible</option>
                                     </select>
                                 </label>
                             )}
                             <label className="agent-scope">
                                 <span>{label('topic')}</span>
                                 <select value={scope} onChange={event => setScope(event.target.value)}>
-                                    <option value="auto">{label('auto')} · {label(buildAgentContext({ ...workbench, language }).stage)}</option>
+                                    <option value="auto">{label('auto')} · {label(baseContext.stage)}</option>
                                     {stages.map(stage => <option key={stage} value={stage}>{label(stage)}</option>)}
                                 </select>
                             </label>
                         </div>
+
+                        {canRunCioBrief && (
+                            <div className="agent-cio-box">
+                                <div className="agent-cio-copy">
+                                    <strong><FileText size={14} aria-hidden="true" />{label('cio_brief_heading')}</strong>
+                                    <span>{label('cio_brief_short_desc')}</span>
+                                </div>
+                                <button
+                                    type="button"
+                                    className="agent-send agent-cio-trigger"
+                                    disabled={!readyToSend}
+                                    onClick={() => dispatchAction({ ...buildCioBriefRequest(t), reuseIfPresent: false })}
+                                >
+                                    <Sparkles size={14} aria-hidden="true" />
+                                    <span>{label(hasCurrentBrief ? 'cio_brief_regen_btn' : 'cio_brief_btn')}</span>
+                                </button>
+                            </div>
+                        )}
+
+                        {radarSignals.length > 0 && (
+                            <div className="agent-radar-panel" aria-label={label('radar_section_title')}>
+                                <span className="agent-quick-title">
+                                    <Radar size={13} aria-hidden="true" />
+                                    {label('radar_drawer_title')}
+                                </span>
+                                <div className="agent-radar-chips">
+                                    {radarSignals.map(signal => (
+                                        <button
+                                            key={signal.id}
+                                            type="button"
+                                            className={`agent-radar-chip is-${signal.severity}`}
+                                            disabled={!readyToSend}
+                                            onClick={() => dispatchAction(signal)}
+                                        >
+                                            <strong>{signal.title}</strong>
+                                            <span>{signal.ctaLabel}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
 
                         {context.plan.status === 'stale' && <p className="agent-notice" role="status">{label('stale')}</p>}
 
@@ -245,14 +374,19 @@ export default function AgentDrawer({ workbench }) {
                         <div className="agent-history" aria-label={label('history')}>
                             {conversation.turns.map(turn => {
                                 const stale = turn.hash && (context.plan.status !== 'current' || context.plan.decision_hash !== turn.hash || turn.planStatus === 'stale');
+                                const headingText = turn.displayLabel || turn.question;
                                 return (
-                                    <article className="agent-turn" key={turn.id}>
+                                    <article className={`agent-turn${turn.kind === 'cio_brief' ? ' is-brief' : ''}`} key={turn.id}>
                                         <small className="agent-turn-meta">{label('turn')} {turn.id.slice(0, 8)} · {turn.stage && label(turn.stage)} {turn.hash && '· ' + turn.hash.slice(0, 8)}</small>
-                                        {turn.question && <p className="agent-question">{turn.question}</p>}
+                                        {headingText && <p className="agent-question">{headingText}</p>}
                                         {stale && <p className="agent-notice">{label('old')}</p>}
                                         <div className="agent-reply">
-                                            {Object.values(turn.parts).sort((a, b) => a.output_index - b.output_index || a.content_index - b.content_index)
-                                                .map(part => <p className="agent-text" key={part.part_id}>{part.text}</p>)}
+                                            <AgentBriefRenderer
+                                                turn={turn}
+                                                workbench={workbench}
+                                                canFollowUp={readyToSend}
+                                                onFollowUp={dispatchAction}
+                                            />
                                             {Object.values(turn.cards).map(card => <AgentToolCard key={card.tool_id} card={card} />)}
                                         </div>
                                         <small className={`agent-turn-status is-${turn.status}`} role="status">{label(turn.status)}{turn.error && ' · ' + turn.error}</small>
@@ -268,7 +402,6 @@ export default function AgentDrawer({ workbench }) {
                             </p>
                         )}
                         {conversation.deletePending && !conversation.busy && !conversation.lost && <p className="agent-notice" role="status">{label('retryDelete')}</p>}
-                        {activeProvider === 'gemini' && conversation.ids.pending && !conversation.busy && <p className="agent-notice">{label('googleUnconfirmed')}</p>}
                         {conversation.lost ? (
                             <div className="agent-notice">
                                 <p>{label('lost')}</p>
@@ -305,7 +438,7 @@ export default function AgentDrawer({ workbench }) {
                         </div>
                         <details className="agent-disclosure">
                             <summary>{label('retentionShort')} · {label('retentionDetail')}</summary>
-                            <p>{label(activeProvider === 'gemini' ? 'geminiRetention' : 'retention')}</p>
+                            <p>{label('localRuntimeRetention')}</p>
                         </details>
                     </form>
                 </>}

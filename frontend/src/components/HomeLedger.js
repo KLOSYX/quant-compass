@@ -4,6 +4,7 @@ import { useLanguage } from '../LanguageContext';
 import { groupWeightsByCategory } from '../hooks/workbenchHelpers';
 import { formatPercentValue } from '../portfolioViewUtils';
 import { chartPalette } from './workbenchChartTheme';
+import AgentRadarBar from './agent/AgentRadarBar';
 
 const formatLedgerAmount = value => Number.isFinite(value)
     ? value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -27,6 +28,8 @@ export default function HomeLedger({
     initialHoldings,
     currentCash,
     hasRecommendation,
+    workbench,
+    onAskAgent,
     onOpenMonthly,
     onOpenGoal
 }) {
@@ -141,6 +144,8 @@ export default function HomeLedger({
                     </ul>
                 </div>
             </div>
+
+            <AgentRadarBar variant="home" workbench={workbench} onAskAgent={onAskAgent} />
 
             <div className="ledger-entry-grid">
                 <article className="ledger-entry-card ledger-entry-primary">

@@ -170,7 +170,7 @@ test('provider switch clears draft, isolates history, and validates the SSE reci
     await open();
     const selector = screen.getByRole('combobox', {name: 'Cloud provider'});
     expect(selector.value).toBe('gemini');
-    expect(screen.getByText(/Google stores interactions/)).toBeInTheDocument();
+    expect(screen.getByText(/run locally in memory/)).toBeInTheDocument();
     submit('For Google');
     await screen.findByText('Gemini only');
     expect(JSON.parse(fetch.mock.calls[1][1].body).provider).toBe('gemini');
@@ -178,7 +178,7 @@ test('provider switch clears draft, isolates history, and validates the SSE reci
     fireEvent.change(selector,{target:{value:'openai'}});
     expect(screen.queryByText('Gemini only')).toBeNull();
     expect(screen.getByRole('textbox')).toHaveValue('');
-    expect(screen.getByText(/OpenAI hosts and stores/)).toBeInTheDocument();
+    expect(screen.getByText(/run locally in memory/)).toBeInTheDocument();
     fireEvent.change(selector,{target:{value:'gemini'}});
     expect(screen.getByText('Gemini only')).toBeVisible();
     expect(fetch).toHaveBeenCalledTimes(2);

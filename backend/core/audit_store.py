@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from core.domain import _canonicalize, canonical_hash
+from core.portfolio_diagnostics import extract_recorded_drift
 
 
 SCHEMA_VERSION = 2
@@ -241,6 +242,7 @@ def read_decision_history(limit=5, decision_hashes=()):
             )
         rows = conn.execute(
             f"""SELECT decision_hash, created_at, strategy_policy_id,
+               input_json, result_json,
                json_extract(input_json,'$.as_of') AS as_of,
                json_extract(input_json,'$.strategy_spec.target_weights') AS target_weights,
                json_extract(input_json,'$.execution_context.monthly_budget') AS monthly_budget,
@@ -251,12 +253,16 @@ def read_decision_history(limit=5, decision_hashes=()):
                json_extract(result_json,'$.execution_plan.transaction_fees') AS transaction_fees,
                json_extract(result_json,'$.execution_plan.cash_after') AS cash_after,
                json_extract(result_json,'$.execution_plan.pending_sale_proceeds') AS pending_after
-               FROM decisions {where} ORDER BY created_at DESC, decision_hash DESC LIMIT ?""",
+               FROM decisions {where} ORDER BY julianday(created_at) DESC, created_at DESC, decision_hash DESC LIMIT ?""",
             (*decision_hashes, limit),
         )
         output = []
         for row in rows:
             record = dict(row)
+            drift = extract_recorded_drift(
+                record.pop("input_json"), record.pop("result_json")
+            )
+            record.update(drift)
             record["gross_buy"] = record.pop("risky_buy") + record.pop("safe_buy")
             record["target_weights"] = json.loads(record["target_weights"])
             fills = conn.execute(
@@ -285,3 +291,38 @@ def read_decision_history(limit=5, decision_hashes=()):
             }
             output.append(record)
         return output
+
+
+def read_previous_decision_hash(
+    current_decision_hash: str, *, path: Path | None = None
+) -> str | None:
+    """Return the most recent recorded decision strictly preceding the given hash."""
+    with _reader(path) as conn:
+        if conn is None:
+            return None
+        current = conn.execute(
+            "SELECT created_at, julianday(created_at) FROM decisions WHERE decision_hash = ?",
+            (current_decision_hash,),
+        ).fetchone()
+        if current is None:
+            return None
+        row = conn.execute(
+            """SELECT decision_hash FROM decisions
+               WHERE decision_hash != ?
+                 AND (
+                     julianday(created_at) < ?
+                     OR (julianday(created_at) = ? AND created_at < ?)
+                     OR (julianday(created_at) = ? AND created_at = ? AND decision_hash < ?)
+                 )
+               ORDER BY julianday(created_at) DESC, created_at DESC, decision_hash DESC LIMIT 1""",
+            (
+                current_decision_hash,
+                current[1],
+                current[1],
+                current[0],
+                current[1],
+                current[0],
+                current_decision_hash,
+            ),
+        ).fetchone()
+        return str(row[0]) if row is not None else None

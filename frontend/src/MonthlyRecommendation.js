@@ -3,6 +3,7 @@ import { AlertTriangle, Check, ClipboardCheck, Download, Info } from 'lucide-rea
 import { useLanguage } from './LanguageContext';
 import { localizedAdviceReason } from './i18n/strategyTranslations';
 import { ASSET_CATEGORY_OPTIONS, formatPercentValue, getAdviceActionMeta } from './portfolioViewUtils';
+import AgentRadarBar from './components/agent/AgentRadarBar';
 
 const money = value => Number.isFinite(value) ? `¥${value.toFixed(2)}` : '—';
 const percent = (value, digits = 2) => Number.isFinite(value) ? formatPercentValue(value, digits) : '—';
@@ -226,7 +227,9 @@ export default function MonthlyRecommendation({
     recommendationResult: result,
     checkedActions: externalChecked,
     onToggleChecked,
-    onExport
+    onExport,
+    hasBriefForCurrentPlan = false,
+    onAskAgent
 }) {
     const { t, language } = useLanguage();
     const [internalChecked, setInternalChecked] = useState({});
@@ -289,6 +292,12 @@ export default function MonthlyRecommendation({
                         </button>
                     </div>
                 </div>
+
+                <AgentRadarBar
+                    variant="recommendation"
+                    hasBriefForCurrentPlan={hasBriefForCurrentPlan}
+                    onAskAgent={onAskAgent}
+                />
 
                 <div className="kpi-trio">
                     <div className="kpi-card kpi-primary">

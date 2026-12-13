@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { agentRequest, applyEvent, readEvents, savedConversation, saveConversation } from './agentTransport';
 
-const blankTurn = (id, question, context) => ({id, question, stage: context?.stage, hash: context?.plan?.decision_hash,
-    planStatus: context?.plan?.status, parts: {}, cards: {}, status: 'running'});
+const blankTurn = (id, question, context, meta = {}) => ({
+    id,
+    question,
+    displayLabel: meta.displayLabel || null,
+    kind: meta.kind || 'chat',
+    stage: context?.stage,
+    hash: context?.plan?.decision_hash,
+    planStatus: context?.plan?.status,
+    parts: {},
+    cards: {},
+    status: 'running'
+});
 
 export default function useAgentConversation(provider) {
     const [ids, setIds] = useState(() => savedConversation(provider));
@@ -107,13 +117,13 @@ export default function useAgentConversation(provider) {
         }
     }
 
-    function send(message, context, consent) {
+    function send(message, context, consent, meta = {}) {
         if (!consent || !message.trim() || reader.current || current.current.pending || deletePending) return;
         const id = crypto.randomUUID();
         const payload = {mode: 'send', provider, session_id: current.current.session, request_id: id,
             message: message.trim(), workbench_context: context, cloud_consent: true};
         remember(payload.session_id, id);
-        setTurns(previous => [...previous, blankTurn(id, payload.message, context)]);
+        setTurns(previous => [...previous, blankTurn(id, payload.message, context, meta)]);
         void exchange(payload);
     }
 
@@ -145,5 +155,9 @@ export default function useAgentConversation(provider) {
             if (failure.code === 'SESSION_NOT_FOUND') setLost(true);
         } finally { setBusy(false); }
     }
-    return {ids, turns, busy, deletePending, stopping, error, lost, send, stop, recover, clear, reset};
+    const latestBriefTurn = [...turns].reverse().find(
+        turn => turn.kind === 'cio_brief' && turn.status === 'completed' && turn.hash
+    );
+    const latestBriefHash = latestBriefTurn?.hash || null;
+    return {ids, turns, busy, deletePending, stopping, error, lost, latestBriefHash, send, stop, recover, clear, reset};
 }

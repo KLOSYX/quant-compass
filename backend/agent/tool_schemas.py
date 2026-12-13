@@ -61,4 +61,12 @@ PARAMETERS = {
             "historical_decision_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         },
     },
+    "get_portfolio_diagnostics": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "include_previous_comparison": {"type": "boolean", "default": True},
+            "window_months": {"enum": [3, 6, 12], "default": 12},
+        },
+    },
 }

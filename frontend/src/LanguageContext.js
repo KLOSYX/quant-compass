@@ -3,6 +3,7 @@ import { translations } from './i18n/translations';
 import { agentTranslations } from './i18n/agentTranslations';
 import { strategyTranslations } from './i18n/strategyTranslations';
 import { ledgerTranslations } from './i18n/ledgerTranslations';
+import { importTranslations } from './i18n/importTranslations';
 
 const LanguageContext = createContext();
 
@@ -20,7 +21,7 @@ export const LanguageProvider = ({ children }) => {
     }, [language]);
 
     const t = (key) => {
-        return ledgerTranslations[language][key] || strategyTranslations[language][key] || agentTranslations[language][key] || translations[language][key] || key;
+        return importTranslations[language][key] || ledgerTranslations[language][key] || strategyTranslations[language][key] || agentTranslations[language][key] || translations[language][key] || key;
     };
 
     const toggleLanguage = () => {

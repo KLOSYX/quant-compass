@@ -1,7 +1,8 @@
-"""Local turn state, independent of an HTTP reader."""
+"""Local in-process turn and session state, independent of any cloud agent runtime."""
 
 import asyncio
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import UUID, uuid4
 
 from agent.tools import ToolCall
@@ -25,18 +26,10 @@ class BridgeError(RuntimeError):
 class ManagedTurn:
     request_id: UUID
     context: WorkbenchContext
-    upstream_id: str | None = None
-    previous_roots: set[str] = field(default_factory=set)
-    resumed: bool = False
-    submitted: bool = False
     deadline: float = 0.0
     cancel_requested: bool = False
-    cancel_sent: bool = False
-    pending_tools: dict = field(default_factory=dict, repr=False)
-    item_indices: dict[str, int] = field(default_factory=dict, repr=False)
     status: str = "starting"
     tool_calls: dict[tuple[str, str], ToolCall] = field(default_factory=dict)
-    delivered_tools: set[tuple[str, str]] = field(default_factory=set)
     parts: dict[tuple[int, int], tuple[str, str]] = field(default_factory=dict)
     events: list[tuple[str, dict]] = field(default_factory=list, repr=False)
     changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
@@ -81,22 +74,18 @@ class ManagedTurn:
 
 @dataclass
 class ManagedSession:
-    remote_id: str = field(repr=False)
     provider: str = "openai"
-    creation_uncertain: bool = False
+    remote_id: str = field(default="", repr=False)
     delete_attempted: bool = False
     deleting: bool = False
     session_id: UUID = field(default_factory=uuid4)
+    history: list[dict[str, Any]] = field(default_factory=list, repr=False)
     active: ManagedTurn | None = field(default=None, repr=False)
     turns: dict[UUID, ManagedTurn] = field(default_factory=dict, repr=False)
     control: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def reserve(self, request_id: UUID, context: WorkbenchContext) -> ManagedTurn:
-        if self.creation_uncertain and not self.remote_id and self.active is None:
-            raise BridgeError(
-                "UPSTREAM_ERROR", "Remote session creation could not be confirmed."
-            )
-        if self.deleting or self.delete_attempted:
+        if self.deleting:
             raise BridgeError("TURN_ACTIVE", "Finish clearing this session first.")
         if request_id in self.turns:
             raise BridgeError(

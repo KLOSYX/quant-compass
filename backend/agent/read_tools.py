@@ -12,6 +12,7 @@ from core.audit_store import (
     read_decision_history,
 )
 from core.decision_replay import ReplayError, recorded_decision
+from core.portfolio_diagnostics import classify_drift_direction
 from core.recommendation_summary import summarize_recommendation
 
 
@@ -77,28 +78,47 @@ def saved_plan(context):
 
 def summary_of(context, plan):
     assets = context.plan.meta.assets if context.plan.meta else []
+    categories = {asset.code: asset.category for asset in assets if asset.category}
+    if plan.metadata.project_risk_free and "RiskFree" not in categories:
+        categories["RiskFree"] = "cash_equivalent"
     return summarize_recommendation(
         plan.decision_input,
         plan.result,
         plan.metadata.unique_fund_codes,
         project_risk_free=plan.metadata.project_risk_free,
-        asset_categories={
-            asset.code: asset.category for asset in assets if asset.category
-        },
+        asset_categories=categories,
     )
 
 
 def _reconcile(context, args):
     plan = saved_plan(context)
     summary = summary_of(context, plan)
-    summary_sections = summary.reconciliation()
+    diagnostics = plan.result.execution_plan.allocation_diagnostics or {}
+    rebalancing = summary.metrics.get("rebalancing") or {}
+    assets_source = context.plan.meta.assets if context.plan.meta else context.assets
+    asset_names = {asset.code: asset.name for asset in assets_source if asset.name}
+    extra_common = {
+        "allocation_status": summary.metrics.get("allocation_status"),
+        "fallback_used": summary.metrics.get("fallback_used"),
+        "rebalancing_status": rebalancing.get("status"),
+        "rebalancing_policy_decision": rebalancing.get("policy_decision"),
+        "tracking_error_before": diagnostics.get("tracking_error_before"),
+        "tracking_error_after": diagnostics.get("tracking_error_after"),
+        "min_purchase_amount": plan.decision_input.execution_context.min_purchase_amount,
+    }
+    summary_sections = {**summary.reconciliation(), **extra_common}
     if args.scope != "all":
-        summary_sections = {**summary.common, args.scope: summary_sections[args.scope]}
+        summary_sections = {
+            **summary.common,
+            **extra_common,
+            args.scope: summary_sections[args.scope],
+        }
     data = {
         "decision_hash": plan.decision_hash,
         "as_of": plan.decision_input.as_of.isoformat(),
         "plan_status": context.plan.status,
         "scope": args.scope,
+        "asset_names": asset_names,
         "summary": summary_sections,
     }
     brief = dict(summary_sections)
@@ -145,7 +165,15 @@ def _reconcile(context, args):
     return ToolOutcome(
         "ok",
         data,
-        {k: v for k, v in {**data, "summary": brief}.items() if k != "decision_hash"},
+        {
+            k: v
+            for k, v in {
+                **data,
+                "asset_names": {k: v for k, v in asset_names.items() if k in visible},
+                "summary": brief,
+            }.items()
+            if k != "decision_hash"
+        },
     )
 
 
@@ -238,6 +266,23 @@ def _history(context, args):
             "pending_after",
         )
         delta = {k: new[k] - old[k] for k in fields}
+        l1_new = new.get("l1_weight_drift_after")
+        l1_old = old.get("l1_weight_drift_after")
+        l1_delta = (
+            float(l1_new - l1_old)
+            if l1_new is not None and l1_old is not None
+            else None
+        )
+        max_new = new.get("max_abs_weight_drift_after")
+        max_old = old.get("max_abs_weight_drift_after")
+        delta["l1_weight_drift_after"] = l1_delta
+        delta["max_abs_weight_drift_after"] = (
+            float(max_new - max_old)
+            if max_new is not None and max_old is not None
+            else None
+        )
+        delta["drift_direction"] = classify_drift_direction(l1_delta)
+        delta["same_target_weights"] = new["target_weights"] == old["target_weights"]
         delta["target_weights"] = {
             k: new["target_weights"].get(k, 0) - old["target_weights"].get(k, 0)
             for k in sorted(new["target_weights"].keys() | old["target_weights"].keys())
