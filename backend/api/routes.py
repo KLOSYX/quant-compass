@@ -1,3 +1,4 @@
+import sqlite3
 import traceback
 from dataclasses import asdict
 from datetime import timedelta, timezone
@@ -227,12 +228,18 @@ async def resolve_fund_names(request: FundNamesRequest):
 
 @router.post("/actual_fills")
 async def record_actual_fill(request: ActualFillRequest):
-    with default_audit_store() as store:
-        store.save_actual_fill(
-            request.decision_hash,
-            {"fills": request.fills, "fees": request.fees},
-            request.filled_at,
-        )
+    try:
+        with default_audit_store() as store:
+            store.save_actual_fill(
+                request.decision_hash,
+                {"fills": request.fills, "fees": request.fees},
+                request.filled_at,
+            )
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown decision_hash: {request.decision_hash}",
+        ) from None
     return {"status": "recorded", "decision_hash": request.decision_hash}
 
 
@@ -651,7 +658,7 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
             code for code in request.fund_codes if code not in exit_codes_set
         ]
         try:
-            if align_codes and align_codes != list(request.fund_codes):
+            if align_codes != list(request.fund_codes):
                 fund_df, fund_names, data_warnings = get_fund_data(
                     request.fund_codes,
                     start_date_obj,

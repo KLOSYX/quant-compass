@@ -51,7 +51,9 @@ def _get_fund_list() -> pd.DataFrame:
     if FUND_LIST_CACHE is None:
         try:
             print("Initializing fund list cache...")
-            FUND_LIST_CACHE = ak.fund_name_em()
+            FUND_LIST_CACHE = ak.fund_name_em().drop_duplicates(
+                subset=["基金代码"], keep="first"
+            )
             FUND_LIST_CACHE.set_index("基金代码", inplace=True)
             print("Fund list cache initialized.")
         except Exception as e:
@@ -318,11 +320,16 @@ def _infer_series_precisions(
         row_dps.append(float_dp)
         inferred_row_count += 1
 
-    precisions = pd.Series(
-        [10.0 ** (-dp) for dp in row_dps],
-        index=valid_dates,
-        dtype=float,
-    ).sort_index()
+    precisions = (
+        pd.Series(
+            [10.0 ** (-dp) for dp in row_dps],
+            index=valid_dates,
+            dtype=float,
+        )
+        .groupby(level=0)
+        .max()
+        .sort_index()
+    )
     min_dp, max_dp = min(row_dps), max(row_dps)
     if inferred_row_count == 0:
         if min_dp == max_dp:
@@ -458,10 +465,35 @@ def _get_fund_nav(code: str, fund_type: str) -> pd.Series:
     unit_nav_precisions, unit_nav_precision_basis = _infer_series_precisions(
         fund_history["单位净值"], fund_history["净值日期"], "unit_nav"
     )
-    fund_history["净值日期"] = pd.to_datetime(fund_history["净值日期"], errors="coerce")
-    nav = pd.to_numeric(fund_history["单位净值"], errors="coerce")
-    nav.index = fund_history["净值日期"]
-    nav = nav.dropna().sort_index()
+    parsed_dates = pd.to_datetime(fund_history["净值日期"], errors="coerce")
+    parsed_nav = pd.to_numeric(fund_history["单位净值"], errors="coerce")
+    valid_mask = parsed_dates.notna() & parsed_nav.notna()
+    if not valid_mask.any():
+        raise ValueError("开放式基金净值数据中没有可用记录")
+    valid_frame = pd.DataFrame(
+        {
+            "date": parsed_dates.loc[valid_mask].values,
+            "nav": parsed_nav.loc[valid_mask].to_numpy(dtype=float),
+        }
+    )
+    conflict_dates = [
+        pd.Timestamp(dt_value).strftime("%Y-%m-%d")
+        for dt_value, grp in valid_frame.groupby("date", sort=True)["nav"]
+        if len(grp) >= 2 and float(grp.max() - grp.min()) > 1e-12
+    ]
+    if conflict_dates:
+        raise ValueError(
+            "开放式基金净值存在同日冲突记录: " + ", ".join(conflict_dates[:5])
+        )
+    deduped = valid_frame.sort_values("date", kind="mergesort").drop_duplicates(
+        subset=["date"], keep="first"
+    )
+    nav = pd.Series(
+        deduped["nav"].to_numpy(dtype=float),
+        index=pd.DatetimeIndex(deduped["date"], name="净值日期"),
+        name="单位净值",
+        dtype=float,
+    )
 
     nav = reconcile_open_fund_actions(
         code=code,

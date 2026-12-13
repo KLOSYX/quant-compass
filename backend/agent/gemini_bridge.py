@@ -260,7 +260,8 @@ class GeminiBridge(ToolBridge):
                 except BridgeError:
                     pass
         if session.active is turn:
-            turn.emit("error", **(error or invalid()).details())
+            if not turn.events or turn.events[-1][0] != "error":
+                turn.emit("error", **(error or invalid()).details())
             session.finish(turn, "unconfirmed")
 
     def recover(self, session, request_id):

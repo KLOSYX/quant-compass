@@ -215,8 +215,9 @@ async def save_agent_settings(
             samesite="strict",
             path="/api/agent",
         )
-    await SERVICE.reset_bridges()
+    SERVICE.ensure_idle()
     update_settings(payload.model_dump(exclude_none=True))
+    await SERVICE.reset_bridges()
     response.headers["Cache-Control"] = "no-store"
     return AgentStatus(**provider_status())
 
