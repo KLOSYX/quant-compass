@@ -89,3 +89,65 @@ def update_reusable_cash_after_execution(
     )
     max_reusable = max(0.0, ending_cash - minimum_cash_reserve)
     return min(max_reusable, max(0.0, raw_remaining))
+
+
+def groups_for(mapping):
+    from core.domain import SubstitutionGroup
+
+    grouped = {}
+    for code, owner in (mapping or {}).items():
+        if owner:
+            grouped.setdefault(owner, []).append(code)
+    return tuple(
+        SubstitutionGroup(owner, owner, tuple(grouped[owner]))
+        for owner in sorted(grouped)
+    )
+
+
+class SimulationCash:
+    """One simulation book, independent of real accounts and of other baselines."""
+
+    def __init__(self, ledger, authorized, reserve, simulation):
+        self.settings = dict(simulation or {})
+        self.authorize = self.settings.pop("authorize_next", False)
+        self.reserve = reserve
+        self.cash = authorized
+        self.first = True
+        self.ledger = ledger
+        self.pending = self.settings.get("pending_sale_proceeds", 0.0)
+        # Pass even unconfirmed inputs to capital_for for first-period validation.
+        self.carry = self.settings.pop("carry_cash", 0.0)
+        repair = self.settings.get("pending_reserve_proceeds", 0.0)
+        if self.pending:
+            ledger.receivables[SALE_PROCEEDS_RECEIVABLE_KEY] = self.pending - repair
+            ledger.receivables[RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY] = repair
+            ledger.total_units += self.pending
+
+    def open(self):
+        if not self.first:
+            settled = settle_opening_sale_proceeds(
+                self.ledger, reusable_cash=self.cash, minimum_cash_reserve=self.reserve
+            )
+            self.cash = settled.reusable_cash_after
+            if not self.authorize:
+                self.cash = max(0.0, self.cash - settled.added_reusable_cash)
+                self.carry += settled.added_reusable_cash
+            self.carry = min(
+                self.carry, max(0.0, self.ledger.cash - self.reserve - self.cash)
+            )
+        self.first = False
+
+    def inputs(self):
+        return dict(
+            self.settings, available_existing_cash=self.cash, carry_cash=self.carry
+        )
+
+    def close(self, execution):
+        self.cash = execution.allocation_diagnostics["account_unspent_budget"]
+        # An open order is an instruction, not a fill. Assume it lapses at
+        # period end without generating cash or removing any shares.
+        self.settings.pop("pending_sell_amounts", None)
+        if not self.settings.get("carry_confirmed"):
+            self.carry = 0.0
+        self.settings.pop("pending_sale_proceeds", None)
+        self.settings.pop("pending_reserve_proceeds", None)

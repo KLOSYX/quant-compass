@@ -73,7 +73,7 @@ def test_full_reserve_sale_posts_zero_position_and_all_proceeds():
 
 
 def test_partial_reserve_sale_preserves_real_subcent_holding():
-    online, _, execution, holdings = first_month((0.0, 0.01, 0.0), 2.0, 2.00999)
+    online, _, execution, holdings = first_month((0.0, 0.01999, 0.0), 2.0, 2.01)
     row = advice_by_code(online)["B"]
     sale = execution["funds"]["B"]
     assert row["executable_holding"] == sale["executable_holding"] == holdings["B"]

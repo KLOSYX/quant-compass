@@ -1,317 +1,337 @@
-"""Small fee-aware trade problem used by the existing monthly planner."""
+"""S1. Group drift is eligibility, not a sell order. Base purchases are immutable."""
 
+from dataclasses import replace
+from math import sqrt
 import numpy as np
-from scipy.optimize import linprog
+import pandas as pd
+from core.frontier import estimate_covariance
+from core.monthly_cash import floor_cash, money, net_sale
+from core.domain import asset_return_verified
 
-from core.limits import effective_period_gross_limit
+EPS = 1e-12
+RF = "RiskFree"
+POLICY_VERSION = "s1-3.4"
 
 
-def plan_rebalance_sales(
-    *,
-    holdings,
-    targets,
-    baseline_values,
-    baseline_buys,
-    buy_fees,
-    sell_fees,
-    investment_limits,
-    redemption_limits,
-    available_budget,
-    band,
-    timestamp,
-    planned_purchase_days,
-    min_purchase_amount=0.0,
-    amount_step=0.01,
-    substitute_for=None,
-    group_rebalance_trim_mode=None,
-    rebalance_trim_mode="to_band",
-    allow_substitute_receiving=False,
-    group_band_buffer_ratio=0.5,
-    exit_fund_codes=(),
-):
-    """First minimize absolute fee-adjusted target deviation, then turnover.
+def month_index(index):
+    return pd.DatetimeIndex(index).tz_localize(None).to_period("M")
 
-    Direction bounds prevent simultaneous buying/selling. New-money purchases
-    cannot be replaced by sales. Sales must fund additional executable purchases;
-    no discretionary sale to idle cash is permitted by this problem.
 
-    When substitute_for is configured, ordinary rebalancing evaluates combined
-    group exposure (primary + same-group substitutes) under a low-turnover policy:
-    substitutes are retained without forced selling unless the combined group is
-    overweight above the rebalance band. Proposed group trim default is "to_band"
-    (trimming back into the band with buffer); "to_target" is supported for
-    backtest comparison.
-    """
-    trim_mode = group_rebalance_trim_mode or rebalance_trim_mode
-    if trim_mode not in {"to_band", "to_target"}:
-        raise ValueError("invalid rebalance_trim_mode")
-    diagnostics = {"band": band, "trim_mode": trim_mode, "triggered_exposures": []}
-    codes = list(targets)
-    capital = sum(targets.values())
-    if capital <= 0:
-        return {}, {**diagnostics, "status": "no_allocatable_capital"}
+def completed_returns(nav, as_of):
+    if nav.empty:
+        return pd.DataFrame()
+    monthly = nav.sort_index()
+    monthly = monthly.groupby(month_index(monthly.index)).last()
+    cutoff = pd.Timestamp(as_of).tz_localize(None).to_period("M")
+    monthly = monthly.loc[monthly.index < cutoff]
+    if monthly.empty:
+        return pd.DataFrame()
+    full = monthly.reindex(pd.period_range(monthly.index.min(), cutoff - 1, freq="M"))
+    return full.pct_change(fill_method=None).iloc[1:]
 
-    sub_map = {
-        str(sub): str(primary)
-        for sub, primary in (substitute_for or {}).items()
-        if str(sub) in targets and str(primary) in targets and str(sub) != str(primary)
-    }
-    subs_by_primary: dict[str, list[str]] = {}
-    for sub, primary in sub_map.items():
-        subs_by_primary.setdefault(primary, []).append(sub)
 
-    groups: list[tuple[str, list[str]]] = [
-        (code, [code, *sorted(subs_by_primary.get(code, ()))])
-        for code in codes
-        if code not in sub_map
-    ]
-    code_index = {code: idx for idx, code in enumerate(codes)}
-
-    group_values = {
-        owner: sum(baseline_values.get(code, 0.0) for code in members)
-        for owner, members in groups
-    }
-    triggered = [
-        owner
-        for owner, value in group_values.items()
-        if value > targets[owner] + band * capital + 1e-7
-    ]
-    diagnostics["triggered_exposures"] = triggered
-    diagnostics["max_deviation_after_new_money"] = max(
-        abs(value - targets[owner]) / capital for owner, value in group_values.items()
-    )
-    if sub_map:
-        diagnostics["group_policy"] = f"low_turnover_{trim_mode}"
-        if trim_mode == "to_band":
-            diagnostics["group_trim_landing_ratio"] = float(group_band_buffer_ratio)
-    if not triggered:
-        return {}, {**diagnostics, "status": "within_band"}
-
-    exit_set = {str(code) for code in (exit_fund_codes or ())}
-    n = len(codes)
-    m = len(groups)
-    buy_rate = np.array([float(buy_fees.get(c, 0)) for c in codes])
-    sell_rate = np.array([float(sell_fees.get(c, 0)) for c in codes])
-    # b / (1+fee) is net purchased value; sell fee is withheld from gross.
-    fee_vector = np.r_[buy_rate / (1 + buy_rate), sell_rate, np.zeros(m)]
-    rows, rhs = [], []
-    buy_bounds = [(0.0, 0.0)] * n
-    sell_bounds = [(0.0, 0.0)] * n
-
-    for g_idx, (owner, members) in enumerate(groups):
-        group_target = float(targets[owner])
-        group_weight = group_target / capital
-        group_opening = sum(float(holdings.get(code, 0.0)) for code in members)
-        group_baseline = group_values[owner]
-        group_gap = group_target - group_baseline
-        is_sub_group = len(members) > 1
-
-        # Buy bounds: ordinary rebalance proceeds buy primary funds first; when
-        # substitute receiving is qualified (constrained_tracking + covariance),
-        # substitutes may absorb the primary's limit-blocked group gap.
-        owner_i = code_index[owner]
-        owner_limit = (
-            0.0
-            if owner in exit_set
-            else effective_period_gross_limit(
-                investment_limits.get(owner),
-                timestamp=timestamp,
-                buy_fee_rate=float(buy_rate[owner_i]),
-                planned_purchase_days=planned_purchase_days,
-                min_purchase_amount=min_purchase_amount,
-                amount_step=amount_step,
-            )
-        )
-        group_open_gap = max(0.0, group_target - group_opening)
-        receiving_capacity = min(
-            owner_limit,
-            group_open_gap * (1 + buy_rate[owner_i]),
-        )
-        buy_bounds[owner_i] = (
-            (0.0, 0.0)
-            if owner in exit_set
-            else (
-                0.0,
-                max(
-                    float(baseline_buys.get(owner, 0.0)),
-                    receiving_capacity if group_gap > 1e-7 else 0.0,
-                ),
-            )
-        )
-        owner_net_cap = min(group_open_gap, owner_limit / (1 + buy_rate[owner_i]))
-        blocked_net_gap = max(0.0, group_open_gap - owner_net_cap)
-        sub_members = members[1:]
-        for sub_code in sub_members:
-            sub_i = code_index[sub_code]
-            if sub_code in exit_set:
-                buy_bounds[sub_i] = (0.0, 0.0)
-                continue
-            base_sub = float(baseline_buys.get(sub_code, 0.0))
-            if (
-                allow_substitute_receiving
-                and group_gap > 1e-7
-                and blocked_net_gap > 1e-7
-            ):
-                sub_limit = effective_period_gross_limit(
-                    investment_limits.get(sub_code),
-                    timestamp=timestamp,
-                    buy_fee_rate=float(buy_rate[sub_i]),
-                    planned_purchase_days=planned_purchase_days,
-                    min_purchase_amount=min_purchase_amount,
-                    amount_step=amount_step,
-                )
-                sub_cap = min(sub_limit, blocked_net_gap * (1 + buy_rate[sub_i]))
-                buy_bounds[sub_i] = (0.0, max(base_sub, sub_cap))
-            else:
-                buy_bounds[sub_i] = (0.0, base_sub)
-
-        if (
-            allow_substitute_receiving
-            and sub_members
-            and group_gap > 1e-7
-            and blocked_net_gap > 1e-7
-        ):
-            sub_cap_row = np.zeros(2 * n + m)
-            for sub_code in sub_members:
-                sub_i = code_index[sub_code]
-                sub_cap_row[sub_i] = 1.0 / (1 + buy_rate[sub_i])
-            rows.append(sub_cap_row)
-            rhs.append(
-                max(
-                    blocked_net_gap,
-                    sum(
-                        float(baseline_buys.get(sc, 0.0))
-                        / (1 + buy_rate[code_index[sc]])
-                        for sc in sub_members
-                    ),
-                )
-            )
-            group_buy_row = np.zeros(2 * n + m)
-            for code in members:
-                idx_m = code_index[code]
-                group_buy_row[idx_m] = 1.0 / (1 + buy_rate[idx_m])
-            rows.append(group_buy_row)
-            rhs.append(
-                max(
-                    group_open_gap,
-                    sum(
-                        float(baseline_buys.get(c, 0.0)) / (1 + buy_rate[code_index[c]])
-                        for c in members
-                    ),
-                )
-            )
-
-        # Sell bounds: group-level exposure decides whether selling is permitted.
-        can_sell_group = owner in triggered
-        buffer = (
-            group_band_buffer_ratio * band * capital if trim_mode == "to_band" else 0.0
-        )
-        group_max_sell = max(0.0, group_baseline - group_target - buffer)
-
-        for code in members:
-            i = code_index[code]
-            if can_sell_group and float(baseline_buys.get(code, 0.0)) <= 1e-7:
-                individual_max = min(
-                    float(holdings.get(code, 0.0)),
-                    float(redemption_limits.get(code, holdings.get(code, 0.0))),
-                )
-                individual_max = min(individual_max, group_max_sell)
-                sell_bounds[i] = (0.0, max(0.0, individual_max))
-            else:
-                sell_bounds[i] = (0.0, 0.0)
-
-        if is_sub_group and can_sell_group:
-            cap_row = np.zeros(2 * n + m)
-            for code in members:
-                cap_row[n + code_index[code]] = 1.0
-            rows.append(cap_row)
-            rhs.append(group_max_sell)
-
-        delta = group_weight * fee_vector
-        for code in members:
-            i = code_index[code]
-            delta[i] += 1 / (1 + buy_rate[i])
-            delta[n + i] -= 1
-        for sign in (1, -1):
-            row = sign * delta.copy()
-            row[2 * n + g_idx] = -1
-            rows.append(row)
-            rhs.append(sign * (group_target - group_opening))
-
-    funding = np.r_[np.ones(n), -(1 - sell_rate), np.zeros(m)]
-    rows.extend([funding, -funding])
-    rhs.extend([available_budget, -sum(baseline_buys.values())])
-    bounds = buy_bounds + sell_bounds + [(0, None)] * m
-    objective = np.r_[np.zeros(2 * n), np.ones(m)]
-    try:
-        first = linprog(objective, A_ub=rows, b_ub=rhs, bounds=bounds, method="highs")
-        if not first.success:
-            return {}, {
-                **diagnostics,
-                "status": "solver_fallback",
-                "solver_message": first.message,
-            }
-        # Keep the best tracking error to sub-cent precision, then prefer fewer sales.
-        second = linprog(
-            np.r_[np.zeros(n), np.ones(n), np.zeros(m)],
-            A_ub=[*rows, objective],
-            b_ub=[*rhs, first.fun + 1e-6],
-            bounds=bounds,
-            method="highs",
-        )
-        if second.success:
-            # A third LP expresses a true priority, not an arbitrary mixed weight.
-            third = linprog(
-                np.r_[np.ones(n), np.zeros(n + m)],
-                A_ub=[*rows, objective, np.r_[np.zeros(n), np.ones(n), np.zeros(m)]],
-                b_ub=[*rhs, first.fun + 1e-6, second.fun + 1e-6],
-                bounds=bounds,
-                method="highs",
-            )
-            if third.success:
-                second = third
-    except (ValueError, RuntimeError) as exc:
-        return {}, {
-            **diagnostics,
-            "status": "solver_fallback",
-            "solver_message": str(exc),
+def snapshot_returns(snapshot, as_of):
+    nav = pd.DataFrame(
+        {
+            k: v.values
+            for k, v in snapshot.total_return_series.items()
+            if k != RF and asset_return_verified(snapshot.return_quality, k)
         }
-    answer = second if second.success else first
-    if np.max(np.asarray(rows) @ answer.x - rhs) > 1e-5:
-        return {}, {**diagnostics, "status": "solver_residual_failed"}
-    sales = {
-        c: float(np.floor((answer.x[n + i] + 1e-6) * 100) / 100)
-        for i, c in enumerate(codes)
-        if answer.x[n + i] >= 0.01
-    }
-    return sales, {
-        **diagnostics,
-        "status": "rebalance_planned"
-        if sales
-        else "purchase_capacity_or_redemption_limited",
-        "continuous_tracking_error": float(first.fun),
-        "solver": "highs-linear-tracking-then-turnover",
+    )
+    return completed_returns(nav, as_of)
+
+
+def window(history, codes, ctx, as_of):
+    if history is None or history.empty:
+        return pd.DataFrame()
+    h = history.copy()
+    if not isinstance(h.index, pd.PeriodIndex):
+        h.index = month_index(h.index)
+    end = pd.Timestamp(as_of).tz_localize(None).to_period("M") - 1
+    dates = pd.period_range(
+        end=end, periods=min(ctx.estimation_window, len(h)), freq="M"
+    )
+    if RF in codes:
+        h[RF] = (1 + (ctx.risk_free_rate or 0)) ** (1 / 12) - 1
+    matrix = h.reindex(index=dates, columns=codes)
+    # Never compress gaps into apparent adjacent monthly returns.
+    bad = np.flatnonzero(
+        ~np.isfinite(matrix.values).all(axis=1) | (matrix.values < -1).any(axis=1)
+    )
+    return matrix.iloc[bad[-1] + 1 :] if len(bad) else matrix
+
+
+def volatility(x, cov):
+    return sqrt(max(0.0, float(x @ cov @ x)))
+
+
+def capacities(values, targets, owners, bought, ctx, k):
+    groups = {}
+    for code, v in values.items():
+        group = owners.get(code, code)
+        groups[group] = groups.get(group, 0) + v
+    band = k * ctx.rebalance_band
+    trim = band / 2 if ctx.rebalance_trim_mode == "to_band" else 0.0
+    return {
+        g: floor_cash(v - targets[g] - trim + 1e-9)
+        for g, v in groups.items()
+        if g not in bought and v > targets[g] + band + 1e-8
     }
 
 
-def classify_rebalance_status(status):
-    if status in {"disabled", "within_band"}:
-        return "policy_hold"
-    if status in {
-        "awaiting_existing_orders",
-        "cash_repair_or_exit_first",
-        "no_allocatable_capital",
-    }:
-        return "deferred_by_priority"
-    if status == "rebalance_planned":
-        return status
-    if status in {
-        "purchase_capacity_or_redemption_limited",
-        "rounded_purchase_capacity_insufficient",
-        "rounded_sale_search_limit_reached",
-        "no_post_fee_tracking_improvement",
-        "solver_fallback",
-        "solver_residual_failed",
-    }:
-        return "planner_unexecutable"
-    raise ValueError(f"unknown rebalance status: {status}")
+def choose_sales(codes, assets, cov, k, target_vol, owners, limits, ctx):
+    remaining = dict(limits)
+    x = assets.copy() / k
+    orders = {}
+    while (before := volatility(x, cov)) > target_vol + EPS:
+        choices = []
+        for i, code in enumerate(codes):
+            owner = owners.get(code, code)
+            if code in orders or cov[i, i] <= 0:
+                continue
+            cap = min(
+                remaining.get(owner, 0),
+                assets[i],
+                ctx.redemption_limits.get(code, assets[i]),
+            )
+            cents = int(round(floor_cash(cap) * 100))
+            if cents <= 0:
+                continue
+            # q(t) = x'Cx - 2t(Cx)i + t²Cii, t in fractions of K.
+            a = cov[i, i]
+            b = float(cov[i] @ x)
+            if b <= 0:
+                continue
+            points = {0, cents}
+            disc = b * b - a * (before**2 - target_vol**2)
+            for t in (b / a, (b - sqrt(max(0.0, disc))) / a):
+                j = int(t * k * 100)
+                points.update((j, j + 1))
+            for j in points:
+                if not 0 < j <= cents:
+                    continue
+                s = j / 100
+                trial = x.copy()
+                trial[i] -= s / k
+                after = volatility(trial, cov)
+                if after >= before - EPS:
+                    continue
+                fee = money(s - net_sale(s, ctx.sell_fees.get(code, 0)))
+                rank = (
+                    (0, s, fee, code)
+                    if after <= target_vol + EPS
+                    else (1, after, fee, code, s)
+                )
+                choices.append((rank, i, s))
+        if not choices:
+            break
+        _, i, s = min(choices)
+        code = codes[i]
+        owner = owners.get(code, code)
+        remaining[owner] = money(remaining[owner] - s)
+        orders[code] = s
+        x[i] -= s / k
+    # Re-evaluate after each deletion, never delete a whole batch in parallel.
+    changed = True
+    while changed:
+        changed = False
+        for code in reversed(list(orders)):
+            i = codes.index(code)
+            trial = x.copy()
+            trial[i] += orders[code] / k
+            if volatility(trial, cov) <= max(target_vol, volatility(x, cov)) + EPS:
+                x = trial
+                del orders[code]
+                changed = True
+    return orders
+
+
+def post_sales(plan, orders, ctx):
+    funds = dict(plan.funds)
+    proceeds = 0.0
+    for code, s in orders.items():
+        f = funds[code]
+        net = net_sale(s, ctx.sell_fees.get(code, 0))
+        funds[code] = replace(
+            f,
+            gross_sell=s,
+            net_sell_proceeds=net,
+            executable_holding=f.executable_holding - s,
+            allocation_state="REBALANCE",
+        )
+        proceeds += net
+    gross = money(sum(orders.values()))
+    return replace(
+        plan,
+        funds=funds,
+        total_gross_sell=gross,
+        total_net_sell_proceeds=money(proceeds),
+        pending_sale_proceeds=money(proceeds),
+        transaction_fees=money(plan.transaction_fees + gross - proceeds),
+    )
+
+
+def gate(plan, ctx, k):
+    if not ctx.rebalance_enabled:
+        return "disabled"
+    if ctx.pending_sale_proceeds or any(ctx.pending_sell_amounts.values()):
+        return "awaiting_existing_orders"
+    if ctx.exit_fund_codes or plan.total_gross_sell or plan.cash_reserve_shortfall:
+        return "cash_repair_or_exit_first"
+    if not ctx.carry_confirmed:
+        return "carry_unconfirmed"
+    if not k:
+        return "no_allocatable_capital"
+    return None
+
+
+def review_month(plan, ctx, history, kwargs, capital, *, advisory=True):
+    k = capital.base
+    hold = gate(plan, ctx, k)
+    risk = {
+        "band": ctx.rebalance_band,
+        "trim_mode": ctx.rebalance_trim_mode,
+        "triggered_exposures": [],
+        "conditional_buys_after_settlement": {},
+    }
+    info = {"status": hold or "insufficient_history"}
+    if not hold:
+        try:
+            plan, hold, info = review_exposure(
+                plan, ctx, history, kwargs, k, risk, advisory
+            )
+        except (RuntimeError, ArithmeticError, ValueError, np.linalg.LinAlgError):
+            hold = "solver_fallback"
+            info = {"status": hold}
+    risk["status"] = hold
+    risk["policy_decision"] = (
+        "rebalance_planned"
+        if hold == "rebalance_planned"
+        else "deferred_by_priority"
+        if hold
+        in (
+            "awaiting_existing_orders",
+            "cash_repair_or_exit_first",
+            "no_allocatable_capital",
+            "carry_unconfirmed",
+        )
+        else "policy_hold"
+    )
+    decisions = []
+    for code, f in plan.funds.items():
+        if f.gross_sell:
+            decisions.append(
+                sale_row(
+                    code,
+                    f.gross_sell,
+                    f.net_sell_proceeds,
+                    {
+                        "EXIT": "exit",
+                        "REBALANCE": "risk",
+                        "RESERVE_REPAIR": "reserve_repair",
+                    }[f.allocation_state],
+                )
+            )
+    if plan.risk_free_gross_sell:
+        s = plan.risk_free_gross_sell
+        decisions.append(
+            sale_row(RF, s, net_sale(s, ctx.sell_fees.get(RF, 0)), "reserve_repair")
+        )
+    return plan, dict(
+        policy_version=POLICY_VERSION,
+        rebalancing=risk,
+        risk_sale_analysis=risk,
+        return_adjustment_advisory=info,
+        sale_decisions=decisions,
+        investment_capital=k,
+        carry_confirmed=ctx.carry_confirmed,
+        carry_warning=None if ctx.carry_confirmed else "carry_unconfirmed",
+        carry_cash=capital.carry,
+        authorized_budget=capital.budget,
+        pending_investment_proceeds=money(
+            capital.pending
+            + plan.pending_sale_proceeds
+            - plan.reserve_repair_pending_proceeds
+        ),
+        pending_reserve_proceeds=money(
+            capital.repair + plan.reserve_repair_pending_proceeds
+        ),
+    )
+
+
+def sale_row(code, s, net, reason):
+    return dict(
+        code=code, gross_sell=s, net_pending=net, fee=money(s - net), reason=reason
+    )
+
+
+def review_exposure(plan, ctx, history, kwargs, k, risk, advisory):
+    from core.return_advisory import evaluate_adjustment
+
+    values = {c: f.executable_holding for c, f in plan.funds.items()}
+    targets = {c: f.target_holding for c, f in plan.funds.items()}
+    values[RF], targets[RF] = plan.risk_free_after, plan.target_risk_free
+    owners = kwargs["substitute_for"]
+    bought = {owners.get(c, c) for c, f in plan.funds.items() if f.gross_buy}
+    if plan.risk_free_gross_buy:
+        bought.add(RF)
+    caps = capacities(values, targets, owners, bought, ctx, k)
+    groups = {}
+    for c, v in values.items():
+        g = owners.get(c, c)
+        groups[g] = groups.get(g, 0) + v
+    risk.update(
+        triggered_exposures=list(caps),
+        max_deviation_after_new_money=max(
+            abs(v - targets[g]) for g, v in groups.items()
+        )
+        / k,
+        group_policy=f"low_turnover_{ctx.rebalance_trim_mode}",
+        group_trim_landing_ratio=0.5 if ctx.rebalance_trim_mode == "to_band" else 0.0,
+    )
+    codes = sorted(c for c in values if values[c] or targets[c])
+    h = window(history, codes, ctx, kwargs["timestamp"])
+    risk["observations"] = len(h)
+    if len(h) < 24 or not codes:
+        return plan, "insufficient_history", {"status": "insufficient_history"}
+    risk.update(window_start=str(h.index[0]), window_end=str(h.index[-1]))
+    cov = estimate_covariance(h)[0].values * 12
+    assets = np.array([values[c] for c in codes], dtype=float)
+    target = np.array([targets[c] / k for c in codes])
+    threshold = volatility(target, cov)
+    before = volatility(assets / k, cov)
+    orders = choose_sales(codes, assets, cov, k, threshold, owners, caps, ctx)
+    if orders:
+        plan = post_sales(plan, orders, ctx)
+        assets -= np.array([orders.get(c, 0.0) for c in codes])
+    after = volatility(assets / k, cov)
+    risk.update(
+        volatility_before=before,
+        volatility_after=after,
+        target_volatility=threshold,
+        target_reached=after <= threshold + EPS,
+    )
+    status = (
+        "rebalance_planned"
+        if orders
+        else ("within_band" if not caps else "no_risk_sale")
+    )
+    sold = {owners.get(c, c) for c in orders}
+    info = {"status": "simulation_only"}
+    if advisory:
+        try:
+            info = evaluate_adjustment(
+                plan,
+                ctx,
+                kwargs,
+                k,
+                h,
+                cov,
+                assets,
+                target,
+                {g: s for g, s in caps.items() if g not in sold},
+                sold,
+            )
+        except (RuntimeError, ArithmeticError, ValueError, np.linalg.LinAlgError):
+            info = {"status": "solver_fallback"}
+    return plan, status, info

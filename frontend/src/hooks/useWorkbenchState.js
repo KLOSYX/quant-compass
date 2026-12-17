@@ -261,7 +261,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
 
     const executionSettings = (live = false) => buildExecutionPayload({
         fundCodes, rebalanceEnabled, rebalanceTrimMode, rebalanceBand, availableCash,
-        redemptionLimits, pendingProceeds, pendingSells
+        ...settings, redemptionLimits, pendingProceeds, pendingSells
     }, live);
 
     const analysisSettings = (relationships = fundSubstituteFor) => buildAnalysisPayload({
@@ -281,6 +281,13 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     const hasAssets = fundCodes.length > 0;
     const hasAnalysis = Boolean(analysisResult);
     const hasReview = hasAnalysis || Boolean(confirmedPoint);
+    // This switch belongs only to historical simulations, never to live orders.
+    useEffect(() => {
+        backtestRevision.current++;
+        setStrategyResult(null);
+        setLoading(prev => prev.strategy ? { ...prev, strategy: false } : prev);
+    }, [settings.authorizeNext]);
+
     const planInputs = hasTarget ? JSON.stringify({
         ...analysisSettings(),
         ...executionSettings(true),
@@ -435,10 +442,10 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
 
             const [reference, actual] = await Promise.all([
                 postPortfolioRequest('backtest_strategies', {
-                    ...basePayload, initial_holdings: {}, initial_cash: 0, include_walk_forward: false
+                    ...basePayload, available_existing_cash: 0, carry_cash: 0, carry_confirmed: true, initial_holdings: {}, initial_cash: 0, include_walk_forward: false
                 }),
                 postPortfolioRequest('backtest_strategies', {
-                    ...basePayload, initial_holdings: holdingInputs(),
+                    ...basePayload, ...executionSettings(true), authorize_settled_next_period: settings.authorizeNext, initial_holdings: holdingInputs(),
                     initial_cash: parseFloat(currentCash) || 0, include_walk_forward: true
                 })
             ]);

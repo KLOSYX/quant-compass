@@ -18,12 +18,15 @@ _UNSPENT_REASON_LABELS = {
 
 
 _DEFERRED_HOLD_LABELS = {
+    "carry_unconfirmed": "尚未确认本期现金结转，暂缓普通减仓",
     "awaiting_existing_orders": "已有在途订单，待结算后重新评估再平衡",
     "cash_repair_or_exit_first": "现金储备修复或退出安排优先，本月暂缓普通再平衡",
     "no_allocatable_capital": "没有可配置资本，本月暂缓普通再平衡",
 }
 
 _REBALANCE_BLOCKS = {
+    "no_risk_sale": "本月未找到符合条件且能降低波动的卖单",
+    "insufficient_history": "缺少连续24个月的共同收益记录，暂缓风险卖出",
     "purchase_capacity_or_redemption_limited": "已触发再平衡，受申购承接额度或可赎回金额限制，本月无法生成卖单",
     "rounded_purchase_capacity_insufficient": "已触发再平衡，按步长和起购额取整后没有足够的可执行买单承接卖款",
     "rounded_sale_search_limit_reached": "已触发再平衡，取整搜索未找到可验证的卖单",
@@ -90,7 +93,7 @@ def build_fund_advice(
         unspent_reason_label = _unspent_reason_label(unspent_reason)
 
         if allocation_state == "REBALANCE":
-            reason = f"新增资金后仍超配，卖出修复目标；预计费用 {display['sell_fee']:.2f} 元，净款到账后再核验买入"
+            reason = f"超配且组合历史波动高于目标，卖出降低波动。预计费用 {display['sell_fee']:.2f} 元。下期到账并授权后再安排"
         elif allocation_state == "RESERVE_REPAIR":
             reason = f"卖出部分持仓补足现金储备，按配置费率估算费用 {display['sell_fee']:.2f} 元；到账前不计入可用现金"
         elif allocation_state == "EXIT":
@@ -170,7 +173,7 @@ def finalize_fund_advice(fund_advice, summary: RecommendationSummary):
         if after > current + 1e-9:
             action, reason = "Buy", "剩余流动性转入货基"
         elif after + 1e-9 < current:
-            action, reason = "Sell", "赎回货基补充调仓资金"
+            action, reason = "Sell", "赎回货基补足现金储备，到账前不计入可用现金"
         elif safe["gap"] < 0:
             action = "Hold"
             reason_code, reason = _overweight_hold_reason(

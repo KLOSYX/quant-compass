@@ -141,9 +141,9 @@ def test_fixed_target_independent_fee_ledger_uses_fixed_budget_without_sales():
     # B has the larger fractional remainder (50.49505 versus 49.50495),
     # so B receives the spare cent and February starts with the fresh 100.
     january_a = 500.0 + 49.50
-    january_b = 500.0 + 50.50 / 1.02
+    january_b = 500.0 + 49.51
     expected_a = january_a * 2.0
-    expected_b = january_b + 100.00 / 1.02
+    expected_b = january_b + 98.04
 
     assert january["Cash"] == pytest.approx(0.0)
     assert february["A"] == pytest.approx(expected_a)

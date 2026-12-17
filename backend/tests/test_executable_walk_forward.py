@@ -221,7 +221,7 @@ def test_all_benchmarks_share_fees_limits_and_external_cash_flows():
         round(metrics["total_transaction_fees"], 10) for metrics in strategies.values()
     }
     assert external_capital == {200.0}
-    assert fee_totals == {round(2 * (50.0 - 50.0 / 1.1), 10)}
+    assert fee_totals == {9.10}
     assert all(
         metrics["total_unfilled_target_gap"] > 0 for metrics in strategies.values()
     )

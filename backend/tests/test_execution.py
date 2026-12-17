@@ -12,7 +12,7 @@ from core.backtest import backtest_fixed_target
 from core.execution import execute_monthly_plan
 
 
-def test_execute_monthly_plan_reuses_net_exit_proceeds_and_balances_cash():
+def test_execute_monthly_plan_defers_net_exit_proceeds_and_balances_cash():
     result = execute_monthly_plan(
         fund_codes=["A", "B"],
         current_holdings={"A": 0.0, "B": 1000.0},
@@ -25,12 +25,12 @@ def test_execute_monthly_plan_reuses_net_exit_proceeds_and_balances_cash():
         investment_limits={},
         timestamp=date(2026, 7, 16),
         exit_fund_codes=["B"],
-        reuse_settled_sale_proceeds=True,
+        reuse_settled_sale_proceeds=False,
     )
 
-    assert result.funds["A"].gross_buy == pytest.approx(1090.0)
+    assert result.funds["A"].gross_buy == pytest.approx(100.0)
     assert result.funds["A"].target_holding == pytest.approx(1100.0)
-    assert result.funds["A"].executable_holding == pytest.approx(1090.0)
+    assert result.funds["A"].executable_holding == pytest.approx(100.0)
     assert result.funds["B"].gross_sell == pytest.approx(1000.0)
     assert result.funds["B"].net_sell_proceeds == pytest.approx(990.0)
     assert result.funds["B"].executable_holding == 0.0
@@ -73,6 +73,7 @@ def test_execute_monthly_plan_keeps_cash_and_risk_free_separate():
         minimum_cash_reserve=500.0,
         current_risk_free=100.0,
         target_risk_free=600.0,
+        available_existing_cash=500.0,
         target_cash=500.0,
         can_manage_risk_free=True,
         target_has_risk_free=True,
@@ -377,7 +378,7 @@ def test_recommendation_and_backtest_share_first_month_execution_vector():
         monthly_budget=100.0,
         sell_fee={"B": 0.01},
         exit_fund_codes=["B"],
-        reuse_settled_sale_proceeds=True,
+        reuse_settled_sale_proceeds=False,
         strategy_mode="fixed_weight",
     )
 
@@ -395,7 +396,7 @@ def test_recommendation_and_backtest_share_first_month_execution_vector():
         sell_fee={"B": 0.01},
         strategy_mode="fixed_weight",
         exit_fund_codes=["B"],
-        reuse_settled_sale_proceeds=True,
+        reuse_settled_sale_proceeds=False,
     )
 
     recommendation_by_code = {

@@ -88,6 +88,10 @@ class PortfolioSettings(FiniteBaseModel):
     )
     rebalance_band: StrictFloat = Field(default=0.02, ge=0, le=1)
     available_existing_cash: StrictFloat = Field(default=0.0, ge=0)
+    carry_cash: StrictFloat = Field(default=0.0, ge=0)
+    carry_confirmed: bool = Field(default=False, strict=True)
+    pending_investment_proceeds: StrictFloat = Field(default=0.0, ge=0)
+    pending_reserve_proceeds: StrictFloat = Field(default=0.0, ge=0)
     pending_sale_proceeds: StrictFloat = Field(default=0.0, ge=0)
     pending_sell_amounts: Dict[str, StrictFloat] = {}
     redemption_limits: Dict[str, StrictFloat] = {}
@@ -105,6 +109,13 @@ class PortfolioSettings(FiniteBaseModel):
 
     @model_validator(mode="after")
     def validate_planning_days(self):
+        fields = self.model_fields_set
+        if "pending_sale_proceeds" in fields and fields.intersection(
+            {"pending_investment_proceeds", "pending_reserve_proceeds"}
+        ):
+            raise ValueError("pending_sale_proceeds conflicts with split proceeds")
+        if getattr(self, "reuse_settled_sale_proceeds", False):
+            raise ValueError("reuse_settled_sale_proceeds must be false")
         days = len(self.planned_purchase_dates) or (
             self.planned_purchase_days if self.planned_purchase_days is not None else 21
         )
@@ -125,6 +136,7 @@ class AnalysisRequest(PortfolioSettings):
 
 
 class StrategyBacktestRequest(PortfolioSettings):
+    authorize_settled_next_period: bool = False
     weights: Dict[str, StrictFloat]
     fund_fees: Dict[str, StrictFloat]
     start_date: date

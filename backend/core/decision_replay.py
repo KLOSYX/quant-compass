@@ -314,6 +314,14 @@ def _execution_context(raw, market_order):
     raw.setdefault(
         "rebalance_trim_mode", raw.get("group_rebalance_trim_mode", "to_band")
     )
+    for key, default in (
+        ("carry_cash", 0.0),
+        ("carry_confirmed", False),
+        ("pending_reserve_proceeds", raw.get("pending_sale_proceeds", 0.0)),
+        ("estimation_window", 36),
+        ("risk_free_rate", None),
+    ):
+        raw.setdefault(key, default)
     obj = dict(_object(raw, ExecutionContext))
     for key in (
         "monthly_budget",
@@ -321,6 +329,8 @@ def _execution_context(raw, market_order):
         "min_purchase_amount",
         "available_existing_cash",
         "pending_sale_proceeds",
+        "pending_reserve_proceeds",
+        "carry_cash",
     ):
         _number(obj[key], minimum=0)
     if _number(obj["amount_step"], minimum=0) == 0:
@@ -331,6 +341,7 @@ def _execution_context(raw, market_order):
         "repair_cash_reserve",
         "reuse_settled_sale_proceeds",
         "rebalance_enabled",
+        "carry_confirmed",
     ):
         _bool(obj[key])
     _string(obj["allocation_method"])

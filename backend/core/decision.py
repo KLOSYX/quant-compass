@@ -17,12 +17,12 @@ from core.domain import (
 )
 from core.execution import EXECUTION_EPSILON, ExecutionResult, execute_monthly_plan
 from core.portfolio import decompose_selected_weights
-from core.rebalance_rounding import finalize_rounded_rebalance
-from core.rebalancing import classify_rebalance_status, plan_rebalance_sales
+from core.monthly_cash import capital_for
+from core.rebalancing import review_month, snapshot_returns
 from core.validation import non_negative_number, unit_interval_number
 
 
-DECISION_ENGINE_VERSION = "4.3"
+DECISION_ENGINE_VERSION = "5.0"
 
 
 @dataclass(frozen=True)
@@ -74,6 +74,11 @@ class ExecutionContext:
     rebalance_band: float = 0.02
     available_existing_cash: float = 0.0
     pending_sale_proceeds: float = 0.0
+    pending_reserve_proceeds: float = 0.0
+    carry_cash: float = 0.0
+    carry_confirmed: bool = False
+    estimation_window: int = 36
+    risk_free_rate: float | None = None
     pending_sell_amounts: Mapping[str, float] = field(default_factory=dict)
     redemption_limits: Mapping[str, float] = field(default_factory=dict)
     planned_purchase_dates: tuple = ()
@@ -89,10 +94,14 @@ class ExecutionContext:
             "amount_step",
             "available_existing_cash",
             "pending_sale_proceeds",
+            "carry_cash",
+            "pending_reserve_proceeds",
         ):
             object.__setattr__(
                 self, name, non_negative_number(getattr(self, name), name)
             )
+        if self.pending_reserve_proceeds > self.pending_sale_proceeds:
+            raise ValueError("pending_reserve_proceeds exceeds total pending")
         mode = self.group_rebalance_trim_mode or self.rebalance_trim_mode
         if mode not in {"to_band", "to_target"}:
             raise ValueError("invalid rebalance_trim_mode")
@@ -144,6 +153,8 @@ def plan_month(
     strategy: StrategySpec,
     context: ExecutionContext,
     as_of,
+    monthly_returns=None,
+    advisory=True,
 ) -> ExecutionResult:
     """One target-to-trade policy for live decisions and historical replay.
 
@@ -162,21 +173,8 @@ def plan_month(
         + context.monthly_budget
         + context.pending_sale_proceeds
     )
-    accessible = min(
-        context.monthly_budget + context.available_existing_cash,
-        max(0.0, state.cash + context.monthly_budget - context.minimum_cash_reserve),
-    )
-    reserve_deficit = max(
-        0.0, context.minimum_cash_reserve - state.cash - context.monthly_budget
-    )
-    capital = max(
-        0.0,
-        sum(holdings.values())
-        + current_risk_free
-        + accessible
-        + context.pending_sale_proceeds
-        - reserve_deficit,
-    )
+    capital_info = capital_for(state, context)
+    capital = capital_info.base
     risky_weights = selected["risky_weights"]
     target_total = capital * base_ratio
     targets = {
@@ -241,6 +239,7 @@ def plan_month(
         target_risk_free=target_risk_free,
         target_cash=target_cash,
         can_manage_risk_free=False,
+        independent_gaps=True,
         target_has_risk_free=float(selected["base_risk_free_ratio"]) > 0,
         allocation_method=context.allocation_method,
         execution_covariance=context.execution_covariance,
@@ -255,71 +254,12 @@ def plan_month(
         existing_pending_proceeds=context.pending_sale_proceeds,
     )
     execution = execute_monthly_plan(**kwargs)
-    rebalance = {"status": "disabled", "band": context.rebalance_band}
-    if context.rebalance_enabled:
-        if context.pending_sale_proceeds > 0 or any(
-            context.pending_sell_amounts.values()
-        ):
-            rebalance = {
-                "status": "awaiting_existing_orders",
-                "band": context.rebalance_band,
-            }
-        elif execution.total_gross_sell > 0 or execution.cash_reserve_shortfall > 0:
-            rebalance = {
-                "status": "cash_repair_or_exit_first",
-                "band": context.rebalance_band,
-            }
-        else:
-            all_targets = {
-                **targets,
-                **({"RiskFree": target_risk_free} if "RiskFree" in columns else {}),
-            }
-            values = {c: f.executable_holding for c, f in execution.funds.items()}
-            buys = {c: f.gross_buy for c, f in execution.funds.items()}
-            if "RiskFree" in columns:
-                values["RiskFree"] = execution.risk_free_after
-                buys["RiskFree"] = execution.risk_free_gross_buy
-            sales, rebalance = plan_rebalance_sales(
-                holdings=state.holdings,
-                targets=all_targets,
-                baseline_values=values,
-                baseline_buys=buys,
-                buy_fees=context.buy_fees,
-                sell_fees=context.sell_fees,
-                investment_limits=effective_investment_limits,
-                redemption_limits=context.redemption_limits,
-                available_budget=accessible,
-                band=context.rebalance_band,
-                timestamp=as_of,
-                planned_purchase_days=purchase_days,
-                min_purchase_amount=context.min_purchase_amount,
-                amount_step=context.amount_step,
-                substitute_for=substitute_for,
-                rebalance_trim_mode=context.rebalance_trim_mode,
-                allow_substitute_receiving=(
-                    context.allocation_method == "constrained_tracking"
-                    and context.execution_covariance is not None
-                    and bool(substitute_for)
-                ),
-                exit_fund_codes=explicit_exits,
-            )
-            if sales:
-                execution = finalize_rounded_rebalance(
-                    execution,
-                    sales,
-                    rebalance,
-                    execute=execute_monthly_plan,
-                    values=values,
-                    all_targets=all_targets,
-                    execution_kwargs=kwargs,
-                    substitute_for=substitute_for,
-                )
-    rebalance.setdefault("trim_mode", context.rebalance_trim_mode)
-    rebalance.setdefault("triggered_exposures", [])
-    rebalance["policy_decision"] = classify_rebalance_status(rebalance["status"])
+    execution, policy = review_month(
+        execution, context, monthly_returns, kwargs, capital_info, advisory=advisory
+    )
     diagnostics = {
         **execution.allocation_diagnostics,
-        "rebalancing": rebalance,
+        **policy,
         "purchase_dates": [str(d) for d in context.planned_purchase_dates],
         "planned_purchase_days": purchase_days,
         "planning_period_days": context.planning_period_days,
@@ -327,11 +267,25 @@ def plan_month(
         if context.planned_purchase_dates
         else "estimated_trading_days_no_calendar",
     }
+    closing_pending = execution.total_net_sell_proceeds + context.pending_sale_proceeds
+    residual = total_wealth - (
+        sum(f.executable_holding for f in execution.funds.values())
+        + execution.risk_free_after
+        + execution.cash_after
+        + closing_pending
+        + execution.transaction_fees
+    )
+    if abs(residual) > 1e-6:
+        raise RuntimeError("monthly closing balance does not reconcile")
+    diagnostics["constraint_residuals"] = dict(
+        diagnostics["constraint_residuals"], accounting_error=residual
+    )
     return replace(
         execution,
+        accounting_error=residual,
         allocation_diagnostics=diagnostics,
-        pending_sale_proceeds=execution.pending_sale_proceeds
-        + context.pending_sale_proceeds,
+        reserve_repair_pending_proceeds=policy["pending_reserve_proceeds"],
+        pending_sale_proceeds=closing_pending,
     )
 
 
@@ -352,6 +306,8 @@ def decide(decision_input: DecisionInput) -> DecisionResult:
 
     effective_context = decision_input.execution_context
     extra_warnings: list[str] = []
+    if not effective_context.carry_confirmed and effective_context.carry_cash:
+        extra_warnings.append("carry_unconfirmed")
     exit_set = {str(code) for code in effective_context.exit_fund_codes}
     holdings_map = decision_input.portfolio_state.holdings
     weights_map = decision_input.strategy_spec.target_weights
@@ -451,6 +407,7 @@ def decide(decision_input: DecisionInput) -> DecisionResult:
         strategy=decision_input.strategy_spec,
         context=effective_context,
         as_of=decision_input.as_of,
+        monthly_returns=snapshot_returns(snapshot, decision_input.as_of),
     )
     quality_ok = all(
         asset_return_verified(snapshot.return_quality, code)

@@ -1,3 +1,4 @@
+import { policyNotes } from './monthlyPolicy';
 import React, { useState } from 'react';
 import { AlertTriangle, Check, ClipboardCheck, Download, Info } from 'lucide-react';
 import { useLanguage } from './LanguageContext';
@@ -344,6 +345,12 @@ export default function MonthlyRecommendation({
                     </div>
                 )}
 
+                {result.policy_version && (
+                    <details className="checklist-group" open={Boolean(result.sale_decisions?.length || result.return_adjustment_advisory?.gross_sell || !result.carry_confirmed)}>
+                        <summary>{language === 'zh' ? '减仓依据与收益差距' : 'Sale rationale and return gap'}</summary>
+                        {policyNotes(result, language).map(line => <p className="diagnostic-copy" key={line}>{line}</p>)}
+                    </details>
+                )}
                 {sellItems.length > 0 && (
                     <div className="checklist-group">
                         <div className="checklist-group-head">

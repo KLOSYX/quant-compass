@@ -43,9 +43,9 @@ The core scope is monthly allocation within user-approved assets and guidance fo
 
 ### Existing implementation and remaining work
 
-The existing page retains target selection, holdings, monthly recommendations and backtests. Its only running strategy is `fixed_weight`: retain the selected target, use new contributions first, and suggest necessary sales when the remaining deviation exceeds the execution tolerance. Kelly and legacy tactical implementations and parameters have been removed; [the historical decision and evidence](analysis/KELLY_DECISION.md) remain.
+The existing page retains target selection, holdings, monthly recommendations and backtests. Its only running strategy is `fixed_weight`: retain the selected target, use new contributions first, and consider sales only for explicit exits, reserve repair or verifiable risk reduction. Kelly and legacy tactical implementations and parameters have been removed; [the historical decision and evidence](analysis/KELLY_DECISION.md) remain.
 
-Reanalysis does not overwrite a saved target. The default 2-percentage-point tolerance suppresses small trades; it is a transparent execution heuristic, not a calibrated optimum. Rebalancing minimizes fee-adjusted target deviation, then prefers fewer sales. Sales require receiving purchase capacity, and their proceeds stay pending until settlement. Existing cash can be reinvested only through `available_existing_cash`. CVaR and drawdown provide warnings and do not scale or cancel the monthly allocation.
+Reanalysis does not overwrite a saved target. The default 2-percentage-point tolerance suppresses small trades; it is a transparent execution heuristic, not a calibrated optimum. After purchases, ordinary sales require a confirmed cash carryover (including zero), overweight exposure, above-target historical volatility and a strict reduction in estimated volatility. They can proceed with all purchases capped. Sale proceeds stay pending throughout the month. Reconcile actual settlement and authorize reinvestment separately next period. Historical return comparisons never generate orders. Existing cash can be reinvested only through `available_existing_cash`. CVaR and drawdown provide warnings and do not scale or cancel the monthly allocation.
 
 Recommendations and backtests share the monthly planner. The existing comparison charts show contribution-only DCA, lump sum and fixed-target rebalancing, not multiple user workflows. External weights must be non-negative, sum to one, and refer only to the current universe. Small theoretical weights are retained; no implicit 50% single-fund cap is imposed.
 
@@ -179,13 +179,13 @@ Quant Compass 是供每月定投使用的家庭资产配置决策工具。每月
 
 ### 当前实现与待完善事项
 
-保留原有目标选择、持仓输入、月度建议及回测页面，唯一运行策略为 `fixed_weight`：沿用已选目标，新增资金优先，必要时卖出以恢复配置。Kelly 和旧战术策略的运行代码、参数已移除，[历史验证结论与证据](analysis/KELLY_DECISION.md)保留。
+保留原有目标选择、持仓输入、月度建议及回测页面，唯一运行策略为 `fixed_weight`：沿用已选目标，新增资金优先，普通卖出以降低组合风险为目的。Kelly 和旧战术策略的运行代码、参数已移除，[历史验证结论与证据](analysis/KELLY_DECISION.md)保留。
 
 系统生成候选后，首次目标也需确认。候选使用各标的自身历史均值与协方差，不再将债基收益向股票/黄金均值收缩；历史统计不是未来收益预测。带最优性验证的凸二次模型、数值证书与仍保留的经验参数见 [零基线模型](analysis/zero_baseline/MODEL.md)，离线检查见 [核验结果](analysis/zero_baseline/VALIDATION.md)。生产仍保留之前确认的固定20%协方差收缩，不自动切换 Ledoit–Wolf。
 
 重新分析不自动覆盖已保存目标。点击前沿点或恢复推荐点先展示各标的新旧权重与百分点差异，明确确认后才保存并清除旧方案结果；可预览并撤销最近一次目标切换。目标及上一份目标保存在当前浏览器，清除浏览器数据后会丢失。
 
-新增资金投入后仍超过默认 2 个百分点的偏差，才进入再平衡计算；这是一项明确的执行容忍规则，不是已校准的统计最优值。先改善扣费后的目标偏差，再减少不必要卖出。接收资金的标的须有购买容量；卖出款到账前单列，不能提前买入。存量现金只追加使用显式填写的 `available_existing_cash`。CVaR、回撤仅提示风险，不缩放目标或取消月度方案。
+每期核对结转现金（含零），单列投资和储备修复的已成交待收款。买入后，只有敞口超配超过容忍带、组合历史波动估计高于固定目标、卖出可降低波动，才建议普通减仓。默认容忍带为 2 个百分点。限购不妨碍降风险，收益不足只提示。卖款本期全部待收，下期按实际到账更新现金并另行授权。未确认结转、历史不足或有在途订单时仍保留基础买入安排。详见 [S1 月度决策](docs/contracts/2026-12-17-s1-monthly-policy.md)。存量现金只追加使用显式填写的 `available_existing_cash`。CVaR、回撤仅提示风险，不缩放目标或取消月度方案。
 
 建议和回测共用月度执行器。原对比图保留新增资金定投、一次投入及固定目标再平衡对照，没有新增产品入口。外部权重必须非负、和为 1、属于当前资产范围；不再静默修改，也不设置未经确认的统一单基金 50% 上限或清除微小理论权重。
 

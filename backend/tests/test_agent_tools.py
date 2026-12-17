@@ -62,8 +62,8 @@ def test_common_what_if_matches_actual_entrypoint_and_writes_nothing(
     independent = response.json()
     assert independent["market_snapshot_hash"] == result["market_snapshot_hash"]
     for projection, reference, expected_buys in (
-        (trial.data["baseline"], result, [1200, 1207.42, 608.02]),
-        (trial.data["scenario"], independent, [1200, 1921.42, 1010.02]),
+        (trial.data["baseline"], result, [1200, 1162.8, 582.9]),
+        (trial.data["scenario"], independent, [1200, 1876.8, 984.9]),
     ):
         rows = {row["code"]: row for row in projection["rows"]}
         assert list(rows) == ["Z", "A", "RiskFree", "Cash", "PendingCash"]
@@ -375,6 +375,9 @@ def test_sell_fee_and_receivables_reconcile_at_saved_cutoff(
         response = client.post(
             "/api/current_recommendation", json={**payload, **changes}
         )
+    if reuse:
+        assert response.status_code == 422 and "reuse_settled" in response.text
+        return
     assert response.status_code == 200, response.text
     decision = response.json()
     plan = context.plan.model_copy(update={"decision_hash": decision["decision_hash"]})

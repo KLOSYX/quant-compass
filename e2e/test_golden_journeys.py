@@ -267,6 +267,9 @@ def confirmed_weights(page):
 
 def fill_account(page, holdings, *, cash, contribution, reserve=None):
     open_monthly_step1(page)
+    confirm = page.get_by_role("checkbox", name=re.compile("已核对本期结转"))
+    confirm.check()
+    expect(confirm).to_be_checked()
     page.locator("#workbench-current-cash").fill(str(cash))
     page.locator("#workbench-monthly-budget").fill(str(contribution))
     if reserve is not None:
@@ -459,9 +462,12 @@ def test_e3_reanalysis_and_reload_preserve_confirmed_target(page):
 
 def test_e5_execution_mode_toggle_contribution_only_vs_rebalance(page):
     _, weights = start_and_confirm(page)
-    overweight = min(weights, key=weights.get)
+    overweight = "990001"
     fill_account(page, {overweight: 6_000}, cash=370, contribution=240)
     submitted_allow, result_allow = recommend(page)
+    assert "authorizeNext" not in submitted_allow
+    assert "authorize_settled_next_period" not in submitted_allow
+    assert submitted_allow["carry_confirmed"] is True
     assert submitted_allow["rebalance_enabled"] is True
     assert submitted_allow["rebalance_trim_mode"] == "to_band"
     assert result_allow["rebalancing"]["policy_decision"] == "rebalance_planned"
@@ -469,6 +475,9 @@ def test_e5_execution_mode_toggle_contribution_only_vs_rebalance(page):
 
     open_monthly_step1(page)
     page.get_by_role("radio", name=re.compile(r"仅用新增资金")).check()
+    expect(
+        page.get_by_role("checkbox", name=re.compile("已核对本期结转"))
+    ).to_be_visible()
     page.get_by_role("button", name="下一步：核对持仓").click()
     submitted_new, result_new = recommend(page)
     assert submitted_new["rebalance_enabled"] is False
@@ -481,6 +490,7 @@ def test_e5_execution_mode_toggle_contribution_only_vs_rebalance(page):
     expect(page.get_by_role("radio", name=re.compile(r"仅用新增资金"))).to_be_checked()
     page.get_by_role("button", name="下一步：核对持仓").click()
     submitted_reloaded, result_reloaded = recommend(page)
+    assert submitted_reloaded["carry_confirmed"] is False
     assert submitted_reloaded["rebalance_enabled"] is False
     assert result_reloaded["pending_sale_proceeds"] == 0
 
@@ -546,12 +556,12 @@ def assert_no_i18n_keys(text):
 
 def test_e4_bilingual_report_export(page, tmp_path):
     _, weights = start_and_confirm(page)
-    overweight = min(weights, key=weights.get)
+    overweight = "990001"
     fill_account(page, {overweight: 6_000}, cash=370, contribution=240)
     _, result = recommend(page)
     assert result["transaction_fees"] > 0
     conditional = result["rebalancing"]["conditional_buys_after_settlement"]
-    assert result["pending_sale_proceeds"] > 0 and conditional
+    assert result["pending_sale_proceeds"] > 0 and not conditional
     missing = []
     for language in ("zh", "en"):
         chinese = language == "zh"
@@ -575,22 +585,16 @@ def test_e4_bilingual_report_export(page, tmp_path):
         _, targets = report_rows(
             report, "选定目标配置" if chinese else "Selected Target Allocation"
         )
-        _, settled_buys = report_rows(
-            report,
-            "到账后条件买入" if chinese else "Conditional purchases after settlement",
-        )
+        assert (
+            "卖款本期不用" if chinese else "No sale proceeds are spendable"
+        ) in report_text
+        assert ("风险减仓" if chinese else "Risk reduction") in report_text
+        assert (
+            "到账后条件买入" if chinese else "Conditional purchases after settlement"
+        ) not in report_text
+        expect(page.locator(".action-check-card.is-conditional")).to_have_count(0)
         for code, weight in weights.items():
             assert targets[FUND_NAMES[code]] == [f"{weight:.2%}"]
-        for code, amount in conditional.items():
-            expect(
-                page.locator(".action-check-card.is-conditional").filter(
-                    has_text=FUND_NAMES[code]
-                )
-            ).to_contain_text(money(amount))
-            assert amount_from_text(settled_buys[FUND_NAMES[code]][0]) == Decimal(
-                f"{amount:.2f}"
-            )
-
         headers, orders = report_rows(
             report, "最终定投计划" if chinese else "Final DCA Plan"
         )

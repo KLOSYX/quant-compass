@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
+from core.monthly_cash import policy_inputs, simulation_inputs
 from api.recommendation_summary import recommendation_response_fields
 from api.models import (
     ActualFillRequest,
@@ -508,7 +509,6 @@ async def analyze_portfolio(request: AnalysisRequest):
                 "前沿数值求解未通过最优性验证，展示可行备用配置供确认，不宣称它是最优目标。"
             )
 
-        # --- Simulate Strategy Frontier ---
         start_date_str = fund_df.index.min().strftime("%Y-%m-%d")
         end_date_str = fund_df.index.max().strftime("%Y-%m-%d")
 
@@ -766,7 +766,6 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
         else:
             reference_portfolio_nav = pd.Series(1.0, index=fund_df.index, dtype=float)
 
-        # Calculate moving average based on ma_window
         ma_window = 12
         ma_series = reference_portfolio_nav.rolling(
             window=ma_window, min_periods=1
@@ -777,7 +776,6 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 status_code=400, detail="Insufficient data for calculation"
             )
 
-        # Get current (latest) values
         current_price = reference_portfolio_nav.iloc[-1]
         current_ma = ma_series.iloc[-1]
         latest_nav = float(reference_portfolio_nav.iloc[-1])
@@ -799,7 +797,6 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 ),
             )
 
-        # Calculate current equity value
         # Handle 'RiskFree' if passed (filter it out for equity calc)
         equity_holdings = {
             k: v for k, v in request.current_holdings.items() if k != "RiskFree"
@@ -999,7 +996,7 @@ async def get_current_recommendation(request: CurrentRecommendationRequest):
                 rebalance_band=request.rebalance_band,
                 rebalance_trim_mode=request.rebalance_trim_mode,
                 available_existing_cash=request.available_existing_cash,
-                pending_sale_proceeds=request.pending_sale_proceeds,
+                **policy_inputs(request),
                 pending_sell_amounts=request.pending_sell_amounts,
                 redemption_limits=request.redemption_limits,
                 planned_purchase_dates=tuple(request.planned_purchase_dates),
@@ -1248,6 +1245,7 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
         )
 
         common = dict(
+            simulation=simulation_inputs(request),
             initial_holdings=request.initial_holdings,
             initial_cash=request.initial_cash,
             available_existing_cash=request.available_existing_cash,
@@ -1316,6 +1314,7 @@ async def run_strategy_backtests(request: StrategyBacktestRequest):
                 rebalance_enabled=request.rebalance_enabled,
                 rebalance_band=request.rebalance_band,
                 group_rebalance_trim_mode=request.rebalance_trim_mode,
+                simulation=simulation_inputs(request),
                 available_existing_cash=request.available_existing_cash,
                 redemption_limits=request.redemption_limits,
                 buy_fees=request.buy_fee,

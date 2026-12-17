@@ -527,7 +527,11 @@ test('keeps a confirmed target across reanalysis and reload and sends pending ex
     fetchMock.mock.calls.filter(([url]) => url === '/api/current_recommendation').forEach(([, options]) => {
         const body = JSON.parse(options.body);
         expect(body.weights).toEqual(target.weights);
-        expect(body.pending_sale_proceeds).toBe(500);
+        expect(body).not.toHaveProperty('authorizeNext');
+        expect(body).not.toHaveProperty('authorize_settled_next_period');
+        expect(body.pending_reserve_proceeds).toBe(500);
+        expect(body.pending_investment_proceeds).toBe(0);
+        expect(body).not.toHaveProperty('pending_sale_proceeds');
         expect(body.pending_sell_amounts).toEqual({ A: 200 });
         expect(body.strategy_mode).toBe('fixed_weight');
     });
