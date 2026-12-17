@@ -7,18 +7,16 @@ import pytest
 from hypothesis import given, settings, strategies as st
 
 from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
-from core.rebalance_rounding import (
-    distribute_step_rounding_remainder,
-    trim_sales_to_target_net,
-)
+from core.rebalance_rounding import distribute_step_rounding_remainder
+from core.monthly_cash import minimum_sale, net_sale
 
 
-def test_trim_floors_gross_and_prioritizes_cheaper_sales():
-    trimmed = trim_sales_to_target_net(
-        {"expensive": 50, "cheap": 20}, target_net=25.019, sell_fees={"expensive": 0.1}
-    )
-    assert trimmed == {"cheap": 20, "expensive": 5.57}
-    assert 0 <= 25.019 - (20 + 0.9 * trimmed["expensive"]) < 0.01
+@given(st.integers(1, 1000000), st.integers(0, 900))
+def test_minimum_funding_is_exact(cents, permille):
+    fee = permille / 1000
+    sale = minimum_sale(cents / 100, cents / 10 + 1, fee)
+    assert net_sale(sale, fee) == cents / 100
+    assert net_sale(sale - 0.01, fee) < cents / 100
 
 
 @settings(derandomize=True, max_examples=60, deadline=None)
@@ -49,7 +47,7 @@ def test_largest_remainders_consume_whole_units_and_respect_caps(cents, n):
 
 @pytest.mark.parametrize("receivers", [10, 11, 12])
 @pytest.mark.parametrize("step", [0.01, 1, 10])
-def test_sale_net_is_absorbed_by_many_legal_conditional_purchases(receivers, step):
+def test_many_receivers_never_absorb_pending_cash(receivers, step):
     codes = [f"R{i}" for i in range(receivers)]
     weights = {"seller": 0.21, **dict.fromkeys(codes, 0.79 / receivers)}
     result = plan_month(
@@ -58,6 +56,7 @@ def test_sale_net_is_absorbed_by_many_legal_conditional_purchases(receivers, ste
         strategy=StrategySpec("fixed", weights),
         context=ExecutionContext(
             monthly_budget=137.21,
+            carry_confirmed=True,
             minimum_cash_reserve=600,
             amount_step=step,
             min_purchase_amount=1,
@@ -66,6 +65,10 @@ def test_sale_net_is_absorbed_by_many_legal_conditional_purchases(receivers, ste
             investment_limits={codes[0]: {"monthly_limit": 100}},
         ),
         as_of=pd.Timestamp("2026-11-30"),
+        monthly_returns=pd.DataFrame(
+            {**dict.fromkeys(codes, 0.0), "seller": [0.01, -0.01] * 12},
+            index=pd.date_range("2024-11-01", periods=24, freq="MS"),
+        ),
     )
     diagnostics = result.allocation_diagnostics["rebalancing"]
     assert (
@@ -76,10 +79,10 @@ def test_sale_net_is_absorbed_by_many_legal_conditional_purchases(receivers, ste
     pending = result.pending_sale_proceeds
     assert pending == pytest.approx(result.total_gross_sell * 0.993)
     orders = diagnostics["conditional_buys_after_settlement"]
-    assert len(orders) == receivers
-    assert -1e-7 <= pending - sum(orders.values()) <= 0.0100001
+    assert not orders and result.reused_sale_proceeds == 0
+    assert result.total_gross_buy <= 137.21
     assert all(
-        Decimal(str(v)) % Decimal(str(step)) == 0 and v >= 1 for v in orders.values()
+        Decimal(str(v.gross_buy)) % Decimal(str(step)) == 0
+        for v in result.funds.values()
     )
-    assert orders.get(codes[0], 0) + result.funds[codes[0]].gross_buy <= 100 + 1e-7
     assert result.cash_after >= 600 - 1e-7

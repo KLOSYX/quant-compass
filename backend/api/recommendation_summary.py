@@ -41,6 +41,24 @@ def recommendation_response_fields(
         "projected_cash": cash["cash_after"],
         "rebalancing": allocation.get("rebalancing"),
         **{
+            k: allocation[k]
+            for k in (
+                "policy_version",
+                "sale_decisions",
+                "risk_sale_analysis",
+                "return_adjustment_advisory",
+                "authorized_budget",
+                "carry_cash",
+                "carry_confirmed",
+                "carry_warning",
+                "investment_capital",
+                "pending_investment_proceeds",
+                "pending_reserve_proceeds",
+                "remaining_repair_shortfall",
+            )
+            if k in allocation
+        },
+        **{
             key: metrics[key]
             for key in (
                 "target_fund_ratio",

@@ -87,9 +87,14 @@ export function buildExecutionPayload(s, live = false) {
         rebalance_trim_mode: s.rebalanceTrimMode,
         rebalance_band: parseOr(s.rebalanceBand, 0) / 100,
         available_existing_cash: parseOr(s.availableCash, 0),
+        carry_cash: parseOr(s.carryCash, 0),
+        carry_confirmed: Boolean(s.carryConfirmed),
         redemption_limits: nonEmpty(s.redemptionLimits),
         ...(live ? {
-            pending_sale_proceeds: parseOr(s.pendingProceeds, 0),
+            ...(s.splitPending ? {
+                pending_investment_proceeds: parseOr(s.pendingProceeds, 0),
+                pending_reserve_proceeds: parseOr(s.pendingReserve, 0)
+            } : { pending_sale_proceeds: parseOr(s.pendingProceeds, 0) }),
             pending_sell_amounts: nonEmpty(s.pendingSells)
         } : {})
     };

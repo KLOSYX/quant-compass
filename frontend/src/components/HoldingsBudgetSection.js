@@ -119,7 +119,7 @@ export default function HoldingsBudgetSection({
     } = settings;
 
     const hasCustomExceptions = Number(availableCash) > 0
-        || Number(pendingProceeds) > 0
+        || Number(pendingProceeds) > 0 || Number(settings.pendingReserve) > 0 || Number(settings.carryCash) > 0
         || exceptionCodes.length > 0
         || Number(plannedPurchaseDays) !== 21
         || Number(planningPeriodDays) !== 30
@@ -235,6 +235,10 @@ export default function HoldingsBudgetSection({
                             </div>
                         </fieldset>
 
+                        <label className="form-label">
+                            <input type="checkbox" checked={Boolean(settings.carryConfirmed)}
+                                    onChange={e => settings.setCarryConfirmed(e.target.checked)} /> {t('confirm_carry')}
+                        </label>
                         <div className="exceptions-wrap">
                             <button
                                 type="button"
@@ -259,12 +263,26 @@ export default function HoldingsBudgetSection({
                                     <div className="settings-fields">
                                         <div className="form-group">
                                             <label className="form-label" htmlFor="available-cash">{t('available_cash')}</label>
-                                            <input id="available-cash" className="form-input" type="number" min="0" value={availableCash} onChange={e => { setAvailableCash(e.target.value); localStorage.setItem('availableCash', e.target.value); }} />
+                                            <input id="available-cash" className="form-input" type="number" min="0" value={availableCash} onChange={e => { setAvailableCash(e.target.value); settings.setCarryConfirmed(false); }} />
                                         </div>
                                         <div className="form-group">
-                                            <label className="form-label" htmlFor="pending-proceeds">{t('pending_proceeds')}</label>
-                                            <input id="pending-proceeds" className="form-input" type="number" min="0" value={pendingProceeds} onChange={e => { setPendingProceeds(e.target.value); localStorage.setItem('pendingProceeds', e.target.value); }} />
+                                            <label className="form-label" htmlFor="pending-proceeds">{t('investment_pending')}</label>
+                                            <input id="pending-proceeds" className="form-input" type="number" min="0" value={pendingProceeds} onChange={e => { setPendingProceeds(e.target.value); }} />
                                             <p className="field-help">{t('pending_proceeds_help')}</p>
+                                        </div>
+                                        <div className="form-group">
+                                            <p className="field-help">{t('legacy_reserve_pending')}</p>
+                                            <label className="form-label" htmlFor="reserve-pending">{t('reserve_pending')}</label>
+                                            <input id="reserve-pending" className="form-input" type="number" min="0" step="0.01" value={settings.pendingReserve ?? 0}
+                                                onChange={e => { settings.setPendingReserve(e.target.value); localStorage.removeItem('pendingProceeds'); }} />
+                                        </div>
+                                        <div className="form-group">
+                                            <label className="form-label" htmlFor="carry-cash">{t('carry_cash')}</label>
+                                            <input id="carry-cash" className="form-input" type="number" min="0" step="0.01" value={settings.carryCash ?? 0}
+                                                onChange={e => { settings.setCarryCash(e.target.value); settings.setCarryConfirmed(false); }} />
+                                            <p className="field-help">{t('carry_help')}</p>
+                                            <label><input type="checkbox" checked={Boolean(settings.authorizeNext)}
+                                                onChange={e => settings.setAuthorizeNext(e.target.checked)} /> {t('simulate_next')}</label>
                                         </div>
                                     </div>
 

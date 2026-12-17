@@ -7,6 +7,7 @@ from typing import Mapping, Sequence
 from core.classification import calculate_exposure_metrics
 from core.decision import DecisionInput, DecisionResult
 from core.execution import FundExecution
+from core.monthly_cash import net_buy, net_sale
 from core.limits import get_monthly_investment_limits
 
 
@@ -55,7 +56,7 @@ def fund_display_values(
             fund.code,
             "Risk",
             fund.gross_buy,
-            fund.gross_buy / (1 + fund.buy_fee_rate),
+            net_buy(fund.gross_buy, fund.buy_fee_rate),
             fund.gross_sell,
             fund.net_sell_proceeds,
         ),
@@ -267,9 +268,9 @@ def summarize_recommendation(
             "RiskFree",
             "RiskFree",
             gross_buy,
-            gross_buy / (1 + context.buy_fees.get("RiskFree", 0.0)),
+            net_buy(gross_buy, context.buy_fees.get("RiskFree", 0.0)),
             gross_sell,
-            gross_sell * (1 - context.sell_fees.get("RiskFree", 0.0)),
+            net_sale(gross_sell, context.sell_fees.get("RiskFree", 0.0)),
         )
         flows.append(flow)
         rows["RiskFree"] = {
@@ -294,9 +295,7 @@ def summarize_recommendation(
         ),
         "change_amount": abs(execution.cash_after - state.cash),
     }
-    new_pending = float(execution.pending_sale_proceeds) - float(
-        context.pending_sale_proceeds
-    )
+    new_pending = execution.total_net_sell_proceeds - execution.reused_sale_proceeds
     if execution.pending_sale_proceeds > 0 or context.pending_sale_proceeds > 0:
         rows["PendingCash"] = _holding_row(
             "PendingCash",
@@ -336,8 +335,26 @@ def summarize_recommendation(
             "rows": flows,
         },
         settlement={
+            **{
+                key: diagnostics[key]
+                for key in (
+                    "sale_decisions",
+                    "return_adjustment_advisory",
+                    "risk_sale_analysis",
+                    "policy_version",
+                    "carry_confirmed",
+                    "carry_warning",
+                    "investment_capital",
+                    "authorized_budget",
+                    "carry_cash",
+                    "pending_investment_proceeds",
+                    "pending_reserve_proceeds",
+                    "remaining_repair_shortfall",
+                )
+                if key in diagnostics
+            },
             "opening_pending": context.pending_sale_proceeds,
-            "settled_sale_proceeds": execution.total_net_sell_proceeds - new_pending,
+            "settled_sale_proceeds": execution.reused_sale_proceeds,
             "new_pending": new_pending,
             "pending_after": execution.pending_sale_proceeds,
             "condition": rebalancing.get("condition")

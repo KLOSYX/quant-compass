@@ -13,26 +13,40 @@ from core.portfolio import decompose_selected_weights
 from core.risk import estimate_account_risk
 
 
-def plan(holdings=None, cash=0, weights=None, **settings):
+def history(codes, risky="A"):
+    frame = pd.DataFrame(
+        0.0, columns=codes, index=pd.date_range("2022-01-01", periods=60, freq="MS")
+    )
+    frame[risky] = [0.05, -0.05] * 30
+    return frame
+
+
+def plan(holdings=None, cash=0, weights=None, risky="A", **settings):
     weights = weights or {"A": 0.5, "B": 0.5}
     return plan_month(
         columns=list(weights),
         state=PortfolioState(holdings or {"A": 70000, "B": 30000}, cash),
         strategy=StrategySpec("confirmed", weights),
-        context=ExecutionContext(**{"monthly_budget": 10000, **settings}),
+        context=ExecutionContext(
+            **{"monthly_budget": 10000, "carry_confirmed": True, **settings}
+        ),
         as_of="2026-09-19",
+        monthly_returns=history(weights, risky),
     )
 
 
-def test_new_money_first_then_only_necessary_sale_and_conditional_purchase():
+def test_new_money_first_then_risk_sale_without_conditional_purchase():
     result = plan()
     assert result.funds["B"].gross_buy == 10000
     assert result.funds["A"].gross_sell == pytest.approx(13900, abs=0.01)
     assert result.pending_sale_proceeds == pytest.approx(13900, abs=0.01)
     assert result.cash_after == 0
-    assert result.allocation_diagnostics["rebalancing"][
-        "conditional_buys_after_settlement"
-    ]["B"] == pytest.approx(13900, abs=0.01)
+    assert (
+        result.allocation_diagnostics["rebalancing"][
+            "conditional_buys_after_settlement"
+        ]
+        == {}
+    )
 
 
 def test_contributions_sufficient_to_restore_target_require_no_sales():
@@ -41,16 +55,16 @@ def test_contributions_sufficient_to_restore_target_require_no_sales():
     assert result.funds["B"].executable_holding == 60000
 
 
-@pytest.mark.parametrize("cap,sale", [(0, 0), (10000, 0), (12000, 2000)])
-def test_sales_require_additional_receiving_capacity(cap, sale):
+@pytest.mark.parametrize("cap,sale", [(0, 13900), (10000, 13900), (12000, 13900)])
+def test_sales_independent_of_receiving_capacity(cap, sale):
     result = plan(investment_limits={"B": {"monthly_limit": cap}})
     assert result.total_gross_sell == pytest.approx(sale, abs=0.01)
     assert result.funds["B"].gross_buy <= cap
 
 
-def test_shortfall_below_purchase_minimum_does_not_trigger_a_sale():
+def test_purchase_minimum_does_not_veto_risk_sale():
     result = plan(monthly_budget=0, min_purchase_amount=50000)
-    assert result.total_gross_sell == 0
+    assert result.total_gross_sell == 19000
 
 
 @pytest.mark.parametrize("buy_fee", [0, 0.01])
@@ -72,8 +86,8 @@ def test_blocked_target_preserves_partial_rebalance_without_overbuying(buy_fee):
     assert result.funds["B"].gross_buy == 10000
     assert result.cash_after == 5000
     assert result.pending_sale_proceeds == pytest.approx(result.total_gross_sell)
-    assert sum(conditional.values()) >= result.pending_sale_proceeds - 0.01
-    assert (10000 + conditional["B"]) / (1 + buy_fee) <= 33000 + 0.01
+    assert conditional == {}
+    assert result.funds["B"].executable_holding <= 33000
     assert (
         sum(f.executable_holding for f in result.funds.values())
         + result.cash_after
@@ -154,16 +168,15 @@ def test_small_deviation_does_not_trigger_sale_and_large_confirmed_change_does()
     held = {"A": 50000, "B": 50000}
     small = plan(holdings=held, monthly_budget=0, weights={"A": 0.51, "B": 0.49})
     assert small.total_gross_sell == 0
-    large = plan(holdings=held, monthly_budget=0, weights={"A": 0.7, "B": 0.3})
+    large = plan(
+        risky="B", holdings=held, monthly_budget=0, weights={"A": 0.7, "B": 0.3}
+    )
     assert large.funds["B"].gross_sell == pytest.approx(19000, abs=0.01)
 
 
 def test_solver_failure_retains_buy_plan():
-    from types import SimpleNamespace
-
     with patch(
-        "core.rebalancing.linprog",
-        return_value=SimpleNamespace(success=False, message="unavailable"),
+        "core.rebalancing.estimate_covariance", side_effect=RuntimeError("unavailable")
     ):
         result = plan()
     assert result.funds["B"].gross_buy == 10000
@@ -193,19 +206,27 @@ def test_purchase_dates_must_be_real_remaining_plan_dates():
     assert len(result.allocation_diagnostics["purchase_dates"]) == 2
 
 
-def test_settled_rebalance_proceeds_are_reinvested_on_next_replay_period():
+@pytest.mark.parametrize("authorize", [False, True])
+def test_settled_rebalance_proceeds_require_next_period_authorization(authorize):
     prices = pd.DataFrame(
         {"A": [1, 1, 1], "B": [1, 1, 1]},
         index=pd.date_range("2026-01-31", periods=3, freq="ME"),
     )
     result = backtest_fixed_target(
-        prices, {"A": 0.5, "B": 0.5}, 0, initial_holdings={"A": 70000, "B": 30000}
+        prices,
+        {"A": 0.5, "B": 0.5},
+        0,
+        initial_holdings={"A": 70000, "B": 30000},
+        simulation={"carry_confirmed": True, "authorize_next": authorize},
+        estimation_nav=(1 + history(prices.columns)).cumprod(),
     )
     assert result["attribution"]["2026-01"]["PendingCash"] == pytest.approx(
         19000, abs=0.01
     )
     assert result["attribution"]["2026-02"]["A"] == pytest.approx(51000, abs=0.01)
-    assert result["attribution"]["2026-02"]["B"] == pytest.approx(49000, abs=0.01)
+    assert result["attribution"]["2026-02"]["B"] == pytest.approx(
+        49000 if authorize else 30000, abs=0.01
+    )
     assert result["execution"]["2026-02"]["total_gross_sell"] == 0
 
 
@@ -251,7 +272,7 @@ def test_randomized_cash_fee_limit_and_holdings_conservation():
 
 def test_solver_exception_preserves_new_money_plan():
     with patch(
-        "core.rebalancing.linprog", side_effect=ValueError("solver unavailable")
+        "core.rebalancing.choose_sales", side_effect=ValueError("solver unavailable")
     ):
         result = plan()
     assert result.total_gross_sell == 0
@@ -301,14 +322,19 @@ def test_a2_only_breached_exposure_sells_and_backtest_matches(mode, sale):
     assert result.funds["A"].gross_sell == pytest.approx(sale, abs=0.01)
     assert result.funds["B"].gross_sell == 0
     replay = backtest_fixed_target(
-        pd.DataFrame(1.0, columns=codes, index=[pd.Timestamp("2026-11-30")]),
+        pd.DataFrame(1.0, columns=codes, index=[pd.Timestamp("2026-09-30")]),
         weights,
         0,
         initial_holdings=holdings,
+        simulation={"carry_confirmed": True},
+        estimation_nav=(1 + history(codes)).cumprod(),
         **common,
     )
-    trades = replay["execution"]["2026-11"]
-    assert trades["allocation_diagnostics"]["rebalancing"] == rebal
+    trades = replay["execution"]["2026-09"]
+    replayed = trades["allocation_diagnostics"]["rebalancing"].copy()
+    for key in ("volatility_after", "volatility_before", "target_volatility"):
+        assert replayed.pop(key) == pytest.approx(rebal.pop(key), abs=1e-14)
+    assert replayed == rebal
     assert trades["total_gross_sell"] == result.total_gross_sell
     disabled = plan(
         holdings=holdings,
@@ -349,9 +375,9 @@ def test_underweight_breach_alone_does_not_drag_any_overweight_fund_into_sales()
             "awaiting_existing_orders",
         ),
         (
-            {"investment_limits": {"B": {"monthly_limit": 0}}},
-            "planner_unexecutable",
-            "purchase_capacity_or_redemption_limited",
+            {"carry_confirmed": False},
+            "deferred_by_priority",
+            "carry_unconfirmed",
         ),
     ],
 )
@@ -368,12 +394,12 @@ def test_overweight_row_explains_decision(inputs, decision, status):
         == {
             "disabled": "hold_rebalance_disabled",
             "awaiting_existing_orders": "hold_awaiting_existing_orders",
-            "purchase_capacity_or_redemption_limited": "hold_planner_purchase_capacity_or_redemption_limited",
+            "carry_unconfirmed": "hold_carry_unconfirmed",
         }[status]
     )
     assert {
         "disabled": "关闭",
-        "purchase_capacity_or_redemption_limited": "无法生成卖单",
+        "carry_unconfirmed": "尚未确认",
         "awaiting_existing_orders": "在途订单",
     }[status] in row["reason"]
 

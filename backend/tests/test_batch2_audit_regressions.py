@@ -42,9 +42,7 @@ from main import app
 client = TestClient(app)
 
 
-# ---------------------------------------------------------------------------
 # #3: Substitution group low-turnover rebalancing & multi-asset QP cap
-# ---------------------------------------------------------------------------
 
 
 def test_substitution_group_exposure_constrains_buys_and_retains_substitute():
@@ -69,6 +67,16 @@ def test_substitution_group_exposure_constrains_buys_and_retains_substitute():
     assert result.funds["A_sub"].gross_buy == pytest.approx(0.0)
 
 
+def _group_history(risky):
+    frame = pd.DataFrame(
+        0.0,
+        columns=["A", "A_sub", "S", "B", "C"],
+        index=pd.date_range("2021-01-01", periods=72, freq="MS"),
+    )
+    frame[risky] = [0.05, -0.05] * 36
+    return frame
+
+
 def test_substitution_group_on_target_does_not_sell_substitute_when_primary_reopens():
     """#3 low-turnover: A=0, A_sub=1000, B=1000 (targets 1000/1000) -> within_band, sell 0."""
     result = plan_month(
@@ -79,10 +87,12 @@ def test_substitution_group_on_target_does_not_sell_substitute_when_primary_reop
         strategy=StrategySpec("fixed", {"A": 0.5, "A_sub": 0.0, "B": 0.5}),
         context=ExecutionContext(
             monthly_budget=0.0,
+            carry_confirmed=True,
             substitution_groups=(SubstitutionGroup("gA", "A", ("A_sub",)),),
             rebalance_enabled=True,
             rebalance_band=0.02,
         ),
+        monthly_returns=_group_history("A_sub"),
         as_of=date(2026, 9, 19),
     )
 
@@ -99,6 +109,7 @@ def test_overweight_substitution_group_trims_with_buffer_and_avoids_chatter():
     strategy = StrategySpec("fixed", {"A": 0.5, "A_sub": 0.0, "B": 0.5})
     common_ctx = dict(
         monthly_budget=0.0,
+        carry_confirmed=True,
         substitution_groups=(SubstitutionGroup("gA", "A", ("A_sub",)),),
         sell_fees={"A": 0.01, "A_sub": 0.001},
         rebalance_enabled=True,
@@ -110,6 +121,7 @@ def test_overweight_substitution_group_trims_with_buffer_and_avoids_chatter():
         state=common_state,
         strategy=strategy,
         context=ExecutionContext(**common_ctx, group_rebalance_trim_mode="to_band"),
+        monthly_returns=_group_history("A_sub"),
         as_of=date(2026, 9, 19),
     )
     # Group A is 1200 vs buffered landing 1050 -> trims ~150 from lower-fee A_sub only.
@@ -130,6 +142,7 @@ def test_overweight_substitution_group_trims_with_buffer_and_avoids_chatter():
         ),
         strategy=strategy,
         context=ExecutionContext(**common_ctx, group_rebalance_trim_mode="to_band"),
+        monthly_returns=_group_history("A_sub"),
         as_of=date(2026, 10, 19),
     )
     assert next_month.funds["A"].gross_sell == pytest.approx(0.0)
@@ -141,6 +154,7 @@ def test_overweight_substitution_group_trims_with_buffer_and_avoids_chatter():
         state=common_state,
         strategy=strategy,
         context=ExecutionContext(**common_ctx, group_rebalance_trim_mode="to_target"),
+        monthly_returns=_group_history("A_sub"),
         as_of=date(2026, 9, 19),
     )
     # Trim-to-target sells ~200 from lower-fee A_sub to return group to ~1000.
@@ -149,8 +163,8 @@ def test_overweight_substitution_group_trims_with_buffer_and_avoids_chatter():
     assert to_band.funds["A_sub"].gross_sell < to_target.funds["A_sub"].gross_sell
 
 
-def test_rebalance_sale_proceeds_can_be_absorbed_by_qualified_substitute():
-    """#3 P1 review counterexample: B=1000, A limit=0, S qualified substitute, new=0 -> sell B 500, buy S 500."""
+def test_qualified_substitute_does_not_consume_pending_rebalance_sale():
+    """#3 P1 review counterexample: B=1000, A limit=0, S qualified substitute, new=0 -> sell B 490, buy S 0."""
     cov = pd.DataFrame(
         [
             [0.0400, 0.0390, 0.0000],
@@ -166,6 +180,7 @@ def test_rebalance_sale_proceeds_can_be_absorbed_by_qualified_substitute():
         strategy=StrategySpec("fixed", {"A": 0.5, "S": 0.0, "B": 0.5}),
         context=ExecutionContext(
             monthly_budget=0.0,
+            carry_confirmed=True,
             investment_limits={"A": {"monthly_limit": 0.0}},
             substitution_groups=(SubstitutionGroup("gA", "A", ("S",)),),
             allocation_method="constrained_tracking",
@@ -173,16 +188,15 @@ def test_rebalance_sale_proceeds_can_be_absorbed_by_qualified_substitute():
             rebalance_enabled=True,
             rebalance_band=0.02,
         ),
+        monthly_returns=_group_history("B"),
         as_of=date(2026, 9, 19),
     )
 
-    # Optimal QP substitute hedge ratio is cov(A,S)/var(S) = 0.039/0.040 = 0.975 -> 487.50,
-    # and the rounded-sale back-solver trims B's sale from 500 down to 487.50 so zero cash is stranded.
-    assert result.funds["B"].gross_sell == pytest.approx(487.5)
-    assert result.pending_sale_proceeds == pytest.approx(487.5)
+    assert result.funds["B"].gross_sell == result.pending_sale_proceeds == 490
+    assert result.funds["S"].gross_buy == 0
     rebal = result.allocation_diagnostics["rebalancing"]
     assert rebal["status"] == "rebalance_planned"
-    assert rebal["conditional_buys_after_settlement"] == {"S": pytest.approx(487.5)}
+    assert rebal["conditional_buys_after_settlement"] == {}
 
 
 def test_backtest_compares_group_trim_to_band_vs_to_target_over_multi_month_path():
@@ -198,6 +212,8 @@ def test_backtest_compares_group_trim_to_band_vs_to_target_over_multi_month_path
         index=dates,
     )
     common = dict(
+        estimation_nav=(1 + _group_history("A_sub")[nav.columns]).cumprod(),
+        simulation={"carry_confirmed": True},
         df_nav=nav,
         weights_dict={"A": 0.5, "A_sub": 0.0, "B": 0.5},
         monthly_investment=0.0,
@@ -277,9 +293,7 @@ def test_constrained_tracking_qp_uses_substitute_even_when_other_strategic_fills
     )
 
 
-# ---------------------------------------------------------------------------
 # #4: RiskFree missing rate fallback, zero-target deviation & unspent budget split
-# ---------------------------------------------------------------------------
 
 
 def _verified_daily_df(codes: list[str]) -> pd.DataFrame:
@@ -398,9 +412,7 @@ def test_unspent_budget_separates_risky_allocator_from_account_after_riskfree_bu
     assert diag["unspent_reason"] is None
 
 
-# ---------------------------------------------------------------------------
 # #5: PendingCash opening / change / ending three-column reconciliation
-# ---------------------------------------------------------------------------
 
 
 def test_pending_cash_row_reconciles_opening_change_and_ending_balance(monkeypatch):
@@ -432,9 +444,7 @@ def test_pending_cash_row_reconciles_opening_change_and_ending_balance(monkeypat
     assert total_opening == pytest.approx(130.0)
 
 
-# ---------------------------------------------------------------------------
 # #6: Separate UTC snapshot timestamp from Shanghai business date
-# ---------------------------------------------------------------------------
 
 
 def test_planned_purchase_dates_use_shanghai_business_date_while_preserving_utc_as_of(
@@ -576,9 +586,7 @@ def test_group_target_reached_reported_alongside_per_fund_deviations(monkeypatch
     assert body["group_target_reached"] is True
 
 
-# ---------------------------------------------------------------------------
 # #8: Dividend parsing ("每份派现金", per-row isolation, no date cross-filling)
-# ---------------------------------------------------------------------------
 
 
 def test_dividend_parser_supports_per_single_share_and_isolates_bad_rows(monkeypatch):
@@ -710,9 +718,7 @@ def test_single_dividend_missing_payment_or_record_date_degrades_quality_and_blo
         )
 
 
-# ---------------------------------------------------------------------------
 # #9: Money-fund reverse chronological order, exact duplicate dedup & conflict error
-# ---------------------------------------------------------------------------
 
 
 def test_money_fund_nav_sorts_before_compounding_dedups_exact_and_rejects_conflicts():
@@ -761,9 +767,7 @@ def test_money_fund_nav_sorts_before_compounding_dedups_exact_and_rejects_confli
         )
 
 
-# ---------------------------------------------------------------------------
 # #10: Synthetic RiskFree unified calendar-day / 365.25 convention
-# ---------------------------------------------------------------------------
 
 
 def test_synthetic_risk_free_uses_unified_calendar_day_compounding():
@@ -781,9 +785,7 @@ def test_synthetic_risk_free_uses_unified_calendar_day_compounding():
     )
 
 
-# ---------------------------------------------------------------------------
 # #11: Same-day XIRR, all-zero max drawdown, and exact empirical CVaR
-# ---------------------------------------------------------------------------
 
 
 def test_xirr_returns_none_for_same_day_zero_sum_cash_flows():
@@ -836,9 +838,7 @@ def test_cvar_loss_uses_exact_empirical_tail_expectation_and_handles_boundaries(
     assert diag_80["confidence_status"] == "low"
 
 
-# ---------------------------------------------------------------------------
 # Defensive boundaries: ledger reinvest date order & walk-forward empty frontier
-# ---------------------------------------------------------------------------
 
 
 def test_ledger_rejects_reinvest_confirmation_before_ex_date():
@@ -889,9 +889,7 @@ def test_walk_forward_does_not_skip_month_returns_or_dividends_if_frontier_is_em
     )
 
 
-# ---------------------------------------------------------------------------
 # Batch 2 round-2 review regressions (3 P1 + 2 P2)
-# ---------------------------------------------------------------------------
 
 
 def test_exited_zero_holding_substitute_is_blocked_from_immediate_and_rebalance_buys():
@@ -930,7 +928,7 @@ def test_exited_zero_holding_substitute_is_blocked_from_immediate_and_rebalance_
             no_budget.allocation_diagnostics["rebalancing"].get(
                 "conditional_buys_after_settlement"
             )
-            is None
+            == {}
         )
 
         # With new budget=100: S must NOT be bought immediately either; cash retains 100.
@@ -985,13 +983,13 @@ def test_exited_zero_holding_substitute_is_blocked_from_immediate_and_rebalance_
         ),
         as_of=date(2026, 9, 19),
     )
-    assert with_alt.funds["B"].gross_sell == pytest.approx(487.50, abs=0.05)
+    assert with_alt.funds["B"].gross_sell == 0
     assert with_alt.funds["S"].gross_buy == pytest.approx(0.0)
     cond = with_alt.allocation_diagnostics["rebalancing"][
         "conditional_buys_after_settlement"
     ]
     assert "S" not in cond
-    assert cond["S2"] == pytest.approx(487.50, abs=0.05)
+    assert cond == {}
 
 
 def test_unverified_substitute_cannot_trigger_rebalance_sales_in_api_or_decide(
@@ -1055,7 +1053,7 @@ def test_unverified_substitute_cannot_trigger_rebalance_sales_in_api_or_decide(
     assert advice["B"]["action"] == "Hold"
     assert advice["B"]["amount"] == pytest.approx(0.0)
     assert advice["S"]["amount"] == pytest.approx(0.0)
-    assert body["rebalancing"].get("conditional_buys_after_settlement") is None
+    assert body["rebalancing"].get("conditional_buys_after_settlement") == {}
 
     # Verifiable trades under the confirmed target still execute cleanly (A buys 50, S buys 0, Cash gets 50).
     resp_budget = client.post(
@@ -1213,6 +1211,7 @@ def test_to_band_and_to_target_share_same_per_group_outer_trigger_condition():
     """P2: When group A is inside its 5% band (51% vs 50%) while C breaches band, neither mode sells group A."""
     common_ctx = dict(
         monthly_budget=0.0,
+        carry_confirmed=True,
         substitution_groups=(SubstitutionGroup("gA", "A", ("S",)),),
         rebalance_enabled=True,
         rebalance_band=0.05,
@@ -1227,6 +1226,7 @@ def test_to_band_and_to_target_share_same_per_group_outer_trigger_condition():
         state=state,
         strategy=strategy,
         context=ExecutionContext(**common_ctx, group_rebalance_trim_mode="to_band"),
+        monthly_returns=_group_history("C"),
         as_of=date(2026, 9, 19),
     )
     res_target = plan_month(
@@ -1234,6 +1234,7 @@ def test_to_band_and_to_target_share_same_per_group_outer_trigger_condition():
         state=state,
         strategy=strategy,
         context=ExecutionContext(**common_ctx, group_rebalance_trim_mode="to_target"),
+        monthly_returns=_group_history("C"),
         as_of=date(2026, 9, 19),
     )
 
@@ -1246,9 +1247,7 @@ def test_to_band_and_to_target_share_same_per_group_outer_trigger_condition():
     assert res_target.funds["C"].gross_sell == pytest.approx(300.0, abs=0.05)
 
 
-# ---------------------------------------------------------------------------
 # Batch 2 round-3 review regressions (2 P1 + 1 P2)
-# ---------------------------------------------------------------------------
 
 
 def test_walk_forward_backtest_respects_exit_fund_codes_for_substitutes(monkeypatch):
@@ -1384,11 +1383,11 @@ def test_exited_zero_holding_unverified_substitute_does_not_block_qualified_subs
     advice = {item["code"]: item for item in body["fund_advice"]}
     assert advice["S"]["action"] == "Buy"
     assert advice["S"]["amount"] == pytest.approx(100.0)
-    assert advice["B"]["action"] == "Sell"
-    assert advice["B"]["amount"] > 300.0
+    assert advice["B"]["action"] == "Hold"
+    assert advice["B"]["amount"] == 0
     assert advice["X"]["action"] == "Hold"
     assert advice["X"]["amount"] == pytest.approx(0.0)
-    assert body["rebalancing"]["conditional_buys_after_settlement"]["S"] > 300.0
+    assert body["rebalancing"]["conditional_buys_after_settlement"] == {}
     assert "X" not in body["rebalancing"]["conditional_buys_after_settlement"]
 
     # Direct decide() with full 4-asset covariance must behave identically.
@@ -1417,7 +1416,7 @@ def test_exited_zero_holding_unverified_substitute_does_not_block_qualified_subs
         )
     )
     assert direct_ok.execution_plan.funds["S"].gross_buy == pytest.approx(100.0)
-    assert direct_ok.execution_plan.funds["B"].gross_sell > 300.0
+    assert direct_ok.execution_plan.funds["B"].gross_sell == 0
     assert direct_ok.execution_plan.funds["X"].gross_buy == pytest.approx(0.0)
 
     # However, if partial X is actively held (not exited), substitute covariance remains disabled.
@@ -1514,9 +1513,7 @@ def test_backtest_strategies_allows_pre_window_dividend_missing_record_date_but_
     assert "total-return data quality" in bad_resp.json()["detail"]
 
 
-# ---------------------------------------------------------------------------
 # Batch 2 round-4 review regressions (1 P1 + 2 P2)
-# ---------------------------------------------------------------------------
 
 
 def test_short_history_exited_fund_does_not_truncate_active_funds_in_current_recommendation(
@@ -1598,8 +1595,8 @@ def test_short_history_exited_fund_does_not_truncate_active_funds_in_current_rec
     full_advice = {item["code"]: item for item in full_body["fund_advice"]}
     assert full_advice["S"]["action"] == "Buy"
     assert full_advice["S"]["amount"] == pytest.approx(100.0)
-    assert full_advice["B"]["action"] == "Sell"
-    assert full_advice["B"]["amount"] > 250.0
+    assert full_advice["B"]["action"] == "Hold"
+    assert full_advice["B"]["amount"] == 0
 
     # Shorten exited X to 42 trading days -> A/B/S active history must remain intact
     x_length = 42
@@ -1609,11 +1606,11 @@ def test_short_history_exited_fund_does_not_truncate_active_funds_in_current_rec
     short_advice = {item["code"]: item for item in short_body["fund_advice"]}
     assert short_advice["S"]["action"] == "Buy"
     assert short_advice["S"]["amount"] == pytest.approx(100.0)
-    assert short_advice["B"]["action"] == "Sell"
+    assert short_advice["B"]["action"] == "Hold"
     assert short_advice["B"]["amount"] == pytest.approx(
         full_advice["B"]["amount"], abs=1e-2
     )
-    assert short_body["rebalancing"]["conditional_buys_after_settlement"]["S"] > 250.0
+    assert short_body["rebalancing"]["conditional_buys_after_settlement"] == {}
     assert short_advice["X"]["action"] == "Hold"
     assert short_advice["X"]["amount"] == pytest.approx(0.0)
 
@@ -1780,9 +1777,7 @@ def test_backtest_strategies_and_ledger_skip_post_window_dividend_missing_paymen
         )
 
 
-# ---------------------------------------------------------------------------
 # Batch 2 round-5 review regression (1 P1)
-# ---------------------------------------------------------------------------
 
 
 def test_short_history_exited_fund_does_not_truncate_backtest_or_walk_forward(
@@ -1916,9 +1911,7 @@ def test_short_history_exited_fund_does_not_truncate_backtest_or_walk_forward(
         )
 
 
-# ---------------------------------------------------------------------------
 # Batch 2 round-6 review regressions (1 P1 + 1 P2)
-# ---------------------------------------------------------------------------
 
 
 def test_100pct_risk_free_backtest_with_only_exited_short_history_x_uses_requested_dates(
@@ -2166,9 +2159,7 @@ def test_100pct_risk_free_valuation_unaffected_by_exited_money_fund_weekend_date
     assert short_body["walk_forward"]["status"] == "not_applicable"
 
 
-# ---------------------------------------------------------------------------
 # Post-Batch-2 account risk display regressions (2 P2)
-# ---------------------------------------------------------------------------
 
 
 def test_exited_money_fund_weekend_dates_do_not_distort_mixed_account_risk(

@@ -3,10 +3,8 @@ from typing import Dict, Mapping
 import numpy as np
 import pandas as pd
 
-from core.cash_carryover import (
-    settle_opening_sale_proceeds,
-    update_reusable_cash_after_execution,
-)
+from core.cash_carryover import SimulationCash, groups_for
+from core.rebalancing import completed_returns
 from core.classification import (
     calculate_exposure_metrics,
     normalize_asset_categories,
@@ -20,7 +18,6 @@ from core.constants import (
     DEFAULT_STRATEGY_MODE,
 )
 from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
-from core.domain import SubstitutionGroup
 from core.ledger import AccountUnitLedger
 from core.execution_optimizer import build_execution_covariance
 from core.portfolio import (
@@ -249,6 +246,7 @@ def backtest_fixed_target(
     rebalance_enabled=True,
     rebalance_band=0.02,
     group_rebalance_trim_mode=None,
+    simulation=None,
     available_existing_cash=0.0,
     redemption_limits=None,
     min_purchase_amount=0.0,
@@ -327,10 +325,11 @@ def backtest_fixed_target(
         initial_nav.to_dict(),
     )
     regular_contribution = monthly_investment
-    reusable_cash_remaining = min(
-        max(0.0, available_existing_cash),
-        max(0.0, cash_balance - minimum_cash_reserve),
+    book = SimulationCash(
+        ledger, available_existing_cash, minimum_cash_reserve, simulation
     )
+    accumulated_investment += book.pending
+    history = completed_returns(signal_nav, df_nav.index[-1])
     unit_nav_history = {}
     external_contributions = []
     if accumulated_investment > 0:
@@ -346,12 +345,7 @@ def backtest_fixed_target(
             if contributions is None
             else float(contributions.get(timestamp, 0.0))
         )
-        settlement = settle_opening_sale_proceeds(
-            ledger,
-            reusable_cash=reusable_cash_remaining,
-            minimum_cash_reserve=minimum_cash_reserve,
-        )
-        reusable_cash_remaining = settlement.reusable_cash_after
+        book.open()
         if idx > 0:
             ledger.process_actions(
                 corporate_actions,
@@ -411,7 +405,7 @@ def backtest_fixed_target(
                 rebalance_enabled=rebalance_enabled,
                 rebalance_band=rebalance_band,
                 rebalance_trim_mode=group_rebalance_trim_mode or rebalance_trim_mode,
-                available_existing_cash=min(reusable_cash_remaining, cash_balance),
+                **book.inputs(),
                 redemption_limits=redemption_limits or {},
                 buy_fees=buy_fee or {},
                 sell_fees=sell_fee or {},
@@ -426,36 +420,19 @@ def backtest_fixed_target(
                     active_cov_columns,
                     estimation_window=estimation_window,
                 ),
-                substitution_groups=tuple(
-                    SubstitutionGroup(
-                        primary,
-                        primary,
-                        tuple(
-                            code
-                            for code, owner in (substitute_for or {}).items()
-                            if owner == primary
-                        ),
-                    )
-                    for primary in sorted(set((substitute_for or {}).values()))
-                    if primary
-                ),
+                substitution_groups=groups_for(substitute_for),
                 planning_period_days=planning_period_days,
                 planned_purchase_days=planned_purchase_days,
                 min_purchase_amount=min_purchase_amount,
                 amount_step=amount_step,
             ),
             as_of=timestamp,
+            monthly_returns=history,
+            advisory=False,
         )
 
         ledger.apply_execution(execution, nav_row.to_dict())
-        reusable_cash_remaining = update_reusable_cash_after_execution(
-            reusable_cash_before=reusable_cash_remaining,
-            cash_before_contribution=cash_balance,
-            monthly_investment=monthly_investment,
-            minimum_cash_reserve=minimum_cash_reserve,
-            execution=execution,
-            ending_cash=ledger.cash,
-        )
+        book.close(execution)
         total_shares = pd.Series(
             {code: ledger.shares.get(code, 0.0) for code in risky_columns}, dtype=float
         )
@@ -470,7 +447,9 @@ def backtest_fixed_target(
             "total_net_sell_proceeds": execution.total_net_sell_proceeds,
             "reused_sale_proceeds": execution.reused_sale_proceeds,
             "cash_after": execution.cash_after,
-            "reusable_cash_after": reusable_cash_remaining,
+            "reusable_cash_after": book.cash,
+            "carry_cash": book.carry,
+            "authorize_settled_next_period": book.authorize,
             "pending_sale_proceeds": pending_sale_proceeds,
             "pending_distribution_receivables": pending_distribution_receivables,
             "total_receivables": total_receivables,

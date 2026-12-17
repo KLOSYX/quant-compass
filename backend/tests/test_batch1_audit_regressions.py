@@ -87,238 +87,56 @@ def test_exit_sale_still_respects_cash_reserve_floor():
 
 
 # ---------------------------------------------------------------------------
-# #2: Two-stage conditional order verification & rounded sale back-solving
-# ---------------------------------------------------------------------------
-
-
-def test_rebalance_does_not_sell_when_only_new_money_buys_and_no_conditional_buys_exist():
-    """#1+#2 counterexample: A=1000, new=100, target A/B/RF=900/100/100, RF capped."""
-    result = plan_month(
-        columns=["A", "B", "RiskFree"],
-        state=PortfolioState(
-            holdings={"A": 1000.0, "B": 0.0, "RiskFree": 0.0}, cash=0.0
-        ),
-        strategy=StrategySpec(
-            "fixed",
-            {"A": 900.0 / 1100.0, "B": 100.0 / 1100.0, "RiskFree": 100.0 / 1100.0},
-        ),
-        context=ExecutionContext(
-            monthly_budget=100.0,
-            investment_limits={"RiskFree": {"monthly_limit": 0.0}},
-            rebalance_enabled=True,
-            rebalance_band=0.02,
-        ),
-        as_of=date(2026, 9, 19),
-    )
-
-    assert result.funds["A"].gross_sell == pytest.approx(0.0)
-    assert result.pending_sale_proceeds == pytest.approx(0.0)
-    rebal = result.allocation_diagnostics["rebalancing"]
-    assert rebal["status"] == "rounded_purchase_capacity_insufficient"
-    assert not rebal.get("conditional_buys_after_settlement")
-
-
-def test_rebalance_rejects_sale_when_post_settlement_order_is_below_min_purchase():
-    """#2 min_purchase_amount counterexample: A=200, new=100, 50/50, min_purchase=100."""
-    result = plan_month(
-        columns=["A", "B"],
-        state=PortfolioState(holdings={"A": 200.0, "B": 0.0}, cash=0.0),
-        strategy=StrategySpec("fixed", {"A": 0.5, "B": 0.5}),
-        context=ExecutionContext(
-            monthly_budget=100.0,
-            min_purchase_amount=100.0,
-            amount_step=0.01,
-            rebalance_enabled=True,
-            rebalance_band=0.02,
-        ),
-        as_of=date(2026, 9, 19),
-    )
-
-    # Stage 1 buys B=100 with new money; Stage 2's 50 is < min_purchase_amount=100.
-    assert result.funds["A"].gross_sell == pytest.approx(0.0)
-    assert result.funds["B"].gross_buy == pytest.approx(100.0)
-    assert result.pending_sale_proceeds == pytest.approx(0.0)
-    assert (
-        result.allocation_diagnostics["rebalancing"]["status"]
-        == "rounded_purchase_capacity_insufficient"
-    )
-
-
-def test_rebalance_scales_sale_to_rounded_step_capacity_instead_of_aborting():
-    """#2 amount_step=1 reproduction: A=1001, 50/50, step=1 -> buffered sale and conditional buy of 490."""
-    result = plan_month(
-        columns=["A", "B"],
-        state=PortfolioState(holdings={"A": 1001.0, "B": 0.0}, cash=0.0),
-        strategy=StrategySpec("fixed", {"A": 0.5, "B": 0.5}),
-        context=ExecutionContext(
-            monthly_budget=0.0,
-            amount_step=1.0,
-            rebalance_enabled=True,
-            rebalance_band=0.02,
-        ),
-        as_of=date(2026, 9, 19),
-    )
-
-    assert result.funds["A"].gross_sell == pytest.approx(490.0)
-    assert result.pending_sale_proceeds == pytest.approx(490.0)
-    rebal = result.allocation_diagnostics["rebalancing"]
-    assert rebal["status"] == "rebalance_planned"
-    assert rebal["conditional_buys_after_settlement"] == {"B": pytest.approx(490.0)}
-    assert abs(result.accounting_error) < 1e-6
-
-
-def test_rebalance_scales_sale_with_sell_fee_and_ten_yuan_step():
-    """#2 fee + step=10 + multi-fund receiving: no stranded proceeds, strictly improves L1."""
-    result = plan_month(
-        columns=["A", "B", "C"],
-        state=PortfolioState(holdings={"A": 3005.0, "B": 0.0, "C": 0.0}, cash=0.0),
-        strategy=StrategySpec("fixed", {"A": 1 / 3, "B": 1 / 3, "C": 1 / 3}),
-        context=ExecutionContext(
-            monthly_budget=0.0,
-            sell_fees={"A": 0.005},
-            buy_fees={"B": 0.001, "C": 0.001},
-            amount_step=10.0,
-            rebalance_enabled=True,
-            rebalance_band=0.02,
-        ),
-        as_of=date(2026, 9, 19),
-    )
-
-    rebal = result.allocation_diagnostics["rebalancing"]
-    assert rebal["status"] == "rebalance_planned"
-    cond = rebal["conditional_buys_after_settlement"]
-    assert cond["B"] > 0 and cond["B"] % 10.0 == pytest.approx(0.0)
-    assert cond["C"] > 0 and cond["C"] % 10.0 == pytest.approx(0.0)
-    assert result.pending_sale_proceeds <= sum(cond.values()) + 0.01
-    assert abs(result.accounting_error) < 1e-6
-
-
-def test_rebalance_reports_no_post_fee_tracking_improvement_when_fees_negate_benefit(
-    monkeypatch,
+# Risk sales are independent of the buy lattice and the receiving channel.
+@pytest.mark.parametrize(
+    "minimum, step, daily, fee",
+    [
+        (1, 1, 0, 0),
+        (500, 1, 100, 0),
+        (1, 10, 25, 0.01),
+        (100, 10, 105, 0.9),
+        (100, 1, 0, 0.02),
+        (1, 100, 150, 0),
+    ],
+)
+def test_risk_sales_preserve_legal_stage_one_and_defer_all_proceeds(
+    minimum, step, daily, fee
 ):
-    """#2 explicit branch: absorption passes, but fees make post-settlement L1 worse."""
-    monkeypatch.setattr(
-        "core.decision.plan_rebalance_sales",
-        lambda **kwargs: ({"A": 15.0}, {"status": "rebalance_planned", "band": 0.001}),
-    )
     result = plan_month(
-        columns=["A", "B", "C"],
-        state=PortfolioState(holdings={"A": 505.0, "B": 495.0, "C": 1000.0}, cash=0.0),
-        strategy=StrategySpec("fixed", {"A": 0.25, "B": 0.25, "C": 0.50}),
+        columns=["A", "B"],
+        state=PortfolioState({"A": 1000, "B": 0}, 0),
+        strategy=StrategySpec("fixed", {"A": 0.5, "B": 0.5}),
         context=ExecutionContext(
-            monthly_budget=0.0,
-            sell_fees={"A": 0.5},
-            buy_fees={"B": 0.5},
-            rebalance_enabled=True,
-            rebalance_band=0.001,
+            monthly_budget=100,
+            carry_confirmed=True,
+            min_purchase_amount=minimum,
+            amount_step=step,
+            planned_purchase_days=1,
+            sell_fees={"A": fee},
+            investment_limits={"B": {"daily_limit": daily}},
         ),
         as_of=date(2026, 9, 19),
+        monthly_returns=_history(),
     )
-
-    # Selling A=15 (net 7.5) to buy B=7.5 (net 5.0) pays 10.0 in fees, raising
-    # fee-adjusted L1 deviation from 10.0 to 15.0 -> rejected cleanly.
-    assert result.funds["A"].gross_sell == pytest.approx(0.0)
+    assert result.total_gross_sell == 439
+    assert result.pending_sale_proceeds == pytest.approx(439 * (1 - fee))
+    assert result.total_gross_buy == (
+        min(100, daily // step * step) if minimum <= min(100, daily) else 0
+    )
+    assert result.cash_after + result.total_gross_buy == 100
     assert (
-        result.allocation_diagnostics["rebalancing"]["status"]
-        == "no_post_fee_tracking_improvement"
+        result.allocation_diagnostics["rebalancing"][
+            "conditional_buys_after_settlement"
+        ]
+        == {}
     )
 
 
-def test_rebalance_distinguishes_search_limit_reached_from_market_limit(monkeypatch):
-    """#2 explicit branch: hitting iteration cap is reported separately from market cap."""
-    monkeypatch.setattr("core.rebalance_rounding.MAX_ROUNDED_SALE_SEARCH_ITERATIONS", 1)
-    monkeypatch.setattr(
-        "core.decision.plan_rebalance_sales",
-        lambda **kwargs: ({"A": 500.0}, {"status": "rebalance_planned", "band": 0.02}),
+def _history():
+    return pd.DataFrame(
+        {"A": [0.05, -0.05] * 18, "B": 0.0, "C": 0.0},
+        index=pd.date_range("2023-09-01", periods=36, freq="MS"),
     )
-
-    def fake_two_stage(candidate_sales, **kwargs):
-        amount = next(iter(candidate_sales.values()))
-        unsettled = execute_monthly_plan(
-            **{
-                **kwargs["execution_kwargs"],
-                "planned_sales": candidate_sales,
-                "reuse_settled_sale_proceeds": False,
-            }
-        )
-        return (
-            unsettled,
-            max(1.0, amount - 5.0),
-            {"B": max(1.0, amount - 5.0)},
-            {"A": 1000.0 - amount, "B": max(1.0, amount - 5.0)},
-            0.0,
-            "standard",
-        )
-
-    monkeypatch.setattr(
-        "core.rebalance_rounding._evaluate_two_stage_rebalance", fake_two_stage
-    )
-    result = plan_month(
-        columns=["A", "B"],
-        state=PortfolioState(holdings={"A": 1000.0, "B": 0.0}, cash=0.0),
-        strategy=StrategySpec("fixed", {"A": 0.5, "B": 0.5}),
-        context=ExecutionContext(
-            monthly_budget=0.0,
-            rebalance_enabled=True,
-            rebalance_band=0.02,
-        ),
-        as_of=date(2026, 9, 19),
-    )
-
-    assert result.funds["A"].gross_sell == pytest.approx(0.0)
-    assert (
-        result.allocation_diagnostics["rebalancing"]["status"]
-        == "rounded_sale_search_limit_reached"
-    )
-
-
-def test_rebalance_respects_daily_limit_below_min_purchase_amount():
-    """#2 P1 review counterexample: B daily_limit=50 < min_purchase=100 across 2 days -> sell 0."""
-    result = plan_month(
-        columns=["A", "B"],
-        state=PortfolioState(holdings={"A": 1000.0, "B": 0.0}, cash=0.0),
-        strategy=StrategySpec("fixed", {"A": 0.5, "B": 0.5}),
-        context=ExecutionContext(
-            monthly_budget=0.0,
-            min_purchase_amount=100.0,
-            amount_step=0.01,
-            planned_purchase_days=2,
-            investment_limits={"B": {"daily_limit": 50.0}},
-            rebalance_enabled=True,
-            rebalance_band=0.02,
-        ),
-        as_of=date(2026, 9, 19),
-    )
-
-    assert result.funds["A"].gross_sell == pytest.approx(0.0)
-    assert result.pending_sale_proceeds == pytest.approx(0.0)
-    rebal = result.allocation_diagnostics["rebalancing"]
-    assert not rebal.get("conditional_buys_after_settlement")
-
-
-def test_rebalance_caps_sale_by_daily_step_rounded_capacity_not_raw_daily_sum():
-    """#2 P1 review counterexample: B daily_limit=150, step=100, 2 days -> max 200 (not 300)."""
-    result = plan_month(
-        columns=["A", "B"],
-        state=PortfolioState(holdings={"A": 1000.0, "B": 0.0}, cash=0.0),
-        strategy=StrategySpec("fixed", {"A": 0.5, "B": 0.5}),
-        context=ExecutionContext(
-            monthly_budget=0.0,
-            min_purchase_amount=0.0,
-            amount_step=100.0,
-            planned_purchase_days=2,
-            investment_limits={"B": {"daily_limit": 150.0}},
-            rebalance_enabled=True,
-            rebalance_band=0.02,
-        ),
-        as_of=date(2026, 9, 19),
-    )
-
-    assert result.funds["A"].gross_sell == pytest.approx(200.0)
-    assert result.pending_sale_proceeds == pytest.approx(200.0)
-    rebal = result.allocation_diagnostics["rebalancing"]
-    assert rebal["status"] == "rebalance_planned"
-    assert rebal["conditional_buys_after_settlement"] == {"B": pytest.approx(200.0)}
 
 
 def test_multi_day_order_packer_avoids_infeasible_min_purchase_gap():
@@ -341,64 +159,6 @@ def test_multi_day_order_packer_avoids_infeasible_min_purchase_gap():
         amount_step=10.0,
     )
     assert feasible_two_days == pytest.approx(210.0)
-
-
-def test_rebalance_concentrates_conditional_buy_when_split_falls_below_min_purchase():
-    """#2 P2 review counterexample: A=200 (max redeem 100), B/C targets 100 each, min=100."""
-    result = plan_month(
-        columns=["A", "B", "C"],
-        state=PortfolioState(holdings={"A": 200.0, "B": 0.0, "C": 0.0}, cash=0.0),
-        strategy=StrategySpec("fixed", {"A": 0.0, "B": 0.5, "C": 0.5}),
-        context=ExecutionContext(
-            monthly_budget=0.0,
-            redemption_limits={"A": 100.0},
-            min_purchase_amount=100.0,
-            amount_step=0.01,
-            rebalance_enabled=True,
-            rebalance_band=0.02,
-        ),
-        as_of=date(2026, 9, 19),
-    )
-
-    assert result.funds["A"].gross_sell == pytest.approx(100.0)
-    assert result.pending_sale_proceeds == pytest.approx(100.0)
-    rebal = result.allocation_diagnostics["rebalancing"]
-    assert rebal["status"] == "rebalance_planned"
-    assert rebal["conditional_allocation_mode"] == "concentrated_min_purchase_fallback"
-    assert rebal["conditional_buys_after_settlement"] == {"B": pytest.approx(100.0)}
-    assert abs(result.accounting_error) < 1e-6
-
-
-def test_rebalance_deducts_stage1_as_legal_daily_batches_not_illegal_split():
-    """#2 P1 review counterexample: A=400, new=200, B daily=150, min=100, step=50, 2 days.
-
-    Stage 1's 200 can only execute as 100+100 across the 2 days, leaving 50+50 (<100),
-    so Stage 2 cannot place another 100 order -> A must sell 0, B buys 200 with new money.
-    """
-    result = plan_month(
-        columns=["A", "B"],
-        state=PortfolioState(holdings={"A": 400.0, "B": 0.0}, cash=0.0),
-        strategy=StrategySpec("fixed", {"A": 0.5, "B": 0.5}),
-        context=ExecutionContext(
-            monthly_budget=200.0,
-            min_purchase_amount=100.0,
-            amount_step=50.0,
-            planned_purchase_days=2,
-            investment_limits={"B": {"daily_limit": 150.0}},
-            rebalance_enabled=True,
-            rebalance_band=0.02,
-        ),
-        as_of=date(2026, 9, 19),
-    )
-
-    assert result.funds["B"].gross_buy == pytest.approx(200.0)
-    assert result.funds["A"].gross_sell == pytest.approx(0.0)
-    assert result.pending_sale_proceeds == pytest.approx(0.0)
-    assert result.cash_after == pytest.approx(0.0)
-    assert (
-        result.allocation_diagnostics["rebalancing"]["status"]
-        == "rounded_purchase_capacity_insufficient"
-    )
 
 
 def test_new_money_uses_concentrated_min_purchase_before_evaluating_sales():
@@ -425,8 +185,9 @@ def test_new_money_uses_concentrated_min_purchase_before_evaluating_sales():
         == "concentrated_min_purchase_fallback"
     )
 
-    # Exact-target mode permits the full 100 sale required for a minimum order.
+    # Exact-target mode trims A without authorizing a second purchase.
     with_rebal = plan_month(
+        monthly_returns=_history(),
         columns=["A", "B", "C"],
         state=PortfolioState(holdings={"A": 200.0, "B": 0.0, "C": 0.0}, cash=0.0),
         strategy=StrategySpec("fixed", {"A": 1 / 3, "B": 1 / 3, "C": 1 / 3}),
@@ -435,6 +196,7 @@ def test_new_money_uses_concentrated_min_purchase_before_evaluating_sales():
             min_purchase_amount=100.0,
             amount_step=0.01,
             rebalance_trim_mode="to_target",
+            carry_confirmed=True,
             rebalance_band=0.02,
         ),
         as_of=date(2026, 9, 19),
@@ -443,9 +205,12 @@ def test_new_money_uses_concentrated_min_purchase_before_evaluating_sales():
     assert with_rebal.funds["A"].gross_sell == pytest.approx(100.0)
     assert with_rebal.cash_after == pytest.approx(0.0)
     assert with_rebal.pending_sale_proceeds == pytest.approx(100.0)
-    assert with_rebal.allocation_diagnostics["rebalancing"][
-        "conditional_buys_after_settlement"
-    ] == {"C": pytest.approx(100.0)}
+    assert (
+        with_rebal.allocation_diagnostics["rebalancing"][
+            "conditional_buys_after_settlement"
+        ]
+        == {}
+    )
 
 
 def test_min_purchase_seeding_rebalances_partial_buy_to_fund_second_receiver():
@@ -1091,12 +856,10 @@ def test_deterministic_api_snapshot_b1_and_b2_rebalance_step_and_min_purchase(
     assert resp_b1.status_code == 200
     body_b1 = resp_b1.json()
     advice_b1 = {row["code"]: row for row in body_b1["fund_advice"]}
-    assert advice_b1["A"]["action"] == "Sell"
-    assert advice_b1["A"]["amount"] == pytest.approx(490.0)
-    assert advice_b1["PendingCash"]["executable_holding"] == pytest.approx(490.0)
-    assert body_b1["rebalancing"]["conditional_buys_after_settlement"] == {
-        "B": pytest.approx(490.0)
-    }
+    assert advice_b1["A"]["action"] == "Hold"
+    assert body_b1["rebalancing"]["status"] == "carry_unconfirmed"
+    assert "PendingCash" not in advice_b1
+    assert body_b1["rebalancing"]["conditional_buys_after_settlement"] == {}
 
     resp_b2 = client.post(
         "/api/current_recommendation",

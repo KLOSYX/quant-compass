@@ -4,10 +4,8 @@ from typing import Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-from core.cash_carryover import (
-    settle_opening_sale_proceeds,
-    update_reusable_cash_after_execution,
-)
+from core.cash_carryover import SimulationCash, groups_for
+from core.rebalancing import completed_returns
 from core.classification import (
     ASSET_CATEGORIES,
     calculate_exposure_metrics,
@@ -22,7 +20,6 @@ from core.constants import (
     MIN_WALK_FORWARD_TRAIN_MONTHS,
 )
 from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
-from core.domain import SubstitutionGroup
 from core.ledger import AccountUnitLedger
 from core.execution_optimizer import (
     build_execution_covariance,
@@ -141,7 +138,7 @@ class _StrategyState:
     tracking_errors_before: list[float] = field(default_factory=list)
     tracking_errors_after: list[float] = field(default_factory=list)
     allocation_fallback_count: int = 0
-    reusable_cash: float = 0.0
+    book: SimulationCash | None = None
 
     @property
     def shares(self):
@@ -383,7 +380,7 @@ def _summarize_state(
             else None
         ),
         "final_cash": float(state.cash),
-        "final_reusable_cash": float(state.reusable_cash),
+        "final_reusable_cash": float(state.book.cash),
         "final_pending_sale_proceeds": float(state.ledger.pending_sale_proceeds()),
         "final_total_receivables": float(state.ledger.total_receivables()),
         "unit_nav_history": state.unit_nav_history,
@@ -427,6 +424,7 @@ def evaluate_executable_walk_forward(
     rebalance_enabled=True,
     rebalance_band=0.02,
     group_rebalance_trim_mode="to_band",
+    simulation=None,
     available_existing_cash=0.0,
     redemption_limits=None,
     exit_fund_codes: Sequence[str] | None = None,
@@ -537,11 +535,11 @@ def evaluate_executable_walk_forward(
     }
     fixed_weights = None
     for state in states.values():
-        state.reusable_cash = min(
-            max(0.0, available_existing_cash),
-            max(0.0, initial_cash - minimum_cash_reserve),
+        state.book = SimulationCash(
+            state.ledger, available_existing_cash, minimum_cash_reserve, simulation
         )
-
+        state.initial_wealth += state.book.pending
+    history = completed_returns(df_nav, df_nav.index[-1])
     for realized_position in range(min_train_months, len(df_nav)):
         signal_position = realized_position - 1
         train_df = df_nav.iloc[: signal_position + 1]
@@ -596,12 +594,7 @@ def evaluate_executable_walk_forward(
 
         for strategy_name, weights in strategy_weights.items():
             state = states[strategy_name]
-            settlement = settle_opening_sale_proceeds(
-                state.ledger,
-                reusable_cash=state.reusable_cash,
-                minimum_cash_reserve=minimum_cash_reserve,
-            )
-            state.reusable_cash = settlement.reusable_cash_after
+            state.book.open()
             signal_nav = account_nav.iloc[signal_position]
             realized_nav = account_nav.iloc[realized_position]
             current_assets = pd.Series(
@@ -656,9 +649,7 @@ def evaluate_executable_walk_forward(
                     rebalance_band=rebalance_band,
                     group_rebalance_trim_mode=group_rebalance_trim_mode,
                     redemption_limits=redemption_limits or {},
-                    available_existing_cash=min(
-                        state.reusable_cash, cash_before_contribution
-                    ),
+                    **state.book.inputs(),
                     buy_fees=buy_fees,
                     sell_fees=sell_fees,
                     investment_limits=fund_investment_limits or {},
@@ -676,25 +667,15 @@ def evaluate_executable_walk_forward(
                         if strategy_name == "full_strategy_ledoit_wolf"
                         else "fixed_20",
                     ),
-                    substitution_groups=tuple(
-                        SubstitutionGroup(
-                            primary,
-                            primary,
-                            tuple(
-                                code
-                                for code, owner in (substitute_for or {}).items()
-                                if owner == primary
-                            ),
-                        )
-                        for primary in sorted(set((substitute_for or {}).values()))
-                        if primary
-                    ),
+                    substitution_groups=groups_for(substitute_for),
                     planning_period_days=planning_period_days,
                     planned_purchase_days=planned_purchase_days,
                     min_purchase_amount=min_purchase_amount,
                     amount_step=amount_step,
                 ),
                 as_of=signal_date,
+                monthly_returns=history,
+                advisory=False,
             )
             target_risky_ratio = (
                 sum(item.target_holding for item in execution.funds.values())
@@ -703,15 +684,7 @@ def evaluate_executable_walk_forward(
                 else 0.0
             )
             state.ledger.apply_execution(execution, signal_nav.to_dict())
-            state.reusable_cash = update_reusable_cash_after_execution(
-                reusable_cash_before=state.reusable_cash,
-                cash_before_contribution=cash_before_contribution,
-                monthly_investment=monthly_investment,
-                minimum_cash_reserve=minimum_cash_reserve,
-                execution=execution,
-                ending_cash=state.ledger.cash,
-            )
-
+            state.book.close(execution)
             state.total_fee_cost += execution.transaction_fees
             allocation_diagnostics = execution.allocation_diagnostics
             state.total_unspent_execution_budget += float(
@@ -901,6 +874,8 @@ def evaluate_executable_walk_forward(
             state.category_exposures.append(exposure_metrics["category_exposures"])
             state.audit.append(
                 {
+                    "authorize_settled_next_period": state.book.authorize,
+                    "carry_cash": state.book.carry,
                     "training_end": signal_date.strftime("%Y-%m-%d"),
                     "execution_date": signal_date.strftime("%Y-%m-%d"),
                     "realized_date": realized_date.strftime("%Y-%m-%d"),

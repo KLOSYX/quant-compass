@@ -139,11 +139,11 @@ def test_reserve_repair_sells_only_needed_amount_and_waits_for_settlement():
         ),
         as_of="2026-09-19",
     )
-    assert result.funds["A"].gross_sell == pytest.approx(400 / 0.99)
+    assert result.funds["A"].gross_sell == pytest.approx(404.05)
     assert result.funds["A"].allocation_state == "RESERVE_REPAIR"
-    assert result.pending_sale_proceeds == pytest.approx(400)
+    assert result.pending_sale_proceeds == pytest.approx(400.01)
     assert result.cash_after == 100
-    assert result.transaction_fees == pytest.approx(400 / 0.99 - 400)
+    assert result.transaction_fees == pytest.approx(4.04)
 
 
 def test_dividends_in_shared_backtest_ledger_are_not_market_losses():

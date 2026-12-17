@@ -67,3 +67,11 @@
 - 实服曾发送省略 `steps` 的 `interaction.completed` 通知。分别用 `completed` 和 `requires_action` 触发同节点 GET，核对正常连接自动完成、工具结果只回传一次。注入错误 ID、错误父链或不完整的 GET，核对该轮保留未确认状态。见同一测试文件。
 
 - A7-G 首轮曾因额度分支只列 `required`、同层缺少 `properties` 而返回 HTTP 400。检查真实 SDK 序列化的首轮及续接请求，两个分支均声明代码、日限额和月限额。单项、两项及显式 null 分别走本地试算；缺少两种额度或同时指定两种预算应返回 `INVALID_INPUT`。见[出站声明测试](../../backend/tests/test_agent_providers.py)及[本地试算测试](../../backend/tests/test_agent_tools.py)。
+
+### S1 资金与风险反例
+
+- 超配且买方全限购仍可风险减仓，低波动超配只允许独立研究。对照 `backend/tests/test_s1_policy.py`、`test_rebalance_policy.py`。
+- 净卖款与未成交挂单分别核对，已到账未授权不能买入或缩小基数导致重复减仓。逐月核查授权对照、期初待收、单位净值、现金缺口及成本，覆盖 `test_frozen_pending_settles_once_and_never_inflates_backtest_nav`、`test_financial_invariants_property.py`。
+- 半分费用、负相关极小点、同组共享上限、零持仓退出不冻结其他合资格替代。覆盖 `test_rebalance_rounding.py`、`test_batch2_audit_regressions.py`。浏览器 E4/E5 验证中英文导出没有条件买单、刷新不恢复授权。
+- 未确认结转不应被更高优先级状态遮蔽，旧未分类待收按 Q，未成交挂单不永久冻结模拟账户。覆盖 `test_legacy_shadow_pending_is_repair_and_raw_is_immutable`、`test_unconfirmed_carry_warning_independent_of_sell_priority`、`test_simulation_pending_order_expires_without_fill_and_invalid_carry_is_rejected`。
+- 回测专用的次期授权开关不能进入本期推荐请求。浏览器曾返回 422，见 `PortfolioOptimizer.regression.test.js` 和 E5。改变开关只作废回测结果。

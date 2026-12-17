@@ -57,6 +57,13 @@ def patched_app(audit_path):
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(ROOT / "backend"))
         import main
+        from api import routes
+        from unittest.mock import Mock
+
+        clock = Mock(wraps=pd)
+        clock.Timestamp = Mock(wraps=pd.Timestamp)
+        clock.Timestamp.now.return_value = SNAPSHOT_TIME + pd.Timedelta(days=1)
+        patch.setattr(routes, "pd", clock)
         from core import data
         from core.domain import ReturnQuality
 

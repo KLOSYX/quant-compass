@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import nullcontext
 from dataclasses import replace
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_FLOOR, ROUND_CEILING, ROUND_HALF_UP, Decimal
 from unittest.mock import Mock, patch
 
 import pandas as pd
@@ -158,10 +158,18 @@ def test_p1_separate_cash_and_risk_free_and_reject_foreign_assets(
         sell_fees={"RiskFree": fee},
     )
     repair = monthly_plan(state, weights, context)
-    assert_money(repair.risk_free_gross_sell, deficit / (1 - fee))
+    gross = (Decimal(str(deficit)) / (1 - Decimal(str(fee)))).quantize(
+        Decimal(".01"), ROUND_CEILING
+    )
+    assert_money(repair.risk_free_gross_sell, float(gross))
     assert repair.cash_after == cash
     assert repair.cash_reserve_shortfall == deficit
-    assert_money(repair.pending_sale_proceeds, deficit)
+    assert_money(
+        repair.pending_sale_proceeds,
+        float(
+            gross - (gross * Decimal(str(fee))).quantize(Decimal(".01"), ROUND_HALF_UP)
+        ),
+    )
 
     with pytest.raises(ValueError, match=r"weights.*outside.*FOREIGN"):
         monthly_plan(state, {"A": 0.25, "RiskFree": 0.5, "FOREIGN": 0.25}, context)
@@ -188,6 +196,10 @@ def test_p2_fund_flows_and_fees_conserve_wealth(settled, account, opening_receiv
         reuse_settled_sale_proceeds=settled,
         pending_sale_proceeds=opening_receivable,
     )
+    if settled:
+        with pytest.raises(ValueError, match="reuse_settled"):
+            monthly_plan(state, weights, context)
+        return
     result = monthly_plan(state, weights, context)
     assert result.funds["B"].gross_sell == state.holdings["B"]
     assert result.funds["B"].gross_buy == 0
@@ -217,8 +229,16 @@ def test_p2_fund_flows_and_fees_conserve_wealth(settled, account, opening_receiv
             )
             assert fund.current_holding == opening
 
-        buy_fee = buy * context.buy_fees[code] / (1 + context.buy_fees[code])
-        sell_fee = sell * context.sell_fees[code]
+        buy_fee = buy - float(
+            (Decimal(str(buy)) / (1 + Decimal(str(context.buy_fees[code])))).quantize(
+                Decimal(".01"), ROUND_HALF_UP
+            )
+        )
+        sell_fee = float(
+            (Decimal(str(sell)) * Decimal(str(context.sell_fees[code]))).quantize(
+                Decimal(".01"), ROUND_HALF_UP
+            )
+        )
         assert_money(buy, closing - (opening - sell) + buy_fee)
         assert_money(sell, proceeds + sell_fee)
         if buy > 0:
@@ -498,6 +518,10 @@ def test_p6_online_and_replay_share_the_first_month_plan(exit_b, account, settle
         context = replace(
             context, exit_fund_codes=("B",), reuse_settled_sale_proceeds=settle_exit
         )
+        if settle_exit:
+            with pytest.raises(ValueError, match="reuse_settled"):
+                monthly_plan(state, weights, context)
+            return
     market = pd.DataFrame(1.0, columns=CODES, index=[AS_OF])
     online, (decision_time, live_plan) = recommend(
         online_request(state, weights, context), market

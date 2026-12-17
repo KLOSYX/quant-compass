@@ -343,10 +343,12 @@ def test_last_period_fee_is_in_final_unit_nav_twr_and_drawdown():
         enable_drawdown_constraint=False,
     )
 
-    assert result["final_value"] == pytest.approx(281.8181818)
-    assert result["final_unit_nav"] == pytest.approx(0.92471591)
-    assert result["fee_after_twr"] == pytest.approx(-0.07528409)
-    assert result["monthly_max_drawdown"] == pytest.approx(-0.07528409)
+    assert result["final_value"] == pytest.approx(281.82)
+    assert result["final_unit_nav"] == pytest.approx(190.91 / 200 * 281.82 / 290.91)
+    assert result["fee_after_twr"] == pytest.approx(190.91 / 200 * 281.82 / 290.91 - 1)
+    assert result["monthly_max_drawdown"] == pytest.approx(
+        190.91 / 200 * 281.82 / 290.91 - 1
+    )
 
 
 def test_audit_store_migration_and_decision_round_trip(tmp_path):

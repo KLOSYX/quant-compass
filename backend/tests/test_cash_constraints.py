@@ -629,7 +629,7 @@ def test_zero_target_is_no_new_buy_unless_exit_is_explicit():
     assert zero_weight["executable_holding"] == pytest.approx(1000.0)
 
 
-def test_explicit_exit_can_reuse_net_sale_proceeds_for_second_buy_round():
+def test_explicit_exit_defers_all_net_sale_proceeds():
     dates = pd.date_range(start="2024-01-01", end="2025-01-01", freq="ME")
     mock_df = pd.DataFrame(
         {"000001": [1.0] * len(dates), "000002": [1.0] * len(dates)},
@@ -651,7 +651,7 @@ def test_explicit_exit_can_reuse_net_sale_proceeds_for_second_buy_round():
                 "monthly_budget": 100.0,
                 "sell_fee": {"000002": 0.01},
                 "exit_fund_codes": ["000002"],
-                "reuse_settled_sale_proceeds": True,
+                "reuse_settled_sale_proceeds": False,
                 "strategy_mode": "fixed_weight",
             },
         )
@@ -662,13 +662,14 @@ def test_explicit_exit_can_reuse_net_sale_proceeds_for_second_buy_round():
     exited = advice["000002"]
     active = advice["000001"]
     assert exited["allocation_state"] == "EXIT"
+    assert data["pending_sale_proceeds"] == 990
     assert exited["action"] == "Sell"
     assert exited["amount"] == pytest.approx(1000.0)
     assert exited["executable_holding"] == 0.0
     assert active["target_holding"] == pytest.approx(1100.0)
-    assert active["executable_holding"] == pytest.approx(1090.0)
-    assert active["amount"] == pytest.approx(1090.0)
-    assert data["recommended_monthly_investment"] == pytest.approx(1090.0)
+    assert active["executable_holding"] == pytest.approx(100.0)
+    assert active["amount"] == pytest.approx(100.0)
+    assert data["recommended_monthly_investment"] == pytest.approx(100.0)
     assert advice["Cash"]["executable_holding"] == pytest.approx(0.0)
 
 

@@ -29,8 +29,6 @@ class BuyAllocationDiagnostics:
     eligible_substitutes: tuple[str, ...]
     unspent_budget: float
     unspent_reason: str | None
-    # Per-fund diagnostics let callers explain partial/zero purchases without
-    # collapsing every case into the optimizer-level reason.
     unspent_reasons: Mapping[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -296,6 +294,7 @@ def build_feasible_execution_envelope(
     timestamp,
     substitute_for: Mapping[str, str] | None = None,
     planned_purchase_days: int | None = None,
+    independent_gaps: bool = False,
 ) -> FeasibleExecutionEnvelope:
     codes = list(dict.fromkeys(fund_codes))
     relationships = normalize_substitute_for(codes, substitute_for)
@@ -330,14 +329,11 @@ def build_feasible_execution_envelope(
         timestamp,
         planned_purchase_days,
     )
-    aggregate_net_gap = max(0.0, sum(targets.values()) - sum(current.values()))
     strategic = [code for code in codes if code not in relationships]
     substitutes_by_primary: dict[str, list[str]] = {}
     for substitute, primary in relationships.items():
         substitutes_by_primary.setdefault(primary, []).append(substitute)
 
-    # Low-turnover group exposure: existing substitute holdings count toward
-    # their primary group's exposure when computing remaining buy gaps.
     primary_gaps = {
         code: max(
             0.0,
@@ -351,6 +347,11 @@ def build_feasible_execution_envelope(
         else 0.0
         for code in strategic
     }
+    aggregate_net_gap = (
+        sum(primary_gaps.values())
+        if independent_gaps
+        else max(0.0, sum(targets.values()) - sum(current.values()))
+    )
     primary_net_capacities = {
         code: min(primary_gaps[code], gross_limits[code] / (1.0 + fees[code]))
         for code in strategic
@@ -363,9 +364,6 @@ def build_feasible_execution_envelope(
         max_gross_cash=max_cash,
         aggregate_net_cap=aggregate_net_gap,
     )
-    # The deterministic baseline intentionally buys strategic funds only.  A
-    # substitute is an explicitly qualified QP option and is not activated
-    # when covariance evidence is unavailable or the solver falls back.
     safe = {code: safe_primary.get(code, 0.0) for code in codes}
 
     group_members: dict[str, tuple[str, ...]] = {}
@@ -562,6 +560,7 @@ def allocate_buy_amounts(
     covariance: pd.DataFrame | None = None,
     substitute_for: Mapping[str, str] | None = None,
     planned_purchase_days: int | None = None,
+    independent_gaps: bool = False,
 ) -> BuyAllocationResult:
     codes = list(dict.fromkeys(fund_codes))
     relationships = validate_execution_metadata(
@@ -576,6 +575,7 @@ def allocate_buy_amounts(
         non_negative=True,
     )
     envelope = build_feasible_execution_envelope(
+        independent_gaps=independent_gaps,
         fund_codes=codes,
         post_sell_holdings=post_sell_holdings,
         target_holdings=target_holdings,

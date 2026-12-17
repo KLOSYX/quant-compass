@@ -17,8 +17,12 @@ export function useWorkbenchSettings(fundCodes) {
         localStorage.setItem('rebalanceTrimMode', rebalanceTrimMode);
     }, [rebalanceEnabled, rebalanceTrimMode]);
 
-    const [availableCash, setAvailableCash] = useState(() => getStoredNumber('availableCash', 0));
-    const [pendingProceeds, setPendingProceeds] = useState(() => getStoredNumber('pendingProceeds', 0));
+    const [availableCash, setAvailableCash] = useState(0);
+    const [carryCash, setCarryCash] = useState(0);
+    const [carryConfirmed, setCarryConfirmed] = useState(false);
+    const [pendingReserve, setPendingReserve] = useState(() => getStoredNumber('pendingProceeds', 0));
+    const [authorizeNext, setAuthorizeNext] = useState(false);
+    const [pendingProceeds, setPendingProceeds] = useState(0);
     const [pendingSells, setPendingSells] = useState(() => getStoredJson('pendingSells', {}));
     const [redemptionLimits, setRedemptionLimits] = useState(() => getStoredJson('redemptionLimits', {}));
     const [addedExceptionCodes, setAddedExceptionCodes] = useState([]);
@@ -49,6 +53,8 @@ export function useWorkbenchSettings(fundCodes) {
     return {
         rebalanceEnabled, setRebalanceEnabled, rebalanceTrimMode, setRebalanceTrimMode,
         showAdvancedParams, setShowAdvancedParams, minimumCashReserve, setMinimumCashReserve,
+        carryCash, setCarryCash, carryConfirmed, setCarryConfirmed,
+        pendingReserve, setPendingReserve, splitPending: true, authorizeNext, setAuthorizeNext,
         availableCash, setAvailableCash, pendingProceeds, setPendingProceeds,
         exceptionCodes, pendingSells, setPendingSells, redemptionLimits, setRedemptionLimits,
         updateException, removeException, addedExceptionCodes, setAddedExceptionCodes,
