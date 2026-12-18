@@ -113,7 +113,11 @@ def patched_app(audit_path):
         patch.setattr(
             main.app.router,
             "routes",
-            [route for route in main.app.routes if route.path not in ("", "/")],
+            [
+                route
+                for route in main.app.routes
+                if getattr(route, "path", None) not in ("", "/")
+            ],
         )
         main.app.mount("/", StaticFiles(directory=build, html=True), name="e2e-static")
         yield main.app

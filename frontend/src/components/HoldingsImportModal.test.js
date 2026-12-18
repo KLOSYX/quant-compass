@@ -153,7 +153,10 @@ test('import modal blocks confirm until ambiguous truncated fund is resolved, th
 
     fireEvent.click(screen.getByRole('tab', { name: /粘贴文本/ }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '资产名称,2026年11月\n广发,110000' } });
-    fireEvent.click(screen.getByRole('button', { name: /开始智能解析/ }));
+    const parse = screen.getByRole('button', { name: /开始智能解析/ });
+    fireEvent.click(parse);
+    expect(parse).toHaveAttribute('aria-busy', 'true');
+    expect(parse).toBeDisabled();
 
     // Confirm button MUST be disabled while 1 needs_review item is unresolved
     await waitFor(() => expect(screen.getByRole('button', { name: /尚有 1 项待人工核对/ })).toBeDisabled());

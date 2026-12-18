@@ -132,6 +132,7 @@ test('renders plain-language goal candidate cards and keeps Pro View collapsed b
     expect(screen.getByPlaceholderText('0.15')).toBeVisible();
 
     fireEvent.click(screen.getByRole('button', { name: ledgerTranslations.zh.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     await waitFor(() => expect(screen.getByText(ledgerTranslations.zh.goal_cand_hierarchical_correlation_title)).toBeVisible());
     expect(screen.getByText(ledgerTranslations.zh.goal_cand_mvo_minimum_variance_title)).toBeVisible();
     expect(screen.getByText(/¥6,000\.00/)).toBeVisible();
@@ -150,7 +151,7 @@ test('pre-checks all short-history funds before analyzing, applies batch choice 
     jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
         const body = JSON.parse(options.body);
         calls.push({ url, body });
-        if (url === '/api/check_history') {
+        if (url === '/api/check_history' && !body.history_proxies.NEW1) {
             return {
                 ok: true,
                 json: async () => ({
@@ -199,7 +200,8 @@ test('pre-checks all short-history funds before analyzing, applies batch choice 
     const checkboxes = screen.getAllByRole('checkbox');
     expect(checkboxes).toHaveLength(2);
     fireEvent.click(checkboxes[1]);
-    fireEvent.click(screen.getByRole('button', { name: /应用已选代理（1 只）并开始测算/ }));
+    fireEvent.click(screen.getByRole('button', { name: /应用已选代理（1 只）并重新核对/ }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
 
     await waitFor(() => expect(calls.filter(c => c.url === '/api/analyze')).toHaveLength(1));
     expect(calls.find(c => c.url === '/api/analyze').body.history_proxies).toEqual({
@@ -298,6 +300,7 @@ test('renders 3-block allocation cards, honest metrics, stress comfort highlight
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: ledgerTranslations.zh.home_start_setup_cta }));
     fireEvent.click(screen.getByRole('button', { name: ledgerTranslations.zh.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
 
     // Window disclaimer and all 3 cards render, with NO auto-opened preview and NO default badge!
     expect(await screen.findByTestId('goal-window-disclaimer')).toHaveTextContent('过去 60 个月历史统计（2021-01 至 2025-12），非未来收益预测');
@@ -395,6 +398,7 @@ test('hides stress comfort question on defensive-only pools without growth asset
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: ledgerTranslations.zh.home_start_setup_cta }));
     fireEvent.click(screen.getByRole('button', { name: ledgerTranslations.zh.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
 
     expect(await screen.findByTestId('goal-card-path_liquidity')).toBeVisible();
     expect(screen.queryByTestId('stress-comfort-question')).not.toBeInTheDocument();

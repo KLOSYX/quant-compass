@@ -2,21 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
-from uuid import uuid4
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from agent.bridge import LocalAgentRuntime
-from agent.model_adapters import StepOutcome, ToolAction
-from agent.turn import ManagedSession
-from agent.workbench_context import WorkbenchContext
-from api import agent_routes, routes
+from api import routes
 from core import data as core_data
 from core.backtest import backtest_fixed_target, simulate_strategy_frontier
 from core.history_proxy import apply_history_proxies_to_loaded_data
@@ -263,141 +255,6 @@ def test_apply_history_proxies_raises_value_error_for_unknown_code():
             {"999999": {"proxy_code": "510300", "source": "auto"}},
             end_date=None,
         )
-
-
-def test_local_runtime_does_not_emit_duplicate_error_event():
-    from agent.bridge import MAX_TOOLS
-
-    async def run():
-        class ExceedingAdapter:
-            provider = "gemini"
-
-            async def close(self):
-                return None
-
-            async def stream_step(self, history, *, instructions, tools, on_text):
-                return StepOutcome(
-                    tool_calls=[
-                        ToolAction(
-                            call_id=f"c{i}",
-                            name="get_workbench_snapshot",
-                            arguments={},
-                        )
-                        for i in range(MAX_TOOLS + 1)
-                    ],
-                    assistant_record={
-                        "role": "assistant",
-                        "content": "",
-                        "tool_calls": [],
-                    },
-                )
-
-        runtime = LocalAgentRuntime(ExceedingAdapter())
-        ctx = WorkbenchContext(
-            version=1,
-            language="zh",
-            stage="assets",
-            assets=[],
-            confirmed_target_weights=None,
-            plan={"status": "missing", "decision_hash": None, "meta": None},
-            analysis=None,
-            budget=None,
-            backtest=None,
-        )
-        session = ManagedSession(provider="gemini")
-        turn = runtime.start(session, uuid4(), ctx, "test")
-        await turn.task
-        error_events = [event for event in turn.events if event[0] == "error"]
-        assert len(error_events) == 1
-        assert error_events[0][1]["code"] == "TOOL_LIMIT"
-        assert turn.status == "failed"
-
-    asyncio.run(run())
-
-
-def test_local_runtime_allows_multi_step_turns_beyond_legacy_8_tool_cap():
-    from agent.bridge import MAX_TOOLS
-
-    assert MAX_TOOLS >= 24
-
-    async def run():
-        class MultiStepAdapter:
-            provider = "gemini"
-
-            def __init__(self):
-                self.step = 0
-
-            async def close(self):
-                return None
-
-            async def stream_step(self, history, *, instructions, tools, on_text):
-                self.step += 1
-                if self.step <= 3:
-                    return StepOutcome(
-                        tool_calls=[
-                            ToolAction(
-                                call_id=f"c_{self.step}_{i}",
-                                name="get_workbench_snapshot",
-                                arguments={"section": "current"},
-                            )
-                            for i in range(4)
-                        ],
-                        assistant_record={
-                            "role": "assistant",
-                            "content": "",
-                            "tool_calls": [],
-                        },
-                    )
-                on_text("完成12次工具调用后的总结")
-                return StepOutcome(
-                    text="完成12次工具调用后的总结",
-                    tool_calls=[],
-                    assistant_record={
-                        "role": "assistant",
-                        "content": "完成12次工具调用后的总结",
-                        "tool_calls": [],
-                    },
-                )
-
-        runtime = LocalAgentRuntime(MultiStepAdapter())
-        ctx = WorkbenchContext(
-            version=1,
-            language="zh",
-            stage="assets",
-            assets=[],
-            confirmed_target_weights=None,
-            plan={"status": "missing", "decision_hash": None, "meta": None},
-            analysis=None,
-            budget=None,
-            backtest=None,
-        )
-        session = ManagedSession(provider="gemini")
-        turn = runtime.start(session, uuid4(), ctx, "test")
-        await turn.task
-        assert turn.status == "completed"
-        assert len(turn.tool_calls) == 12
-
-    asyncio.run(run())
-
-
-def test_agent_settings_validation_failure_preserves_existing_bridges(
-    monkeypatch, tmp_path
-):
-    monkeypatch.setenv(
-        "QUANT_COMPASS_AGENT_SETTINGS_PATH", str(tmp_path / "agent_settings.json")
-    )
-    fake_bridge = SimpleNamespace(close=AsyncMock())
-    monkeypatch.setattr(agent_routes.SERVICE, "_owned", [fake_bridge])
-    monkeypatch.setattr(agent_routes.SERVICE, "gemini_bridge", fake_bridge)
-
-    with TestClient(app) as client:
-        response = client.put(
-            "/api/agent/settings",
-            json={"providers": {"gemini": {"base_url": "ftp://invalid.example"}}},
-        )
-        assert response.status_code == 400
-        assert fake_bridge.close.await_count == 0
-        assert agent_routes.SERVICE.gemini_bridge is fake_bridge
 
 
 def test_constrained_tracking_qp_converges_accurately_across_wealth_scales():

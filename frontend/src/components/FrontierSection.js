@@ -3,7 +3,7 @@ import ReactECharts from 'echarts-for-react';
 import { ArrowRight, BarChart3, ChevronDown, Info, LockKeyhole, RotateCcw } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
 import { formatPercentValue, formatRatio, getRecommendedFrontierPoint, getRecommendationEvidence } from '../portfolioViewUtils';
-import TargetChangePreview, { sameTargetWeights } from '../TargetChangePreview';
+import TargetChangePreview, { isPathTarget, sameTargetWeights } from '../TargetChangePreview';
 import TargetAuditCard from './TargetAuditCard';
 import HistoryWindowBanner from './HistoryWindowBanner';
 import ManualTargetEditor from './ManualTargetEditor';
@@ -214,7 +214,9 @@ export default function FrontierSection({
                                 <button
                                     type="button"
                                     className="text-link-btn"
-                                    onClick={() => previewTarget({ ...previousTarget, risk: null, return: null, risk_audit: null }, true)}
+                                    onClick={() => previewTarget(isPathTarget(previousTarget)
+                                        ? previousTarget
+                                        : { ...previousTarget, risk: null, return: null, risk_audit: null }, true)}
                                 >
                                     <RotateCcw size={14} aria-hidden="true" />
                                     {t('target_undo')}
@@ -235,7 +237,7 @@ export default function FrontierSection({
                 {!analysisResult && fundCodes.length > 0 && (
                     <div className="goal-reanalyze-box">
                         <p className="panel-copy">{t('goal_no_analysis_prompt')}</p>
-                        <button type="button" className="btn btn-secondary" disabled={loading.analysis} onClick={onReview}>
+                        <button type="button" className="btn btn-secondary" disabled={loading.analysis} aria-busy={loading.analysis} onClick={onReview}>
                             {loading.analysis ? t('analyzing') : t('review_candidates')}
                         </button>
                     </div>

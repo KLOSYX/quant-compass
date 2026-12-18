@@ -50,9 +50,12 @@ test('binds, restores and clears history proxies with research-only requests', a
     fireEvent.click(screen.getByRole('button', { name: t.home_action_goal_cta }));
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
     // Pre-check surfaces the batch decision card BEFORE running heavy /api/analyze
-    const applyBtn = await screen.findByRole('button', { name: /应用已选代理（1 只）并开始测算/ });
+    const applyBtn = await screen.findByRole('button', { name: /应用已选代理（1 只）并重新核对/ });
     expect(byEndpoint('analyze')).toHaveLength(0);
     fireEvent.click(applyBtn);
+    expect(await screen.findByText(t.review_used)).toBeVisible();
+    expect(byEndpoint('analyze')).toHaveLength(0);
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     await waitFor(() => expect(byEndpoint('analyze')).toHaveLength(1));
     expect(JSON.parse(localStorage.getItem('fundHistoryProxies'))).toEqual({ NEW: spec });
     expect(byEndpoint('analyze').at(-1).history_proxies).toEqual({ NEW: spec });
@@ -63,6 +66,7 @@ test('binds, restores and clears history proxies with research-only requests', a
     renderInChinese(<App />);
     fireEvent.click(screen.getByRole('button', { name: t.home_action_goal_cta }));
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     const proView = await screen.findByTestId('goal-pro-view');
     proView.open = true;
     expect(screen.getByRole('region', { name: strategy.history_title })).toBeVisible();
@@ -190,6 +194,7 @@ test('decouples monthly checklist from backtests and runs backtests on demand in
     renderInChinese(<App />);
     fireEvent.click(screen.getByRole('button', { name: t.home_start_setup_cta }));
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     const card = await screen.findByTestId('goal-card-path_single_asset');
     expect(screen.queryByRole('button', { name: t.target_confirm_switch })).not.toBeInTheDocument();
     fireEvent.click(within(card).getByRole('button', { name: t.goal_candidate_select_cta }));

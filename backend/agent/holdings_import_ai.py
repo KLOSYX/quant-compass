@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
+import ssl
 from typing import Any, Sequence
 
+import certifi
+import httpx
 from google import genai
 from google.genai import types as genai_types
 
 from agent.config import AgentConfig
-from agent.model_adapters import gemini_http_options
 from core.classification import ASSET_CATEGORIES
 
 AI_IMPORT_TIMEOUT = 30.0
@@ -30,6 +33,44 @@ def _parse_json_payload(raw_text: str) -> Any:
     if match:
         text = match.group(1).strip()
     return json.loads(text, parse_constant=_reject_non_finite)
+
+
+def _default_ssl_context() -> ssl.SSLContext:
+    return ssl.create_default_context(
+        cafile=os.environ.get("SSL_CERT_FILE", certifi.where()),
+        capath=os.environ.get("SSL_CERT_DIR"),
+    )
+
+
+def gemini_http_options(
+    config: AgentConfig, *, timeout_ms: int = 90000, transport=None
+) -> tuple[dict[str, Any], httpx.AsyncClient]:
+    """Build Gemini SDK `http_options` pinned to httpx for async calls.
+
+    google-genai 2.8.0 selects aiohttp when `httpx_async_client` is omitted,
+    which crashes `generate_content_stream` on aiohttp 3.12.x (`max_line_length`)
+    and hardcodes `trust_env=True` regardless of `config.use_system_proxy`.
+    """
+    ssl_ctx = _default_ssl_context()
+    async_kwargs: dict[str, Any] = {
+        "trust_env": bool(config.use_system_proxy),
+        "verify": ssl_ctx,
+        "timeout": timeout_ms / 1000.0,
+    }
+    if transport is not None:
+        async_kwargs["transport"] = transport
+    httpx_async_client = httpx.AsyncClient(**async_kwargs)
+    http_options: dict[str, Any] = {
+        "timeout": timeout_ms,
+        "client_args": {
+            "trust_env": bool(config.use_system_proxy),
+            "verify": ssl_ctx,
+        },
+        "httpx_async_client": httpx_async_client,
+    }
+    if config.base_url:
+        http_options["base_url"] = config.base_url.rstrip("/")
+    return http_options, httpx_async_client
 
 
 async def _ask_json(

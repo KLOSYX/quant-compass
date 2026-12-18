@@ -133,7 +133,7 @@ function DualMovingAverage() {
                             />
                         </div>
                         <div className="md:col-span-4 mt-2">
-                            <button className="btn btn-primary w-full" type="button" onClick={handleSearch} disabled={loading}>
+                            <button className="btn btn-primary w-full" type="button" onClick={handleSearch} disabled={loading} aria-busy={loading}>
                                 {loading ? t('backtesting') : t('search_backtest')}
                             </button>
                         </div>

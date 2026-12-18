@@ -2,33 +2,14 @@ const endpoint = '/api/agent';
 const prefix = 'quantCompass.agent.';
 const slotKey = (provider, field) => prefix + provider + '.' + field;
 
-export function savedProvider() {
-    try { return sessionStorage.getItem(prefix + 'provider'); } catch { return null; }
-}
-export function saveProvider(provider) {
-    try { sessionStorage.setItem(prefix + 'provider', provider); } catch { /* Private tab. */ }
-}
-export function savedConversation(provider = 'openai') {
+export function savedConversation(provider = 'codex') {
     try {
         const fields = ['session', 'pending'];
         const ids = Object.fromEntries(fields.map(field => [field, sessionStorage.getItem(slotKey(provider, field))]));
-        if (provider === 'openai') {
-            const legacy = Object.fromEntries(fields.map(field => [field, sessionStorage.getItem(prefix + field)]));
-            // A pending request always belongs to the session it was stored with.
-            if (!(ids.session || ids.pending) || (ids.session && ids.session === legacy.session)) {
-                for (const field of fields) {
-                    if (!ids[field] && legacy[field]) {
-                        sessionStorage.setItem(slotKey(provider, field), legacy[field]);
-                        ids[field] = legacy[field];
-                    }
-                }
-            }
-            if (ids.session || ids.pending) fields.forEach(field => sessionStorage.removeItem(prefix + field));
-        }
         return ids;
     } catch { return {session: null, pending: null}; }
 }
-export function saveConversation(session, pending, provider = 'openai') {
+export function saveConversation(session, pending, provider = 'codex') {
     for (const [field, value] of [['session', session], ['pending', pending]]) {
         try {
             if (value) sessionStorage.setItem(slotKey(provider, field), value);
@@ -67,8 +48,8 @@ function validCard(data) {
         && [baseline, scenario].every(plan => object(plan) && keyedRows(plan.rows)
             && ['cash', 'fees', 'settlement', 'deviations'].every(key => object(plan[key])));
 }
-const knownTools = new Set(['get_workbench_snapshot', 'explain_plan_reconciliation', 'simulate_what_if', 'inspect_asset', 'get_decision_history', 'get_portfolio_diagnostics', 'run_python_analysis']);
-export async function readEvents(response, requestId, sessionId, receive, provider = 'openai') {
+const knownTools = new Set(['get_workbench_snapshot', 'explain_plan_reconciliation', 'simulate_what_if', 'inspect_asset', 'get_decision_history', 'get_portfolio_diagnostics']);
+export async function readEvents(response, requestId, sessionId, receive, provider = 'codex') {
     if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) throw protocolError();
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8', {fatal: true});
@@ -85,10 +66,12 @@ export async function readEvents(response, requestId, sessionId, receive, provid
             || (session && data.session_id !== session) || (!sequence && event !== 'session') || done) throw protocolError();
         session = data.session_id;
         sequence = data.seq;
-        if (event === 'session' && ((data.provider === undefined ? 'openai' : data.provider) !== provider || sequence !== 1 || !['send','recover'].includes(data.mode)
+        if (event === 'session' && (data.provider !== provider || sequence !== 1 || !['send','recover'].includes(data.mode)
             || !['assets','frontier','holdings_budget','recommendation','backtest'].includes(data.stage)
             || !['current','stale','missing'].includes(data.plan_status)
             || (data.decision_hash !== null && !/^[a-f0-9]{64}$/.test(data.decision_hash)))) throw protocolError();
+        if (event === 'codex' && (typeof data.model !== 'string' || (data.effort != null && typeof data.effort !== 'string')
+            || (data.tokens != null && (!Number.isSafeInteger(data.tokens) || data.tokens < 0)))) throw protocolError();
         if (event === 'text_delta' && (!['append', 'replace'].includes(data.op) || typeof data.text !== 'string'
             || typeof data.part_id !== 'string' || !data.part_id || data.output_index < 0 || data.content_index < 0 || !Number.isInteger(data.output_index) || !Number.isInteger(data.content_index))) throw protocolError();
         if ((event === 'tool_start' || event === 'tool_result') && (!knownTools.has(data.tool) || typeof data.tool_id !== 'string' || !data.tool_id)) throw protocolError();
@@ -97,7 +80,7 @@ export async function readEvents(response, requestId, sessionId, receive, provid
             if (!['completed', 'cancelled', 'failed', 'unconfirmed'].includes(data.status)) throw protocolError();
             done = true;
         }
-        if (!['session', 'text_delta', 'tool_start', 'tool_result', 'error', 'done'].includes(event)) throw protocolError();
+        if (!['session', 'codex', 'text_delta', 'tool_start', 'tool_result', 'error', 'done'].includes(event)) throw protocolError();
         receive(event, data);
     };
     try {
@@ -118,6 +101,7 @@ export async function readEvents(response, requestId, sessionId, receive, provid
 }
 
 export function applyEvent(turn, event, data) {
+    if (event === 'codex') return {...turn, model: data.model, effort: data.effort, tokens: data.tokens};
     if (event === 'session') return {...turn, hash: data.decision_hash, stage: data.stage, planStatus: data.plan_status};
     if (event === 'text_delta') {
         const parts = {...turn.parts};

@@ -14,7 +14,7 @@ const blankTurn = (id, question, context, meta = {}) => ({
     status: 'running'
 });
 
-export default function useAgentConversation(provider) {
+export default function useAgentConversation(provider, selection) {
     const [ids, setIds] = useState(() => savedConversation(provider));
     const current = useRef(ids);
     const [turns, setTurns] = useState([]);
@@ -22,6 +22,7 @@ export default function useAgentConversation(provider) {
     const [stopping, setStopping] = useState(false);
     const [error, setError] = useState('');
     const [errorDetail, setErrorDetail] = useState('');
+    const [conflict, setConflict] = useState(null);
     const [lost, setLost] = useState(false);
     const reader = useRef(null);
     const queuedStop = useRef(null);
@@ -148,7 +149,11 @@ export default function useAgentConversation(provider) {
             setError(code);
             setErrorDetail(failure.detail || '');
             if (code === 'SESSION_NOT_FOUND' || (code === 'TURN_NOT_FOUND' && querying.mode === 'recover')) setLost(true);
-            const rejected = ['INVALID_INPUT','BODY_TOO_LARGE','BAD_REQUEST','AGENT_UNAVAILABLE','CONSENT_REQUIRED','ORIGIN_FORBIDDEN','TURN_ACTIVE','PROVIDER_MISMATCH','SESSION_NOT_FOUND','TURN_NOT_FOUND'].includes(code);
+            if (code === 'TURN_ACTIVE' && !current.current.session && failure.session) {
+                // A different tab owns the thread. Only explicit cleanup may use this ID.
+                setConflict(failure.session);
+            }
+            const rejected = ['CAPACITY_EXCEEDED','INVALID_INPUT','BODY_TOO_LARGE','BAD_REQUEST','AGENT_UNAVAILABLE','CONSENT_REQUIRED','ORIGIN_FORBIDDEN','TURN_ACTIVE','PROVIDER_MISMATCH','SESSION_NOT_FOUND','TURN_NOT_FOUND'].includes(code);
             edit(id, turn => ({...turn, status: rejected ? 'failed' : 'unconfirmed'}));
             if (rejected) finish(id, 'failed');
             setStopping(false);
@@ -161,7 +166,7 @@ export default function useAgentConversation(provider) {
     function send(message, context, consent, meta = {}) {
         if (!consent || !message.trim() || reader.current || current.current.pending || deletePending) return;
         const id = crypto.randomUUID();
-        const payload = {mode: 'send', provider, session_id: current.current.session, request_id: id,
+        const payload = {mode: 'send', provider, ...selection, session_id: current.current.session, request_id: id,
             message: message.trim(), workbench_context: context, cloud_consent: true};
         remember(payload.session_id, id);
         setTurns(previous => [...previous, blankTurn(id, payload.message, context, meta)]);
@@ -179,18 +184,19 @@ export default function useAgentConversation(provider) {
     }
     function reset() {
         remember(null, null);
-        setTurns([]); setLost(false); setError(''); setErrorDetail(''); setStopping(false);
+        setConflict(null); setTurns([]); setLost(false); setError(''); setErrorDetail(''); setStopping(false);
         setDeletePending(false); queuedStop.current = null;
     }
     async function clear() {
         const {session, pending} = current.current;
         if (pending || busy) return;
-        if (!session) { reset(); return; }
+        const target = session || conflict;
+        if (!target) { reset(); return; }
         setBusy(true); setDeletePending(true); setError(''); setErrorDetail('');
         try {
-            const response = await agentRequest('/sessions/' + session, 'DELETE');
+            const response = await agentRequest('/sessions/' + target, 'DELETE');
             const result = await response.json();
-            if (result.session_id !== session || result.deleted !== true) throw new Error();
+            if (result.session_id !== target || result.deleted !== true) throw new Error();
             reset();
         } catch (failure) {
             if (failure.code === 'SESSION_NOT_FOUND') {
@@ -205,5 +211,5 @@ export default function useAgentConversation(provider) {
         turn => turn.kind === 'cio_brief' && turn.status === 'completed' && turn.hash
     );
     const latestBriefHash = latestBriefTurn?.hash || null;
-    return {ids, turns, busy, deletePending, stopping, error, errorDetail, lost, latestBriefHash, send, stop, recover, clear, reset, reconcileSession};
+    return {ids, turns, conflict, busy, deletePending, stopping, error, errorDetail, lost, latestBriefHash, send, stop, recover, clear, reset, reconcileSession};
 }

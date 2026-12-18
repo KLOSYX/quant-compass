@@ -170,6 +170,30 @@ select.asset-input-small { text-overflow: ellipsis; }
 .inline-alert-warning { background: var(--warning-soft); color: var(--warning); border: 1px solid rgb(138 90 0 / 0.32); }
 .strategy-submit + .inline-alert { margin-top: 0.65rem; }
 
+/* Show activity only for actual requests, never for a disabled idle control. */
+button[aria-busy="true"] > svg { display: none; }
+button[aria-busy="true"]::before,
+.loading-panel > span::before,
+.wait-indicator::before {
+    content: '';
+    display: inline-block;
+    box-sizing: border-box;
+    width: 1em;
+    height: 1em;
+    flex: none;
+    vertical-align: -0.13em;
+    border: 0.14em solid currentColor;
+    border-inline-end-color: transparent;
+    border-radius: 50%;
+}
+.loading-panel > span::before, .wait-indicator::before { margin-inline-end: 0.5em; }
+@media (prefers-reduced-motion: no-preference) {
+    button[aria-busy="true"]::before,
+    .loading-panel > span::before,
+    .wait-indicator::before { animation: wait-spin 0.85s linear infinite; }
+}
+@keyframes wait-spin { to { transform: rotate(1turn); } }
+
 .loading-panel { padding: 1rem; background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: var(--text-secondary); }
 .loading-panel > div { display: grid; gap: 0.42rem; margin-top: 0.6rem; }
 .loading-panel i { display: block; height: 0.6rem; width: 100%; background: var(--bg-elevated); border-radius: var(--radius-sm); animation: loading-pulse 1.4s ease-in-out infinite alternate; }

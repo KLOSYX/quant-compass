@@ -55,7 +55,7 @@ export default function ResearchHub({
                         <button
                             type="button"
                             className="btn btn-primary"
-                            disabled={loading.strategy}
+                            disabled={loading.strategy} aria-busy={loading.strategy}
                             onClick={onRunBacktest}
                         >
                             <Play size={15} aria-hidden="true" />
@@ -69,7 +69,7 @@ export default function ResearchHub({
                             <button
                                 type="button"
                                 className="btn btn-secondary"
-                                disabled={loading.analysis}
+                                disabled={loading.analysis} aria-busy={loading.analysis}
                                 onClick={onRunAnalysis}
                             >
                                 <Sparkles size={15} aria-hidden="true" />

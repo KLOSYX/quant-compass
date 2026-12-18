@@ -1,230 +1,118 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Eye, EyeOff, PlugZap, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLanguage } from '../../LanguageContext';
 import { agentRequest } from './agentTransport';
 
-const PRESETS = {
-    gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
-    openai: ['gpt-4.1-mini', 'gpt-4.1', 'o4-mini']
-};
+export function useCodexLogin(status, onRetry) {
+    const [id, setId] = useState(status?.pending_login);
+    const [url, setUrl] = useState('');
+    const [phase, setPhase] = useState(status?.pending_login ? 'waiting' : 'idle');
+    const retry = useRef(onRetry);
+    retry.current = onRetry;
+    const active = useRef(true);
+    useEffect(() => {
+        active.current = true;
+        return () => { active.current = false; };
+    }, []);
+    useEffect(() => {
+        if (status?.pending_login && phase === 'idle') {
+            setId(status.pending_login);
+            setPhase('waiting');
+        }
+    }, [status, phase]);
 
-function providerDraft(info, name) {
-    return {
-        api_key: '',
-        clear_api_key: false,
-        model: info?.model || info?.default_model || PRESETS[name][0],
-        base_url: info?.base_url || '',
-        use_system_proxy: Boolean(info?.use_system_proxy)
-    };
-}
-
-export default function AgentSettingsPanel({
-    status, initialProvider = 'gemini', switchLocked, onSaved
-}) {
-    const { t } = useLanguage();
-    const label = key => t('agent_' + key);
-    const [tab, setTab] = useState(initialProvider || 'gemini');
-    const [defaultProvider, setDefaultProvider] = useState(status?.default_provider || 'gemini');
-    const [drafts, setDrafts] = useState(() => ({
-        gemini: providerDraft(status?.providers?.gemini, 'gemini'),
-        openai: providerDraft(status?.providers?.openai, 'openai')
-    }));
-    const [showKey, setShowKey] = useState(false);
-    const [busy, setBusy] = useState({ save: false, test: false });
-    const [feedback, setFeedback] = useState(null);
+    const receive = useCallback((result, popup) => {
+        if (result.state === 'completed') {
+            setPhase('idle');
+            setId(null);
+            setUrl('');
+            retry.current();
+        } else if (result.state === 'waiting') {
+            const link = new URL(result.auth_url);
+            if (link.origin !== 'https://auth.openai.com' || link.username || link.password) throw new Error();
+            setId(result.id);
+            setUrl(link.href);
+            setPhase('waiting');
+            if (popup && !popup.closed) popup.location.replace(link.href);
+        } else {
+            setUrl('');
+            setPhase(result.state);
+        }
+    }, []);
 
     useEffect(() => {
-        if (!status?.providers) return;
-        setDefaultProvider(status.default_provider || 'gemini');
-        setDrafts({
-            gemini: providerDraft(status.providers.gemini, 'gemini'),
-            openai: providerDraft(status.providers.openai, 'openai')
-        });
-    }, [status]);
-
-    const current = drafts[tab];
-    const meta = status?.providers?.[tab];
-    const edit = patch => {
-        setFeedback(null);
-        setDrafts(prev => ({ ...prev, [tab]: { ...prev[tab], ...patch } }));
-    };
-
-    const buildPayload = () => ({
-        default_provider: defaultProvider,
-        providers: Object.fromEntries(['gemini', 'openai'].map(name => {
-            const d = drafts[name];
-            return [name, {
-                ...(d.api_key.trim() ? { api_key: d.api_key.trim() } : {}),
-                ...(d.clear_api_key ? { clear_api_key: true } : {}),
-                model: d.model.trim(),
-                base_url: d.base_url.trim(),
-                use_system_proxy: Boolean(d.use_system_proxy)
-            }];
-        }))
-    });
-
-    async function save(event) {
-        if (event) event.preventDefault();
-        setBusy(prev => ({ ...prev, save: true }));
-        setFeedback(null);
-        try {
-            const response = await agentRequest('/settings', 'PUT', buildPayload());
-            const updated = await response.json();
-            onSaved?.(updated, tab);
-            setFeedback({ type: 'success', text: label('savedSuccess') });
-            return updated;
-        } catch (err) {
-            setFeedback({ type: 'error', text: `${label(err.code || 'error')}${err.code ? ` · ${err.code}` : ''}` });
-            return null;
-        } finally {
-            setBusy(prev => ({ ...prev, save: false }));
-        }
-    }
-
-    async function runTest() {
-        setBusy(prev => ({ ...prev, test: true }));
-        setFeedback(null);
-        try {
-            const needsEnvModelSave = Boolean(meta?.key_source && meta.key_source !== 'none' && !meta?.model && current.model.trim());
-            const hasEdits = Boolean(current.api_key.trim() || current.clear_api_key || needsEnvModelSave
-                || defaultProvider !== (status?.default_provider || 'gemini')
-                || current.model.trim() !== (meta?.model || meta?.default_model || PRESETS[tab][0])
-                || current.base_url.trim() !== (meta?.base_url || '')
-                || Boolean(current.use_system_proxy) !== Boolean(meta?.use_system_proxy));
-            if (hasEdits) {
-                const updated = await agentRequest('/settings', 'PUT', buildPayload()).then(r => r.json());
-                onSaved?.(updated, tab);
+        if (!id || phase !== 'waiting') return undefined;
+        const controller = new AbortController();
+        let timer;
+        async function poll() {
+            try {
+                const response = await agentRequest('/login/' + id, 'GET', undefined, controller.signal);
+                const result = await response.json();
+                if (controller.signal.aborted) return;
+                receive(result);
+                if (result.state === 'waiting') timer = setTimeout(poll, 1500);
+            } catch {
+                if (!controller.signal.aborted) setPhase('failed');
             }
-            const response = await agentRequest('/test', 'POST', { provider: tab });
+        }
+        void poll();
+        return () => { controller.abort(); clearTimeout(timer); };
+    }, [id, phase, receive]);
+
+    async function signIn() {
+        const popup = window.open('about:blank', '_blank');
+        if (popup) popup.opener = null;
+        setPhase('starting');
+        try {
+            const response = await agentRequest('/login', 'POST', {});
             const result = await response.json();
-            if (result.ok) {
-                const ms = result.latency_ms != null ? ` (${result.latency_ms} ms)` : '';
-                setFeedback({ type: 'success', text: `${label('testOk')} · ${result.model}${ms}` });
-            } else {
-                const reasonKey = `test_${result.detail}`;
-                const detail = t('agent_' + reasonKey) !== 'agent_' + reasonKey ? label(reasonKey) : result.detail;
-                setFeedback({ type: 'error', text: `${label('testFailed')} · ${detail}` });
-            }
-        } catch (err) {
-            setFeedback({ type: 'error', text: `${label('testFailed')} · ${err.code || 'ERROR'}` });
-        } finally {
-            setBusy(prev => ({ ...prev, test: false }));
+            if (active.current) receive(result, popup);
+            else popup?.close();
+        } catch (error) {
+            popup?.close();
+            if (active.current) setPhase(error.code === 'TURN_ACTIVE' ? 'busy' : 'failed');
         }
     }
 
-    const sourceKey = meta?.key_source === 'local' ? 'keySourceLocal'
-        : meta?.key_source === 'env' ? 'keySourceEnv' : 'keySourceNone';
+    async function cancel() {
+        setPhase('cancelling');
+        try {
+            const response = await agentRequest('/login/' + id, 'DELETE');
+            const result = await response.json();
+            if (active.current) receive(result);
+        } catch {
+            if (active.current) setPhase('failed');
+        }
+    }
 
-    return (
-        <form className="agent-settings" onSubmit={save}>
-            <header className="agent-settings-head">
-                <h3>{label('settingsTitle')}</h3>
-                <p>{label('settingsSubtitle')}</p>
-            </header>
+    const waiting = phase === 'waiting' || phase === 'cancelling';
+    return { phase, url, waiting, signIn, cancel, onRetry };
+}
 
-            <div className="agent-seg" role="tablist" aria-label={label('provider')}>
-                {['gemini', 'openai'].map(name => {
-                    const active = tab === name;
-                    const ready = status?.providers?.[name]?.configured;
-                    return (
-                        <button key={name} type="button" role="tab" aria-selected={active}
-                            className={`agent-seg-btn ${active ? 'is-active' : ''}`}
-                            onClick={() => { setTab(name); setFeedback(null); }}>
-                            <span>{name === 'gemini' ? 'Google Gemini' : 'OpenAI'}</span>
-                            <span className={`agent-pill ${ready ? 'is-ready' : ''}`}>
-                                {label(ready ? 'configuredBadge' : 'unconfiguredBadge')}
-                            </span>
-                        </button>
-                    );
-                })}
-            </div>
-
-            <div className="agent-default-row">
-                <span>{label('defaultProviderLabel')}: <strong>{defaultProvider === 'gemini' ? 'Google Gemini' : 'OpenAI'}</strong></span>
-                <button type="button" className="agent-ghost-btn"
-                    disabled={defaultProvider === tab}
-                    onClick={() => { setDefaultProvider(tab); setFeedback(null); }}>
-                    {defaultProvider === tab ? <><Check size={14} />{label('isDefaultBadge')}</> : label('setAsDefault')}
+export default function AgentSettingsPanel({ status, login, pendingIntent }) {
+    const { t } = useLanguage();
+    const label = key => t('agent_' + key);
+    const { phase, url, waiting, signIn, cancel, onRetry } = login;
+    return <section className="agent-onboarding">
+        <h3>{label('onboardingTitle')}</h3>
+        {pendingIntent && <p className="agent-pending-intent">{label('pendingIntentHint').replace('{action}', pendingIntent)}</p>}
+        {!status ? <p role="status" className="wait-indicator">{label('loading')}</p>
+            : status.error ? <button type="button" onClick={onRetry}>{label('retry')}</button>
+            : !status.enabled ? <>
+                <p>{label('installHint')}</p>
+                <a href="https://developers.openai.com/codex/cli/" target="_blank" rel="noreferrer">{label('installCodex')}</a>
+                <button type="button" onClick={onRetry}>{label('retry')}</button>
+            </> : waiting ? <>
+                <p role="status" className={phase === 'waiting' ? 'wait-indicator' : undefined}>{label('loginWaiting')}</p>
+                {url && <a href={url} target="_blank" rel="noreferrer">{label('reopenLogin')}</a>}
+                <button type="button" onClick={cancel} disabled={phase === 'cancelling'} aria-busy={phase === 'cancelling'}>{label('cancelLogin')}</button>
+            </> : <>
+                <p>{label(status.configured ? 'alreadyConnected' : 'onboardingCopy')}</p>
+                {['failed','expired','busy','cancelled'].includes(phase) &&
+                    <p role="status">{label('login_' + phase)}</p>}
+                <button type="button" className="agent-send" disabled={phase === 'starting'} aria-busy={phase === 'starting'} onClick={signIn}>
+                    {label(phase === 'starting' ? 'loginStarting' : status.configured ? 'loginAgain' : 'loginChatGPT')}
                 </button>
-            </div>
-
-            <div className="agent-field">
-                <div className="agent-field-head">
-                    <label htmlFor="agent-api-key">{label('apiKeyLabel')}</label>
-                    <span className="agent-key-meta">
-                        {label(sourceKey)}{meta?.api_key_masked ? ` · ${meta.api_key_masked}` : ''}
-                    </span>
-                </div>
-                <div className="agent-key-row">
-                    <input id="agent-api-key" type={showKey ? 'text' : 'password'} autoComplete="off"
-                        value={current.api_key}
-                        onChange={e => edit({ api_key: e.target.value, clear_api_key: false })}
-                        placeholder={meta?.api_key_masked && !current.clear_api_key ? label('apiKeyKeepPlaceholder') : label('apiKeyPlaceholder')} />
-                    <button type="button" className="agent-icon-btn" aria-label={label(showKey ? 'hideKey' : 'showKey')}
-                        onClick={() => setShowKey(prev => !prev)}>
-                        {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
-                    </button>
-                    {meta?.key_source === 'local' && !current.clear_api_key && (
-                        <button type="button" className="agent-icon-btn is-danger" aria-label={label('clearKey')}
-                            title={label('clearKey')} onClick={() => edit({ api_key: '', clear_api_key: true })}>
-                            <Trash2 size={15} />
-                        </button>
-                    )}
-                </div>
-                {current.clear_api_key && <small className="agent-field-hint is-warn">{label('keyCleared')}</small>}
-            </div>
-
-            <div className="agent-field">
-                <label htmlFor="agent-model-input">{label('model')}</label>
-                <input id="agent-model-input" type="text" value={current.model}
-                    onChange={e => edit({ model: e.target.value })} placeholder={label('modelPlaceholder')} />
-                <div className="agent-chip-row" aria-label={label('modelPresets')}>
-                    {PRESETS[tab].map(preset => (
-                        <button key={preset} type="button"
-                            className={`agent-chip ${current.model === preset ? 'is-selected' : ''}`}
-                            onClick={() => edit({ model: preset })}>
-                            {preset}
-                        </button>
-                    ))}
-                </div>
-            </div>
-
-            <details className="agent-network-box">
-                <summary>{label('networkSection')}</summary>
-                <div className="agent-network-body">
-                    <div className="agent-field">
-                        <label htmlFor="agent-base-url">{label('baseUrlLabel')}</label>
-                        <input id="agent-base-url" type="url" value={current.base_url}
-                            onChange={e => edit({ base_url: e.target.value })}
-                            placeholder={label(tab === 'gemini' ? 'baseUrlPlaceholderGemini' : 'baseUrlPlaceholderOpenai')} />
-                    </div>
-                    <label className="agent-switch-row">
-                        <input type="checkbox" checked={current.use_system_proxy}
-                            onChange={e => edit({ use_system_proxy: e.target.checked })} />
-                        <span>{label('useSystemProxy')}</span>
-                    </label>
-                </div>
-            </details>
-
-            <p className="agent-auth-note">{label('authNotice')}</p>
-
-            {feedback && (
-                <div role="status" className={`agent-feedback is-${feedback.type}`}>
-                    {feedback.text}
-                </div>
-            )}
-
-            <div className="agent-settings-actions">
-                <button type="button" className="agent-ghost-btn"
-                    disabled={busy.save || busy.test || switchLocked} onClick={runTest}>
-                    <PlugZap size={15} />{label(busy.test ? 'testingConnection' : 'testConnection')}
-                </button>
-                <div className="agent-settings-submit">
-                    <button type="submit" className="agent-send" disabled={busy.save || busy.test || switchLocked}>
-                        {label(busy.save ? 'savingSettings' : 'saveSettings')}
-                    </button>
-                </div>
-            </div>
-        </form>
-    );
+            </>}
+        {!status?.configured && <p className="agent-onboarding-footnote">{label('offline')}</p>}
+    </section>;
 }

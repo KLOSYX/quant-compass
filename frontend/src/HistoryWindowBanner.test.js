@@ -54,8 +54,13 @@ test.each(['zh', 'en'])('opens the short window and supports all three choices i
     fireEvent.click(suggestion);
     expect(actions.onBindHistoryProxy).toHaveBeenLastCalledWith('021189', '159687.SZ', 'etf_nav');
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '红利 ETF' } });
-    fireEvent.click(screen.getByRole('button', { name: t.history_search }));
+    const search = screen.getByRole('button', { name: t.history_search });
+    fireEvent.click(search);
+    expect(search).toHaveAttribute('aria-busy', 'true');
+    expect(search).toBeDisabled();
     fireEvent.click(await screen.findByRole('button', { name: /Dividend ETF/ }));
+    expect(search).toHaveAttribute('aria-busy', 'false');
+    expect(search).toBeEnabled();
     expect(mockFetch.mock.calls[0][0]).toBe('/api/offline_etfs?q=' + encodeURIComponent('红利 ETF'));
     expect(banner).toHaveTextContent('1753 ETF · 2020-01-02 – 2026-11-30');
     expect(actions.onBindHistoryProxy).toHaveBeenLastCalledWith('021189', '515080.SH', 'auto');

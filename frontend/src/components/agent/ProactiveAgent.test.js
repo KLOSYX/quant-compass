@@ -70,6 +70,7 @@ function makePlanWorkbench() {
 
 beforeEach(() => {
     sessionStorage.clear();
+    sessionStorage.setItem('quantCompass.agent.codex.consent', 'yes');
     localStorage.clear();
     localStorage.setItem('appLanguage', 'zh');
     global.TextDecoder = TextDecoder;
@@ -116,19 +117,11 @@ test('closing AgentDrawer clears deferredTrigger so abandoned intent never auto-
     global.fetch
         .mockResolvedValueOnce(asJson({
             enabled: true,
-            default_provider: null,
-            providers: {
-                gemini: { configured: false, model: null, retention: 'local_session' },
-                openai: { configured: false, model: null, retention: 'local_session' }
-            }
+            provider: 'codex', configured: false
         }))
         .mockResolvedValueOnce(asJson({
             enabled: true,
-            default_provider: 'gemini',
-            providers: {
-                gemini: { configured: true, model: 'gemini-2.5-flash', retention: 'local_session' },
-                openai: { configured: false, model: null, retention: 'local_session' }
-            }
+            provider: 'codex', configured: true
         }));
 
     const trigger = buildCioBriefRequest(k => k);
@@ -141,7 +134,7 @@ test('closing AgentDrawer clears deferredTrigger so abandoned intent never auto-
     fireEvent.click(screen.getByRole('button', { name: '关闭助手' }));
     // Reopen drawer later when API is ready — abandoned trigger MUST NOT auto-call /api/agent/chat
     fireEvent.click(screen.getByRole('button', { name: '工作台助手' }));
-    await waitFor(() => expect(screen.getByText(/gemini-2.5-flash/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Codex")).toBeInTheDocument());
     expect(global.fetch).toHaveBeenCalledTimes(2);
 });
 
@@ -162,17 +155,15 @@ test('one-click CIO brief trigger auto-opens drawer, streams 4-part cards safely
         '④ 当前组合最大的 1 个隐性风险点：单一标的集中度 <script>alert(1)</script> 过高（历史估计）。'
     ].join('\n');
 
+    localStorage.setItem('quantCompass.agent.codex.selection', JSON.stringify({model:'test-model', effort:'high'}));
     global.fetch
         .mockResolvedValueOnce(asJson({
             enabled: true,
-            default_provider: 'gemini',
-            providers: {
-                gemini: { configured: true, model: 'gemini-2.5-flash', retention: 'local_session' },
-                openai: { configured: false, model: null, retention: 'local_session' }
-            }
+            provider: 'codex', configured: true,
+            models: [{model:'test-model',label:'Test',is_default:true,efforts:['low','high'],default_effort:'low'}]
         }))
         .mockResolvedValueOnce(sseStream(
-            sseEvent('session', 1, { mode: 'send', provider: 'gemini', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })
+            sseEvent('session', 1, { mode: 'send', provider: 'codex', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })
             + sseEvent('tool_start', 2, { tool: 'get_portfolio_diagnostics', tool_id: 't1' })
             + sseEvent('tool_result', 3, { tool: 'get_portfolio_diagnostics', tool_id: 't1', status: 'ok', error: null, data: { drift_vs_previous: { status: 'no_previous_plan' } } })
             + sseEvent('text_delta', 4, { part_id: 'p1', output_index: 0, content_index: 0, op: 'append', text: briefReply })
@@ -198,6 +189,7 @@ test('one-click CIO brief trigger auto-opens drawer, streams 4-part cards safely
     expect(screen.getByRole('button', { name: /本月多投 ¥2,000/ })).toBeInTheDocument();
     // Payload sent sanitized status_signals without raw holdings
     const sentBody = JSON.parse(global.fetch.mock.calls[1][1].body);
+    expect(sentBody).toMatchObject({model:'test-model', effort:'high'});
     expect(sentBody.workbench_context.status_signals).toContain('cash_reserve_shortfall');
 });
 
@@ -230,7 +222,7 @@ test('intermediate tool steps collapse into a single ChatGPT-style summary group
         ['get_workbench_snapshot', 't7', { section: 'recommendation' }]
     ];
     let seq = 1;
-    const events = [sseEvent('session', seq++, { mode: 'send', provider: 'gemini', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })];
+    const events = [sseEvent('session', seq++, { mode: 'send', provider: 'codex', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })];
     for (const [tool, toolId, data] of tools) {
         events.push(sseEvent('tool_start', seq++, { tool, tool_id: toolId }));
         events.push(sseEvent('tool_result', seq++, { tool, tool_id: toolId, status: 'ok', error: null, data }));
@@ -241,11 +233,7 @@ test('intermediate tool steps collapse into a single ChatGPT-style summary group
     global.fetch
         .mockResolvedValueOnce(asJson({
             enabled: true,
-            default_provider: 'gemini',
-            providers: {
-                gemini: { configured: true, model: 'gemini-2.5-flash', retention: 'local_session' },
-                openai: { configured: false, model: null, retention: 'local_session' }
-            }
+            provider: 'codex', configured: true
         }))
         .mockResolvedValueOnce(sseStream(events.join('')));
 
@@ -268,21 +256,17 @@ test('intermediate tool steps collapse into a single ChatGPT-style summary group
     expect(screen.getByText(/失败 · TOOL_LIMIT/)).toBeVisible();
 });
 
-test('mixed simulation and intermediate tools keep comparison inline while cancelled steps report interrupted in English', async () => {
+test('mixed simulation and intermediate tools share one collapsed group while cancelled steps report interrupted in English', async () => {
     localStorage.setItem('appLanguage', 'en');
     const wb = makePlanWorkbench();
     const projection = value => ({ rows: [{ code: 'Z', gross_buy: value }], cash: {}, fees: {}, settlement: {}, deviations: {} });
     global.fetch
         .mockResolvedValueOnce(asJson({
             enabled: true,
-            default_provider: 'gemini',
-            providers: {
-                gemini: { configured: true, model: 'gemini-2.5-flash', retention: 'local_session' },
-                openai: { configured: false, model: null, retention: 'local_session' }
-            }
+            provider: 'codex', configured: true
         }))
         .mockResolvedValueOnce(sseStream(
-            sseEvent('session', 1, { mode: 'send', provider: 'gemini', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })
+            sseEvent('session', 1, { mode: 'send', provider: 'codex', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })
             + sseEvent('tool_start', 2, { tool: 'explain_plan_reconciliation', tool_id: 't1' })
             + sseEvent('tool_result', 3, { tool: 'explain_plan_reconciliation', tool_id: 't1', status: 'ok', error: null, data: { scope: 'cash' } })
             + sseEvent('tool_start', 4, { tool: 'get_workbench_snapshot', tool_id: 't2' })
@@ -302,61 +286,12 @@ test('mixed simulation and intermediate tools keep comparison inline while cance
                     delta: { rows: [{ code: 'Z', gross_buy: 25.5 }] }
                 }
             })
-            + sseEvent('done', 8, { status: 'cancelled' })
-        ));
-
-    render(
-        <LanguageProvider>
-            <AgentDrawer workbench={wb} pendingTrigger={buildCioBriefRequest(k => k)} onTriggerConsumed={jest.fn()} />
-        </LanguageProvider>
-    );
-
-    expect(await screen.findByText('Interrupted · 2 tool calls')).toBeInTheDocument();
-    expect(screen.getByText('Plan reconciliation, Workbench snapshot')).toBeInTheDocument();
-    expect(screen.getByText(/¥25\.50/)).toBeVisible();
-    const simCard = document.querySelector('details.agent-card');
-    expect(simCard).toHaveAttribute('open');
-    expect(simCard.querySelector('summary.agent-card-summary .agent-steps-chevron')).toBeInTheDocument();
-    expect(simCard.querySelector('summary.agent-card-summary .agent-step-ok')).toBeInTheDocument();
-    expect(simCard.querySelector('.agent-card-body')).toBeInTheDocument();
-    expect(document.querySelector('details.agent-steps-group')).not.toHaveAttribute('open');
-});
-
-test('run_python_analysis tool card renders computed result, stdout, and code safely without XSS', async () => {
-    const wb = makePlanWorkbench();
-    global.fetch
-        .mockResolvedValueOnce(asJson({
-            enabled: true,
-            default_provider: 'gemini',
-            providers: {
-                gemini: { configured: true, model: 'gemini-2.5-flash', retention: 'local_session' },
-                openai: { configured: false, model: null, retention: 'local_session' }
-            }
-        }))
-        .mockResolvedValueOnce(sseStream(
-            sseEvent('session', 1, { mode: 'send', provider: 'gemini', stage: 'recommendation', plan_status: 'current', decision_hash: decisionHash })
-            + sseEvent('tool_start', 2, { tool: 'run_python_analysis', tool_id: 'py1' })
-            + sseEvent('tool_result', 3, {
-                tool: 'run_python_analysis',
-                tool_id: 'py1',
-                status: 'ok',
-                error: null,
-                data: {
-                    kind: 'python_analysis',
-                    purpose: '计算组合夏普与95% CVaR',
-                    code: 'result = {"sharpe": 1.24} # <script>alert(1)</script>',
-                    stdout: 'sharpe=1.24',
-                    stdout_truncated: false,
-                    has_result: true,
-                    result: { sharpe: 1.24 },
-                    non_finite_sanitized: false,
-                    packages_used: ['numpy', 'scipy'],
-                    as_of: '2026-12-13',
-                    elapsed_ms: 42
-                }
+            + sseEvent('tool_result', 8, {
+                tool: 'simulate_what_if', tool_id: 't4', status: 'ok', error: null,
+                data: { kind: 'simulation', as_of: '2026-12-13', assumptions: {monthly_budget_delta:3000},
+                    baseline: projection(100), scenario: projection(144), delta: {rows:[{code:'Z',gross_buy:44}]} }
             })
-            + sseEvent('text_delta', 4, { part_id: 'p1', output_index: 0, content_index: 0, op: 'append', text: '夏普比率为 1.24（历史估计）。' })
-            + sseEvent('done', 5, { status: 'completed' })
+            + sseEvent('done', 9, { status: 'cancelled' })
         ));
 
     render(
@@ -365,10 +300,18 @@ test('run_python_analysis tool card renders computed result, stdout, and code sa
         </LanguageProvider>
     );
 
-    await screen.findByText('夏普比率为 1.24（历史估计）。');
-    expect(screen.getByText('已分析 · 调用 1 次工具')).toBeInTheDocument();
-    expect(screen.getAllByText('计算组合夏普与95% CVaR').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('sharpe=1.24')).toBeInTheDocument();
-    const codeBlock = screen.getByText(/<script>alert\(1\)<\/script>/);
-    expect(codeBlock.querySelector('script')).toBeNull();
+    expect(await screen.findByText('Interrupted · 4 tool calls')).toBeInTheDocument();
+    const group = document.querySelector('details.agent-steps-group');
+    expect(group).not.toHaveAttribute('open');
+    expect(document.querySelector('.agent-card')).toBeNull();
+    const rows = group.querySelectorAll('.agent-step-item');
+    expect(rows).toHaveLength(4);
+    expect(rows[3]).not.toHaveAttribute('open');
+    expect(rows[3]).toHaveTextContent('44.00');
+    expect(rows[2]).not.toHaveAttribute('open');
+    expect(rows[2].querySelector('.agent-step-ok')).toBeInTheDocument();
+    expect(screen.getByText(/¥25\.50/)).not.toBeVisible();
+    fireEvent.click(group.querySelector('summary'));
+    fireEvent.click(rows[2].querySelector('summary'));
+    expect(screen.getByText(/¥25\.50/)).toBeVisible();
 });

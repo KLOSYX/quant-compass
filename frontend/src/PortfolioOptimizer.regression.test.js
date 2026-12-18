@@ -322,6 +322,7 @@ test('shows an explicit reset button and evidence inside Pro View after analysis
     render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
     enterGoalStep1(t);
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
 
     const confirmButton = await screen.findByRole('button', { name: t.target_confirm_switch });
     expect(localStorage.getItem('confirmedTarget')).toBeNull();
@@ -379,6 +380,7 @@ test('keeps analysis warnings in a compact expandable methodology section inside
     render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
     enterGoalStep1(t);
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     const proView = await screen.findByTestId('goal-pro-view');
     proView.open = true;
 
@@ -475,6 +477,7 @@ test('partial return data exposes a monthly plan without requesting blocked back
     render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
     enterGoalStep1(t);
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     expect(await screen.findByRole('status')).toHaveTextContent('总收益未核验');
     expect(screen.queryByTestId('mock-frontier-chart')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: t.nav_back_home }));
@@ -508,6 +511,7 @@ test('keeps a confirmed target across reanalysis and reload and sends pending ex
     for (let i = 0; i < 2; i++) {
         enterGoalStep1(t);
         fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+        fireEvent.click(await screen.findByTestId('confirm-history'));
         await screen.findByRole('status');
         fireEvent.click(screen.getByRole('button', { name: t.goal_confirmed_next_monthly_cta }));
         fireEvent.click(screen.getByRole('button', { name: t.monthly_next_holdings }));
@@ -520,6 +524,7 @@ test('keeps a confirmed target across reanalysis and reload and sends pending ex
     render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
     enterGoalStep1(t);
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     await screen.findByRole('status');
     const analysisRequests = fetchMock.mock.calls.filter(([url]) => url === '/api/analyze');
     expect(analysisRequests).toHaveLength(3);
@@ -589,6 +594,7 @@ test.each(['zh', 'en'])('target preview requires confirmation and supports persi
     const analyzeFromHome = async () => {
         enterGoalStep1(t);
         fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+        fireEvent.click(await screen.findByTestId('confirm-history'));
         const proView = await screen.findByTestId('goal-pro-view');
         proView.open = true;
     };
@@ -605,6 +611,7 @@ test.each(['zh', 'en'])('target preview requires confirmation and supports persi
     fireEvent.click(screen.getByTestId('mock-frontier-chart'));
     fireEvent.click(screen.getByRole('button', { name: t.goal_step1_label }));
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     const refreshedPro = await screen.findByTestId('goal-pro-view');
     refreshedPro.open = true;
     expect(screen.queryByText(t.target_preview_title)).not.toBeInTheDocument();
@@ -650,6 +657,7 @@ test('does not silently auto-open a frontier preview when target_candidates.defa
     render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
     enterGoalStep1(t);
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     const card = await screen.findByTestId('goal-card-path_balanced');
     expect(screen.queryByRole('heading', { name: t.target_preview_title })).not.toBeInTheDocument();
     expect(localStorage.getItem('confirmedTarget')).toBeNull();

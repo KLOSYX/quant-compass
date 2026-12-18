@@ -19,12 +19,14 @@ LocalID = Annotated[UUID, BeforeValidator(_uuid)]
 
 class SendMessage(StrictModel):
     mode: Literal["send"]
-    provider: Literal["openai", "gemini"] = "openai"
+    provider: Literal["codex"]
     session_id: LocalID | None
     message: Annotated[str, Field(min_length=1, max_length=4000)]
     request_id: LocalID
     workbench_context: WorkbenchContext
     cloud_consent: bool
+    model: str | None = Field(default=None, min_length=1, max_length=160)
+    effort: str | None = Field(default=None, min_length=1, max_length=64)
 
     @field_validator("message", mode="before")
     @classmethod
@@ -42,58 +44,30 @@ class CancelRequest(StrictModel):
     request_id: LocalID
 
 
-class ProviderStatus(StrictModel):
-    configured: bool
-    model: str | None
-    retention: Literal["local_session"] = "local_session"
-    base_url: str | None = None
-    use_system_proxy: bool = False
-    api_key_masked: str | None = None
-    key_source: Literal["local", "env", "none"] = "none"
-    default_model: str = ""
+class LoginRequest(StrictModel):
+    pass
 
 
-class ProviderSettingsPatch(StrictModel):
-    api_key: Annotated[str, Field(max_length=512)] | None = None
-    clear_api_key: bool = False
-    model: Annotated[str, Field(max_length=160)] | None = None
-    base_url: Annotated[str, Field(max_length=320)] | None = None
-    use_system_proxy: bool | None = None
+class LoginStatus(StrictModel):
+    id: LocalID
+    state: Literal["waiting", "completed", "failed", "expired", "cancelled"]
+    auth_url: str | None
 
 
-class ProvidersSettingsPatch(StrictModel):
-    gemini: ProviderSettingsPatch | None = None
-    openai: ProviderSettingsPatch | None = None
-
-
-class AgentSettingsUpdate(StrictModel):
-    default_provider: Literal["gemini", "openai"] | None = None
-    providers: ProvidersSettingsPatch = ProvidersSettingsPatch()
-
-
-class AgentTestRequest(StrictModel):
-    provider: Literal["gemini", "openai"] = "gemini"
-
-
-class AgentTestResult(StrictModel):
-    ok: bool
-    provider: Literal["gemini", "openai"]
-    model: str | None = None
-    latency_ms: int | None = None
-    detail: str
-
-
-class Providers(StrictModel):
-    openai: ProviderStatus
-    gemini: ProviderStatus
+class CodexModel(StrictModel):
+    model: str
+    label: str
+    efforts: list[str]
+    default_effort: str | None
+    is_default: bool
 
 
 class AgentStatus(StrictModel):
-    providers: Providers
-    default_provider: Literal["openai", "gemini"] | None
+    models: list[CodexModel] = Field(default_factory=list)
+    pending_login: LocalID | None = None
+    provider: Literal["codex"] = "codex"
     enabled: bool
     configured: bool
-    model: str | None
     retention: Literal["local_session"] = "local_session"
 
 

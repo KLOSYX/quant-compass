@@ -3,6 +3,11 @@ import {
     buildSubstituteForPayload
 } from '../portfolioViewUtils';
 
+export function localMonth() {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
 export const getStoredJson = (key, fallback) => {
     try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
     catch { return fallback; }
@@ -86,7 +91,7 @@ export function buildExecutionPayload(s, live = false) {
         rebalance_enabled: s.rebalanceEnabled,
         rebalance_trim_mode: s.rebalanceTrimMode,
         rebalance_band: parseOr(s.rebalanceBand, 0) / 100,
-        available_existing_cash: parseOr(s.availableCash, 0),
+        available_existing_cash: s.cashMonth && s.cashMonth !== localMonth() ? 0 : parseOr(s.availableCash, 0),
         carry_cash: parseOr(s.carryCash, 0),
         carry_confirmed: Boolean(s.carryConfirmed),
         redemption_limits: nonEmpty(s.redemptionLimits),

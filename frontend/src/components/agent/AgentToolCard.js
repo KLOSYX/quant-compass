@@ -51,49 +51,9 @@ function Simulation({ data, t, language }) {
         }} t={t} /></details></>;
 }
 
-function PythonAnalysis({ data, t }) {
-    const metaParts = [];
-    if (data.as_of) metaParts.push(`${t('agent_as_of')} · ${data.as_of}`);
-    if (typeof data.elapsed_ms === 'number') metaParts.push(`${data.elapsed_ms} ms`);
-    if (Array.isArray(data.packages_used) && data.packages_used.length) {
-        metaParts.push(data.packages_used.join(', '));
-    }
-    return <>
-        {data.purpose && <p className="agent-py-purpose">{data.purpose}</p>}
-        {metaParts.length > 0 && <p className="agent-sim-meta">{metaParts.join(' · ')}</p>}
-        {data.has_result && data.result !== null && data.result !== undefined && (
-            <div className="agent-py-section">
-                <strong className="agent-py-label">{t('agent_py_result')}</strong>
-                <DataView value={data.result} t={t} />
-            </div>
-        )}
-        {data.stdout && (
-            <div className="agent-py-section">
-                <strong className="agent-py-label">{t('agent_py_stdout')}</strong>
-                <pre className="agent-py-pre">{data.stdout}</pre>
-                {data.stdout_truncated && <p className="agent-sim-note">{t('agent_py_truncated')}</p>}
-            </div>
-        )}
-        {data.non_finite_sanitized && <p className="agent-sim-note">{t('agent_py_non_finite')}</p>}
-        {data.code && (
-            <details className="agent-step-constraints">
-                <summary>{t('agent_py_code')}</summary>
-                <pre className="agent-py-code">{data.code}</pre>
-            </details>
-        )}
-    </>;
-}
-
 function stepMeta(card, t) {
     const data = card.data;
     if (!data || typeof data !== 'object') return null;
-    if (data.kind === 'python_analysis') {
-        if (typeof data.purpose === 'string' && data.purpose.trim()) {
-            const text = data.purpose.trim();
-            return text.length > 36 ? text.slice(0, 35) + '…' : text;
-        }
-        return typeof data.elapsed_ms === 'number' ? `${data.elapsed_ms} ms` : null;
-    }
     if (typeof data.section === 'string') {
         const key = 'agent_' + data.section;
         const translated = t(key);
@@ -118,7 +78,6 @@ function StepStatusIcon({ status }) {
 function ToolCardContent({ card, t, language }) {
     if (card.error) return <p className="agent-step-error">{t('agent_unavailable')} · {card.error.code}</p>;
     if (card.data?.kind === 'simulation') return <Simulation data={card.data} t={t} language={language} />;
-    if (card.data?.kind === 'python_analysis') return <PythonAnalysis data={card.data} t={t} />;
     return card.data ? <DataView value={card.data} t={t} /> : null;
 }
 
@@ -126,7 +85,8 @@ export function AgentToolSteps({ cards, turnStatus }) {
     const { language, t } = useLanguage();
     if (!cards || cards.length === 0) return null;
 
-    const active = cards.find(card => !card.status);
+    const unfinished = cards.find(card => !card.status);
+    const active = turnStatus === 'running' && unfinished;
     const allFailed = cards.every(card => card.status === 'error' || card.status === 'unavailable');
     const uniqueLabels = [];
     for (const card of cards) {
@@ -138,7 +98,7 @@ export function AgentToolSteps({ cards, turnStatus }) {
     let headline;
     if (active) {
         headline = `${t('agent_stepsRunning').replace('{count}', String(cards.length))} · ${t('agent_' + active.tool)}`;
-    } else if (turnStatus === 'failed' || turnStatus === 'cancelled' || allFailed) {
+    } else if (turnStatus === 'failed' || turnStatus === 'cancelled' || unfinished || allFailed) {
         headline = t('agent_stepsFailed').replace('{count}', String(cards.length));
     } else if (cards.length === 1) {
         headline = t('agent_stepsDoneOne');
@@ -157,41 +117,22 @@ export function AgentToolSteps({ cards, turnStatus }) {
             <div className="agent-steps-list">
                 {cards.map(card => {
                     const meta = stepMeta(card, t);
+                    const interrupted = !card.status && !active;
                     return (
                         <details key={card.tool_id} className="agent-step-item">
                             <summary className="agent-step-summary">
                                 <ChevronRight size={12} className="agent-step-chevron" aria-hidden="true" />
-                                <StepStatusIcon status={card.status} />
+                                <StepStatusIcon status={interrupted ? 'error' : card.status} />
                                 <span className="agent-step-name">{t('agent_' + card.tool)}</span>
                                 {meta && <span className="agent-step-tag">{meta}</span>}
-                                {!card.status && <span className="agent-step-state">{t('agent_running')}</span>}
+                                {!card.status && <span className="agent-step-state">{t(interrupted ? 'agent_interrupted' : 'agent_running')}</span>}
                             </summary>
                             <div className="agent-step-body">
-                                <ToolCardContent card={card} t={t} language={language} />
+                                {interrupted ? t('agent_interrupted') : <ToolCardContent card={card} t={t} language={language} />}
                             </div>
                         </details>
                     );
                 })}
-            </div>
-        </details>
-    );
-}
-
-export default function AgentToolCard({ card }) {
-    const { language, t } = useLanguage();
-    const meta = stepMeta(card, t);
-    const openByDefault = card.status === 'ok' && card.tool === 'simulate_what_if';
-    return (
-        <details className="agent-card" open={openByDefault ? true : undefined}>
-            <summary className="agent-card-summary">
-                <ChevronRight size={14} className="agent-steps-chevron" aria-hidden="true" />
-                <StepStatusIcon status={card.status} />
-                <span className="agent-card-title">{t('agent_' + card.tool)}</span>
-                {meta && <span className="agent-step-tag">{meta}</span>}
-                {!card.status && <span className="agent-step-state">{t('agent_running')}</span>}
-            </summary>
-            <div className="agent-card-body">
-                <ToolCardContent card={card} t={t} language={language} />
             </div>
         </details>
     );
