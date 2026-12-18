@@ -167,6 +167,7 @@ export default function AssetSetupSection({
 }) {
     const { t } = useLanguage();
     const [currentInput, setCurrentInput] = useState('');
+    const [searchingCheck, setSearchingCheck] = useState(null);
     const addFund = () => {
         if (onAdd(currentInput.trim())) setCurrentInput('');
     };
@@ -279,8 +280,9 @@ export default function AssetSetupSection({
 
                         {pendingHistoryCheck && <HistoryReview check={pendingHistoryCheck}
                             startDate={startDate} endDate={endDate} fundNames={fundNames}
-                            substitutes={fundSubstituteFor} onContinue={onSkipHistoryProxyPrecheck} />}
-                        {pendingHistoryCheck?.funds?.length > 0 && (
+                            substitutes={fundSubstituteFor} onApply={entries => onApplyHistoryProxiesBatch(entries, true)}
+                            onSearchChange={setSearchingCheck} onContinue={searchingCheck === pendingHistoryCheck ? null : onSkipHistoryProxyPrecheck} />}
+                        {pendingHistoryCheck?.funds?.length > 0 && searchingCheck !== pendingHistoryCheck && (
                             <HistoryProxyBatchCard
                                 funds={pendingHistoryCheck.funds}
                                 fundNames={fundNames}

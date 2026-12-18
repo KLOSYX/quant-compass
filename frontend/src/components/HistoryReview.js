@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { useLanguage } from '../LanguageContext';
+import ProxySearch from './ProxySearch';
 
 // History is sampled at month-end. A mid-month cutoff excludes that month's close.
 function monthIndex(date) {
@@ -51,7 +52,7 @@ function FundGap({ row, proxy, name, first, startDate }) {
     </li>;
 }
 
-export default function HistoryReview({ check, startDate, endDate, fundNames, substitutes, onContinue }) {
+export default function HistoryReview({ check, startDate, endDate, fundNames, substitutes, onContinue, onApply, onSearchChange }) {
     const { t } = useLanguage();
     const heading = useRef(null);
     useEffect(() => { heading.current?.focus(); }, [check]);
@@ -101,6 +102,8 @@ export default function HistoryReview({ check, startDate, endDate, fundNames, su
                         proxy={proxies.find(proxy => proxy.fund_code === row.code) || row.active_proxy} />
                 ))}</ul>
                 {limited.length > 1 && <p className="panel-copy">{t('review_overlap_note')}</p>}
+                {startGap && onApply && <ProxySearch history={history} startDate={startDate}
+                    endDate={endDate} name={name} onApply={onApply} check={check} onSearchChange={onSearchChange} />}
             </>}
             {known && !used.length && !history.has_proxied_history && <p>{t('review_none')}</p>}
             {[[otherUsed, 'review_used'], [unused, 'review_unused']].map(([rows, title]) => rows.length > 0 && <div key={title}>
@@ -113,7 +116,7 @@ export default function HistoryReview({ check, startDate, endDate, fundNames, su
             </div>)}
             {excluded.length > 0 && <p>{t('review_excluded')} · {excluded.map(name).join(', ')}</p>}
             <p className="panel-copy">{t('review_scope')}</p>
-            {!check.funds.length && <button className="btn btn-primary" type="button" data-testid="confirm-history" onClick={onContinue}>
+            {!check.funds.length && onContinue !== null && <button className="btn btn-primary" type="button" data-testid="confirm-history" onClick={onContinue}>
                 {t('review_confirm')}
             </button>}
         </section>

@@ -57,7 +57,7 @@ class HistoryProxySpec(FiniteBaseModel):
     model_config = ConfigDict(extra="forbid")
 
     proxy_code: str = Field(pattern=r"^\d{6}(?:\.(?:SH|SZ))?$")
-    source: Literal["auto", "etf_nav", "offline_etf_price"] = "auto"
+    source: Literal["auto", "etf_nav", "offline_etf_price", "fund_nav"] = "auto"
 
 
 class PortfolioSettings(FiniteBaseModel):

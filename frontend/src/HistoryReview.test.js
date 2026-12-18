@@ -94,6 +94,32 @@ test('the proxy adds 17 months but still sets the common start, excluding the pa
     expect(other).toHaveTextContent('仍缺 9 个月');
 });
 
+test('a failed search confirmation preserves the previous proxy and prevents stale analysis', async () => {
+    const previous = { '021189': { proxy_code: '159687.SZ', source: 'etf_nav' } };
+    localStorage.setItem('fundCodes', '["021189"]');
+    localStorage.setItem('fundNames', '{"021189":"Example"}');
+    localStorage.setItem('fundHistoryProxies', JSON.stringify(previous));
+    localStorage.setItem('startDate', '2021-01-01');
+    localStorage.setItem('endDate', '2025-12-31');
+    const history = { ...windowData, limiting_funds: [{ code: '021189', earliest_daily_date: '2024-05-21' }],
+        proxy_splices: [{ fund_code: '021189', status: 'applied', proxy_start_date: '2023-01-01', proxy_code: '159687.SZ' }] };
+    const candidate = { proxy_code: '000111', proxy_name: 'Example A', source: 'fund_nav', reason: 'share',
+        proxy_start_date: '2021-01-01', extension_months: 24, overlap_months: 25, correlation: 0.98, tracking_error: 0.01 };
+    const ok = json => ({ ok: true, json: async () => json });
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(ok({ history_window: history }))
+        .mockResolvedValueOnce(ok({ candidates: [candidate], checked: 1, screened: 1 }))
+        .mockResolvedValueOnce(ok({ history_window: history }));
+    render(<LanguageProvider><App /></LanguageProvider>);
+    fireEvent.click(screen.getByRole('button', { name: t.home_start_setup_cta }));
+    fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByText('搜索更早的历史代理'));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /000111/ }));
+    expect(screen.queryByTestId('confirm-history')).toBeNull();
+    fireEvent.click(screen.getByText(/确认选用 1 项/));
+    expect(await screen.findByText(/已保留原设置/)).toBeVisible();
+    expect(JSON.parse(localStorage.getItem('fundHistoryProxies'))).toEqual(previous);
+});
+
 test('tied start dates share the same gap and leap day counts as a complete month-end', () => {
     const historyWindow = {
         actual_start_date: '2024-01-31', actual_end_date: '2024-02-29', common_months: 2,

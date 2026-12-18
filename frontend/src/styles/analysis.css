@@ -184,6 +184,12 @@
 .history-window :is(h4, h5, h6) { margin: 0; font-weight: 650; color: var(--text-primary); }
 .history-window h5 { margin-top: 1rem; }
 .history-window p { margin-block: 0.4rem; }
+.proxy-search { margin-block: 1rem; }
+.proxy-search > .panel-copy { margin-block: 0.5rem; }
+.proxy-search-result { padding-block: 0.75rem; border-top: 1px solid var(--border-color); }
+.proxy-search-result .proxy-batch-check { display: flex; align-items: baseline; padding: 0.6rem; border-radius: var(--radius-sm); }
+.proxy-search-result .proxy-batch-check:is(:hover, :has(input:checked)) { background: var(--bg-elevated); }
+.proxy-search-metrics { display: block; margin-top: 0.2rem; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
 .history-item { margin-block: 0.55rem; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-surface); }
 .history-facts { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin: 0.6rem 0; }
 .history-facts dt, .history-badge { font-size: 0.78rem; color: var(--text-secondary); }
