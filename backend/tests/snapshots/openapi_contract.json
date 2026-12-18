@@ -1605,7 +1605,8 @@
             "enum": [
               "auto",
               "etf_nav",
-              "offline_etf_price"
+              "offline_etf_price",
+              "fund_nav"
             ],
             "title": "Source",
             "type": "string"
@@ -2004,6 +2005,39 @@
           "meta"
         ],
         "title": "Plan",
+        "type": "object"
+      },
+      "ProxySearchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "pattern": "^[0-9]{6}$",
+            "title": "Code",
+            "type": "string"
+          },
+          "effective_start": {
+            "format": "date",
+            "title": "Effective Start",
+            "type": "string"
+          },
+          "end_date": {
+            "format": "date",
+            "title": "End Date",
+            "type": "string"
+          },
+          "start_date": {
+            "format": "date",
+            "title": "Start Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "start_date",
+          "end_date",
+          "effective_start"
+        ],
+        "title": "ProxySearchRequest",
         "type": "object"
       },
       "RecoverMessage": {
@@ -5366,6 +5400,41 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/FundNamesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        }
+      }
+    },
+    "/api/history_proxy_search": {
+      "post": {
+        "operationId": "history_proxy_search_api_history_proxy_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxySearchRequest"
               }
             }
           },

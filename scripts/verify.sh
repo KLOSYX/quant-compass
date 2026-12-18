@@ -39,5 +39,5 @@ printf '\n== Frontend production build ==\n'
 
 if "$with_e2e"; then
     printf '\n== Chromium E2E ==\n'
-    uv run --project backend --locked --extra test --extra e2e python -m pytest e2e/test_golden_journeys.py
+    uv run --project backend --locked --extra test --extra e2e python -m pytest e2e/test_golden_journeys.py e2e/test_proxy_search.py
 fi

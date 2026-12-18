@@ -3,7 +3,7 @@ import { useLanguage } from '../LanguageContext';
 import { formatPercentValue, formatRatio } from '../portfolioViewUtils';
 
 const sources = ['auto', 'etf_nav', 'offline_etf_price'];
-const sourceLabel = (source, t) => sources.includes(source) ? t(`history_${source}`) : '—';
+const sourceLabel = (source, t) => sources.includes(source) || source === 'fund_nav' ? t(`history_${source}`) : '—';
 const knownReasons = new Set(['overlap_quality_failed', 'overlap_quality_passed']);
 const reasonText = (reason, t) => knownReasons.has(reason) ? t(`history_reason_${reason}`) : reason;
 
@@ -132,7 +132,7 @@ function ProxyRecord({ row, onBindHistoryProxy, onRemoveHistoryProxy, t }) {
         ]} />
         {!applied && <p>{t('history_no_splice')} {reasonText(row.reason, t)}</p>}
         <div className="history-actions">
-            {applied && <label>{t('history_source')} <select value={source} onChange={event => change(event.target.value)}>
+            {applied && source !== 'fund_nav' && <label>{t('history_source')} <select value={source} onChange={event => change(event.target.value)}>
                 {sources.map(value => <option key={value} value={value}>{sourceLabel(value, t)}</option>)}
             </select></label>}
             {!applied && sources.includes(alternative) && <button type="button" className="btn btn-secondary" onClick={() => change(alternative)}>

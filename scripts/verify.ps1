@@ -52,7 +52,7 @@ try {
 
     if ($WithE2E) {
         Write-Host '== Chromium E2E =='
-        Invoke-Check uv @('run', '--project', 'backend', '--locked', '--extra', 'test', '--extra', 'e2e', 'python', '-m', 'pytest', 'e2e/test_golden_journeys.py')
+        Invoke-Check uv @('run', '--project', 'backend', '--locked', '--extra', 'test', '--extra', 'e2e', 'python', '-m', 'pytest', 'e2e/test_golden_journeys.py', 'e2e/test_proxy_search.py')
     }
 } finally {
     Pop-Location
