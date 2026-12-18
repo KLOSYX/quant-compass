@@ -74,8 +74,8 @@ beforeEach(() => {
     localStorage.clear();
     localStorage.setItem('appLanguage', 'zh');
     global.TextDecoder = TextDecoder;
-    global.crypto = { randomUUID: () => requestId };
-    global.fetch = jest.fn();
+    vi.stubGlobal('crypto', { randomUUID: () => requestId });
+    global.fetch = vi.fn();
 });
 
 afterEach(() => {
@@ -127,7 +127,7 @@ test('closing AgentDrawer clears deferredTrigger so abandoned intent never auto-
     const trigger = buildCioBriefRequest(k => k);
     render(
         <LanguageProvider>
-            <AgentDrawer workbench={wb} pendingTrigger={trigger} onTriggerConsumed={jest.fn()} />
+            <AgentDrawer workbench={wb} pendingTrigger={trigger} onTriggerConsumed={vi.fn()} />
         </LanguageProvider>
     );
     await waitFor(() => expect(screen.getByRole('button', { name: '关闭助手' })).toBeInTheDocument());
@@ -171,7 +171,7 @@ test('one-click CIO brief trigger auto-opens drawer, streams 4-part cards safely
         ));
 
     const trigger = buildCioBriefRequest(k => k);
-    const onConsumed = jest.fn();
+    const onConsumed = vi.fn();
     render(
         <LanguageProvider>
             <AgentDrawer workbench={wb} pendingTrigger={trigger} onTriggerConsumed={onConsumed} />
@@ -195,7 +195,7 @@ test('one-click CIO brief trigger auto-opens drawer, streams 4-part cards safely
 
 test('AgentRadarBar triggers onAskAgent for both home and recommendation variants', () => {
     const wb = makePlanWorkbench();
-    const onAskAgent = jest.fn();
+    const onAskAgent = vi.fn();
     render(
         <LanguageProvider>
             <AgentRadarBar variant="recommendation" onAskAgent={onAskAgent} />
@@ -239,7 +239,7 @@ test('intermediate tool steps collapse into a single ChatGPT-style summary group
 
     render(
         <LanguageProvider>
-            <AgentDrawer workbench={wb} pendingTrigger={buildCioBriefRequest(k => k)} onTriggerConsumed={jest.fn()} />
+            <AgentDrawer workbench={wb} pendingTrigger={buildCioBriefRequest(k => k)} onTriggerConsumed={vi.fn()} />
         </LanguageProvider>
     );
 
@@ -296,7 +296,7 @@ test('mixed simulation and intermediate tools share one collapsed group while ca
 
     render(
         <LanguageProvider>
-            <AgentDrawer workbench={wb} pendingTrigger={buildCioBriefRequest(k => k)} onTriggerConsumed={jest.fn()} />
+            <AgentDrawer workbench={wb} pendingTrigger={buildCioBriefRequest(k => k)} onTriggerConsumed={vi.fn()} />
         </LanguageProvider>
     );
 

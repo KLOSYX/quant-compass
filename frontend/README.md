@@ -1,70 +1,25 @@
-# Getting Started with Create React App
+# Quant Compass 前端
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+使用 React、Vite 和 Vitest。建议 Node.js 24.15 以上的 24.x 版本。支持的版本范围见 package.json 的 engines。
 
-## Available Scripts
+在 frontend 目录运行 npm ci，按 package-lock.json 安装依赖。旧版工作区首次迁移也使用此命令。
 
-In the project directory, you can run:
+| 命令 | 用途 |
+| --- | --- |
+| npm start 或 npm run dev | 在 http://127.0.0.1:3000 启动本地开发服务器，支持 React 热更新 |
+| npm test | 运行完整 Vitest 测试后退出 |
+| npm run test:watch | 监听修改并重跑相关用例 |
+| npm run lint | 使用 Oxlint 检查未定义变量、JSX 及 React Hooks |
+| npm run build | 先检查代码，再从根入口 index.html 生成 build 目录，带哈希的资源位于 build/static |
+| npm run preview | 在同一开发端口预览已经构建的前端 |
+| npm audit | 审计包括开发工具在内的锁定依赖 |
 
-### `npm start`
+开发和预览时，/api 请求转发到本机 8666 端口。需要真实数据时，在另一个终端的 backend 目录运行以下命令。
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
+```sh
+uv run uvicorn main:app --host 127.0.0.1 --port 8666
+```
 
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
+日常使用可从仓库根目录运行 start.ps1 或 start.sh，统一由 FastAPI 提供页面和 API。开发端口和统一服务端口使用各自的浏览器存储。
 
-### `npm test`
-
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
-
-### `npm run build`
-
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
-
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
-
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
-
-### `npm run eject`
-
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
-
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
-
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
-
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
-
-## Learn More
-
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
-
-To learn React, check out the [React documentation](https://reactjs.org/).
-
-### Code Splitting
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
-
-### Analyzing the Bundle Size
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
-
-### Making a Progressive Web App
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
-
-### Advanced Configuration
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
-
-### Deployment
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
-
-### `npm run build` fails to minify
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+新组件可使用 .jsx。已有 .js 组件和测试由 vite.config.mjs 中的 Oxc 转换处理。测试环境使用 jsdom 与 Testing Library。单独验证一个文件可以运行 npm test -- src/HistoryReview.test.js。

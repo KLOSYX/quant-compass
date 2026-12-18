@@ -50,13 +50,7 @@ try {
     $Npm = Get-RequiredCommand "npm.cmd" "Install Node.js, then open a new terminal."
     $Uv = Get-RequiredCommand "uv.exe" "Install uv from https://docs.astral.sh/uv/."
 
-    $RequiredFrontendFiles = @(
-        (Join-Path $FrontendDir "node_modules\.bin\react-scripts.cmd"),
-        (Join-Path $FrontendDir "node_modules\rollup-plugin-terser\node_modules\jest-worker\build\index.js")
-    )
-    $FrontendDependenciesReady = -not ($RequiredFrontendFiles.Where({
-        -not (Test-Path $_)
-    }, "First"))
+    $FrontendDependenciesReady = Test-Path (Join-Path $FrontendDir "node_modules\.bin\vite.cmd")
 
     if (-not $FrontendDependenciesReady) {
         Write-Host "Installing frontend dependencies..."

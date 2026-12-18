@@ -1,0 +1,12 @@
+**/node_modules
+**/.venv
+**/.uv-cache
+**/.npm-cache
+**/__pycache__
+**/.env
+**/.env.*
+.git
+.codex
+backend/data
+backend/static
+frontend/build

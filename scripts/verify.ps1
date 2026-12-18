@@ -41,15 +41,8 @@ try {
     $npm = if ($env:OS -eq 'Windows_NT') { 'npm.cmd' } else { 'npm' }
     Push-Location -LiteralPath (Join-Path $repo 'frontend')
     try {
-        Write-Host '== Frontend Jest =='
-        $previousCI = $env:CI
-        try {
-            $env:CI = 'true'
-            # CRA's absolute test globs can miss tests below dotted Windows directories.
-            Invoke-Check $npm @('test', '--', '--watchAll=false', '--testMatch', '**/src/**/__tests__/**/*.{js,jsx,ts,tsx}', '**/src/**/*.{spec,test}.{js,jsx,ts,tsx}')
-        } finally {
-            $env:CI = $previousCI
-        }
+        Write-Host '== Frontend Vitest =='
+        Invoke-Check $npm @('test')
 
         Write-Host '== Frontend production build =='
         Invoke-Check $npm @('run', 'build')

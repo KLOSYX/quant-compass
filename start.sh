@@ -5,6 +5,7 @@ set -e
 
 echo "Building the frontend for production..."
 cd frontend
+if [ ! -x node_modules/.bin/vite ]; then npm ci; fi
 npm run build
 cd ..
 

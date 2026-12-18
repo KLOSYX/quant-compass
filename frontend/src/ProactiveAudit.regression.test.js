@@ -57,7 +57,7 @@ test('buildExecutionPayload filters out removed funds and non-finite exception v
 });
 
 test('postPortfolioRequest formats FastAPI 422 array details and non-JSON error responses', async () => {
-    global.fetch = jest.fn()
+    global.fetch = vi.fn()
         .mockResolvedValueOnce({
             ok: false,
             status: 422,

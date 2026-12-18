@@ -60,7 +60,7 @@ Record input dates, data sources, algorithm versions, recommendation reasons, an
 ### 🛠 Tech Stack
 
 - **Backend**: Python 3.11+, FastAPI, Pandas, NumPy, AkShare (for market data).
-- **Frontend**: React 19, Bootstrap 5, ECharts.
+- **Frontend**: React 19, Vite, Vitest, Bootstrap 5, ECharts.
 - **Dev Tools**: UV (for Python package management), Docker support.
 
 ### 🚀 Getting Started
@@ -68,7 +68,7 @@ Record input dates, data sources, algorithm versions, recommendation reasons, an
 #### Prerequisites
 
 - Python 3.11+
-- Node.js & npm
+- Node.js 24.15+ (24.x) & npm
 - [uv](https://github.com/astral-sh/uv) (recommended for backend)
 
 #### Installation
@@ -84,15 +84,15 @@ Record input dates, data sources, algorithm versions, recommendation reasons, an
    cd backend
    # Using uv (recommended)
    uv sync
-   # Or using pip
-   pip install -r requirements.txt
    ```
 
 3. **Frontend Setup**:
    ```bash
    cd ../frontend
-   npm install
+   npm ci
    ```
+
+For Vite development, API proxying and Vitest commands, see the [frontend guide](frontend/README.md).
 
 #### Running the Application
 
@@ -200,7 +200,7 @@ Quant Compass 是供每月定投使用的家庭资产配置决策工具。每月
 ### 🛠 技术架构
 
 - **后端**: Python 3.11+, FastAPI, Pandas, NumPy, AkShare (获取市场数据)。
-- **前端**: React 19, Bootstrap 5, ECharts。
+- **前端**: React 19, Vite, Vitest, Bootstrap 5, ECharts。
 - **工程化**: UV (Python 包管理), Docker 支持。
 
 ### 🚀 快速开始
@@ -208,7 +208,7 @@ Quant Compass 是供每月定投使用的家庭资产配置决策工具。每月
 #### 环境要求
 
 - Python 3.11+
-- Node.js & npm
+- Node.js 24.15+ (24.x) & npm
 - [uv](https://github.com/astral-sh/uv) (推荐用于后端管理)
 
 #### 安装步骤
@@ -224,15 +224,15 @@ Quant Compass 是供每月定投使用的家庭资产配置决策工具。每月
    cd backend
    # 使用 uv (推荐)
    uv sync
-   # 或者使用 pip
-   pip install -r requirements.txt
    ```
 
 3. **Frontend Setup**:
    ```bash
    cd ../frontend
-   npm install
+   npm ci
    ```
+
+Vite 开发、API 转发和 Vitest 命令见[前端说明](frontend/README.md)。
 
 #### 运行项目
 

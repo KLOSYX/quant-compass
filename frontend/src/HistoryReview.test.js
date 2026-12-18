@@ -4,7 +4,7 @@ import { LanguageProvider } from './LanguageContext';
 import { ledgerTranslations } from './i18n/ledgerTranslations';
 import HistoryReview from './components/HistoryReview';
 
-jest.mock('echarts-for-react', () => () => <div />);
+vi.mock('echarts-for-react', () => ({ default: () => <div /> }));
 const t = ledgerTranslations.zh;
 const windowData = {
     actual_start_date: '2023-01-31', actual_end_date: '2025-12-31',
@@ -12,7 +12,7 @@ const windowData = {
 };
 
 afterEach(() => {
-    jest.restoreAllMocks();
+    vi.restoreAllMocks();
     localStorage.clear();
 });
 
@@ -21,7 +21,7 @@ test('failed checks pause for review, retry and invalidate on date change', asyn
     localStorage.setItem('fundNames', '{"A":"Alpha"}');
     localStorage.setItem('startDate', '2023-01-01');
     localStorage.setItem('endDate', '2025-12-31');
-    const requests = jest.spyOn(global, 'fetch').mockRejectedValueOnce(new Error('offline'))
+    const requests = vi.spyOn(global, 'fetch').mockRejectedValueOnce(new Error('offline'))
         .mockResolvedValueOnce({ ok: true, json: async () => ({ history_window: windowData }) });
     render(<LanguageProvider><App /></LanguageProvider>);
     fireEvent.click(screen.getByRole('button', { name: t.home_start_setup_cta }));

@@ -5,8 +5,8 @@ import { strategyTranslations } from './i18n/strategyTranslations';
 import { translations } from './i18n/translations';
 import { ledgerTranslations } from './i18n/ledgerTranslations';
 
-jest.mock('echarts-for-react', () => ({ onEvents }) =>
-    <button onClick={() => onEvents.click({ seriesIndex: 0, dataIndex: 0 })}>Frontier point</button>);
+vi.mock('echarts-for-react', () => ({ default: ({ onEvents }) =>
+    <button onClick={() => onEvents.click({ seriesIndex: 0, dataIndex: 0 })}>Frontier point</button> }));
 
 const scenarioIds = ['equity_down_15', 'gold_down_15', 'equity_gold_down_15', 'growth_down_15'];
 const audit = {
@@ -53,7 +53,7 @@ test.each(['zh', 'en'])('previews and audits primary + legacy candidates with nu
         },
         duplicate_exposure_warnings: [{ code_a: 'A', code_b: 'B', name_a: 'Fund A', name_b: 'Fund B', correlation: 0.991 }]
     };
-    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => analysis });
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => analysis });
     render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
     fireEvent.click(screen.getByRole('button', { name: t.home_start_setup_cta }));
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
@@ -98,4 +98,4 @@ test.each(['zh', 'en'])('previews and audits primary + legacy candidates with nu
     expect(JSON.parse(fetchMock.mock.calls.at(-1)[1].body).substitute_for).toEqual({ B: 'A' });
 });
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => vi.restoreAllMocks());

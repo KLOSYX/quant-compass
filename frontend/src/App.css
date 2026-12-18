@@ -35,7 +35,7 @@
 .font-bold { font-weight: 700; }
 .text-sm { font-size: 0.84rem; }
 .text-xs { font-size: 0.76rem; }
-.text-\\[11px\\] { font-size: 0.75rem; }
+.text-\[11px\] { font-size: 0.75rem; }
 .text-lg { font-size: 1.05rem; }
 .text-xl { font-size: 1.25rem; }
 .uppercase { text-transform: uppercase; }

@@ -12,7 +12,7 @@ import { translations } from './i18n/translations';
 import { strategyTranslations } from './i18n/strategyTranslations';
 import { ledgerTranslations } from './i18n/ledgerTranslations';
 
-jest.mock('echarts-for-react', () => ({ onEvents, option }) => (
+vi.mock('echarts-for-react', () => ({ default: ({ onEvents, option }) => (
     <button
         type="button"
         data-testid="mock-frontier-chart"
@@ -22,7 +22,7 @@ jest.mock('echarts-for-react', () => ({ onEvents, option }) => (
     >
         mock chart
     </button>
-));
+) }));
 
 const locale = (lang = 'zh') => ({ ...translations[lang], ...strategyTranslations[lang], ...ledgerTranslations[lang] });
 
@@ -45,7 +45,7 @@ function openManualDrawer(t) {
 
 beforeEach(() => {
     localStorage.clear();
-    jest.restoreAllMocks();
+    vi.restoreAllMocks();
 });
 
 test('keeps a removed target through reload and review until a valid manual replacement is confirmed', async () => {
@@ -54,7 +54,7 @@ test('keeps a removed target through reload and review until a valid manual repl
     localStorage.setItem('fundCodes', JSON.stringify(['A', 'B']));
     localStorage.setItem('fundNames', JSON.stringify({ A: 'Fund A', B: 'Fund B' }));
     localStorage.setItem('confirmedTarget', original);
-    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({
         efficient_frontier: [{ weights: { A: 1 }, risk: 0.1, return: 0.05 }], recommended_point_index: 0
     }) });
     const app = <LanguageProvider><PortfolioOptimizer /></LanguageProvider>;
@@ -116,7 +116,7 @@ test.each([
     localStorage.setItem('fundSubstituteFor', JSON.stringify(substitutes));
     localStorage.setItem('confirmedTarget', JSON.stringify({ weights: saved }));
     localStorage.setItem('monthlyInvestment', '20');
-    const api = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ fund_advice: [] }) });
+    const api = vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ fund_advice: [] }) });
     const app = <LanguageProvider><PortfolioOptimizer /></LanguageProvider>;
     const first = render(app);
     expect(screen.getByRole('alert')).toHaveTextContent(substitutes['990002']
@@ -172,7 +172,7 @@ test('reviews the fund universe while keeping a separate RiskFree sleeve in the 
     localStorage.setItem('fundCodes', JSON.stringify(['A']));
     localStorage.setItem('confirmedTarget', JSON.stringify({ weights }));
     localStorage.setItem('monthlyInvestment', '200');
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async url => ({ ok: true, json: async () =>
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async url => ({ ok: true, json: async () =>
         url === '/api/analyze' ? {
             analysis_status: 'target_only_fallback',
             fallback_target: { weights: { A: 1 }, target_source: 'equal_weight_fallback' },
@@ -202,7 +202,7 @@ test.each(['zh', 'en'])('keeps legacy and removed holdings editable until explic
     localStorage.setItem('initialHoldings', JSON.stringify({ A: '1000', RiskFree: '300', B: '200' }));
     localStorage.setItem('currentCash', '20');
     localStorage.setItem('monthlyInvestment', '1000');
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
         const body = JSON.parse(options.body);
         if (body.current_holdings.B || body.current_holdings.RiskFree) {
             return { ok: false, json: async () => ({ detail: 'Stored holdings require correction' }) };
@@ -294,7 +294,7 @@ test('shows an explicit reset button and evidence inside Pro View after analysis
     localStorage.setItem('plannedPurchaseDays', '1');
     localStorage.setItem('fundCodes', JSON.stringify(['A']));
     localStorage.setItem('fundNames', JSON.stringify({ A: 'Fund A' }));
-    jest.spyOn(global, 'fetch').mockResolvedValue({
+    vi.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         json: async () => ({
             efficient_frontier: [
@@ -364,7 +364,7 @@ test('keeps analysis warnings in a compact expandable methodology section inside
     const t = locale('zh');
     localStorage.setItem('fundCodes', JSON.stringify(['A']));
     localStorage.setItem('fundNames', JSON.stringify({ A: 'Fund A' }));
-    jest.spyOn(global, 'fetch').mockResolvedValue({
+    vi.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         json: async () => ({
             efficient_frontier: [{ risk: 0.1, return: 0.05, weights: { A: 1 } }],
@@ -426,7 +426,7 @@ test('shows a cached fund name before portfolio analysis', async () => {
 test('resolves and persists missing fund names before analysis', async () => {
     const t = locale('zh');
     localStorage.setItem('fundCodes', JSON.stringify(['270023']));
-    jest.spyOn(global, 'fetch').mockResolvedValue({
+    vi.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         json: async () => ({ fund_names: { '270023': '广发全球精选股票' } })
     });
@@ -464,7 +464,7 @@ test('partial return data exposes a monthly plan without requesting blocked back
     localStorage.setItem('fundCodes', JSON.stringify(['006662']));
     localStorage.setItem('fundNames', JSON.stringify({ '006662': 'Fund A' }));
     localStorage.setItem('monthlyInvestment', '1000');
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async url => ({
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async url => ({
         ok: true,
         json: async () => url === '/api/analyze' ? {
             analysis_status: 'target_only_fallback', fallback_message: '总收益未核验，使用备用配置',
@@ -497,7 +497,7 @@ test('keeps a confirmed target across reanalysis and reload and sends pending ex
     localStorage.setItem('monthlyInvestment', '1000');
     localStorage.setItem('pendingProceeds', '500');
     localStorage.setItem('pendingSells', JSON.stringify({ A: '200' }));
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async url => ({
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async url => ({
         ok: true,
         json: async () => url === '/api/analyze' ? {
             analysis_status: 'target_only_fallback', fallback_message: 'Target only',
@@ -585,7 +585,7 @@ test.each(['zh', 'en'])('target preview requires confirmation and supports persi
     localStorage.setItem('fundCodes', JSON.stringify(['A', 'B']));
     localStorage.setItem('fundNames', JSON.stringify({ A: 'Fund A', B: 'Fund B' }));
     localStorage.setItem('confirmedTarget', JSON.stringify(original));
-    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({
         efficient_frontier: [candidate], recommended_point_index: 0,
         fund_names: { A: 'Fund A', B: 'Fund B' }, warnings: [],
         backtest_period: { start_date: '2023-01-01', end_date: '2026-01-01' }
@@ -640,7 +640,7 @@ test('does not silently auto-open a frontier preview when target_candidates.defa
     localStorage.setItem('fundCodes', JSON.stringify(['A', 'B']));
     localStorage.setItem('fundNames', JSON.stringify({ A: 'Fund A', B: 'Fund B' }));
     localStorage.setItem('fundAssetCategories', JSON.stringify({ A: 'equity', B: 'bond' }));
-    jest.spyOn(global, 'fetch').mockResolvedValue({
+    vi.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         json: async () => ({
             efficient_frontier: [{ weights: { A: 0.1, B: 0.9 }, risk: 0.05, return: 0.04 }],

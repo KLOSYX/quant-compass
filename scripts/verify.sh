@@ -31,10 +31,8 @@ fi
 printf '\n== Backend pytest ==\n'
 (cd backend && uv run --extra test python -m pytest tests)
 
-printf '\n== Frontend Jest ==\n'
-# Use CRA's source globs without the absolute prefix, which can misbehave in Git Bash on Windows.
-(cd frontend && CI=true npm test -- --watchAll=false --testMatch \
-    '**/src/**/__tests__/**/*.{js,jsx,ts,tsx}' '**/src/**/*.{spec,test}.{js,jsx,ts,tsx}')
+printf '\n== Frontend Vitest ==\n'
+(cd frontend && npm test)
 
 printf '\n== Frontend production build ==\n'
 (cd frontend && npm run build)
