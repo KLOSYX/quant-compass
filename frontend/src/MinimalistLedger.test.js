@@ -4,13 +4,13 @@ import { LanguageProvider } from './LanguageContext';
 import { ledgerTranslations } from './i18n/ledgerTranslations';
 import { translations } from './i18n/translations';
 
-jest.mock('echarts-for-react', () => () => <div data-testid="mock-echarts" />);
+vi.mock('echarts-for-react', () => ({ default: () => <div data-testid="mock-echarts" /> }));
 
 const renderApp = () => render(<LanguageProvider><App /></LanguageProvider>);
 
 beforeEach(() => {
     localStorage.clear();
-    jest.restoreAllMocks();
+    vi.restoreAllMocks();
 });
 
 test('ledgerTranslations maintains identical non-empty zh and en keys and placeholders', () => {
@@ -41,7 +41,7 @@ test('shows minimalist home snapshot and routes cleanly to Monthly Wizard with c
     localStorage.setItem('currentCash', '1000');
     localStorage.setItem('monthlyInvestment', '2000');
 
-    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         json: async () => ({
             recommended_monthly_investment: 1800,
@@ -95,7 +95,7 @@ test('renders plain-language goal candidate cards and keeps Pro View collapsed b
     localStorage.setItem('fundNames', JSON.stringify({ A: '沪深300', B: '国债ETF' }));
     localStorage.setItem('fundAssetCategories', JSON.stringify({ A: 'equity', B: 'bond' }));
 
-    jest.spyOn(global, 'fetch').mockResolvedValue({
+    vi.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         json: async () => ({
             efficient_frontier: [{ weights: { A: 0.4, B: 0.6 }, risk: 0.08, return: 0.05 }],
@@ -148,7 +148,7 @@ test('pre-checks all short-history funds before analyzing, applies batch choice 
     localStorage.setItem('fundNames', JSON.stringify({ OLD: '老基金', NEW1: '新基一', NEW2: '新基二' }));
 
     const calls = [];
-    jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
         const body = JSON.parse(options.body);
         calls.push({ url, body });
         if (url === '/api/check_history' && !body.history_proxies.NEW1) {
@@ -259,7 +259,7 @@ test('renders 3-block allocation cards, honest metrics, stress comfort highlight
     const pGrow = { ...makePoint(1.8, 0.8, { EQ: 0.8, BD: 0.2, MM: 0 }, { equity: 0.8, bond: 0.2 }, 0.081, 0.132, null, null), id: 'path_growth' };
     const pLiq = makePoint(0.0, 0.0, { EQ: 0, BD: 0, MM: 1 }, { money_market: 1 }, 0.019, 0.0, 0.015, 0.023);
 
-    jest.spyOn(global, 'fetch').mockImplementation(async url => ({
+    vi.spyOn(global, 'fetch').mockImplementation(async url => ({
         ok: true,
         json: async () => (url === '/api/check_history' ? { history_window: { limiting_funds: [] } } : {
             efficient_frontier: [{ weights: { EQ: 0.1, BD: 0.2, MM: 0.7 }, risk: 0.02, return: 0.025 }],
@@ -330,11 +330,11 @@ test('renders 3-block allocation cards, honest metrics, stress comfort highlight
     // Optional stress comfort question highlights nearest primary card (¥7500 -> alphaHat=0.5 -> path_balanced)
     const stressInput = screen.getByLabelText(ledgerTranslations.zh.goal_stress_question_label);
     fireEvent.change(stressInput, { target: { value: '7500' } });
-    expect(within(balCard).getByTestId('goal-closest-badge')).toHaveTextContent(ledgerTranslations.zh.goal_candidate_closest_badge);
+    await waitFor(() => expect(within(screen.getByTestId('goal-card-path_balanced')).getByTestId('goal-closest-badge')).toHaveTextContent(ledgerTranslations.zh.goal_candidate_closest_badge));
     fireEvent.change(stressInput, { target: { value: '2500' } });
-    expect(within(screen.getByTestId('goal-card-path_conservative')).getByTestId('goal-closest-badge')).toBeVisible();
+    await waitFor(() => expect(within(screen.getByTestId('goal-card-path_conservative')).getByTestId('goal-closest-badge')).toBeVisible());
     fireEvent.click(screen.getByRole('button', { name: ledgerTranslations.zh.goal_stress_question_clear }));
-    expect(screen.queryByTestId('goal-closest-badge')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('goal-closest-badge')).not.toBeInTheDocument());
 
     // Continuous slider selects liquidity point (index 0 -> MM=100%) and opens TargetChangePreview
     const sliderSection = screen.getByTestId('allocation-path-slider');
@@ -362,7 +362,7 @@ test('hides stress comfort question on defensive-only pools without growth asset
     localStorage.setItem('fundNames', JSON.stringify({ BD: '国债ETF', MM: '货币基金' }));
     localStorage.setItem('fundAssetCategories', JSON.stringify({ BD: 'bond', MM: 'money_market' }));
 
-    jest.spyOn(global, 'fetch').mockImplementation(async url => ({
+    vi.spyOn(global, 'fetch').mockImplementation(async url => ({
         ok: true,
         json: async () => (url === '/api/check_history' ? { history_window: { limiting_funds: [] } } : {
             efficient_frontier: [{ weights: { BD: 0.5, MM: 0.5 }, risk: 0.01, return: 0.025 }],

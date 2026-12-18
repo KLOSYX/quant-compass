@@ -16,7 +16,7 @@ beforeEach(() => {
     delete document.documentElement.dataset.vtScope;
     delete document.startViewTransition;
     window.matchMedia = originalMatchMedia;
-    jest.restoreAllMocks();
+    vi.restoreAllMocks();
 });
 
 test('getViewDirection computes forward, backward, lateral, and none', () => {
@@ -32,9 +32,9 @@ test('getViewDirection computes forward, backward, lateral, and none', () => {
 });
 
 test('runViewTransition falls back synchronously when View Transitions API is unavailable', () => {
-    const update = jest.fn();
-    const after = jest.fn();
-    const finished = jest.fn();
+    const update = vi.fn();
+    const after = vi.fn();
+    const finished = vi.fn();
 
     const started = runViewTransition({
         scope: 'page',
@@ -52,17 +52,17 @@ test('runViewTransition falls back synchronously when View Transitions API is un
 });
 
 test('runViewTransition skips startViewTransition when prefers-reduced-motion is reduce', () => {
-    window.matchMedia = jest.fn().mockImplementation(query => ({
+    window.matchMedia = vi.fn().mockImplementation(query => ({
         matches: query.includes('reduce'),
         media: query,
-        addEventListener: jest.fn(),
-        removeEventListener: jest.fn()
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
     }));
-    const startMock = jest.fn();
+    const startMock = vi.fn();
     document.startViewTransition = startMock;
 
     expect(prefersReducedMotion()).toBe(true);
-    const update = jest.fn();
+    const update = vi.fn();
     const started = runViewTransition({ scope: 'page', type: 'forward', update });
 
     expect(started).toBe(false);
@@ -71,13 +71,13 @@ test('runViewTransition skips startViewTransition when prefers-reduced-motion is
 });
 
 test('runViewTransition sets scoped attributes, invokes startViewTransition, and cleans up safely across concurrent calls', async () => {
-    window.matchMedia = jest.fn().mockReturnValue({ matches: false });
+    window.matchMedia = vi.fn().mockReturnValue({ matches: false });
     let resolveFirst;
     let resolveSecond;
     const firstFinished = new Promise(resolve => { resolveFirst = resolve; });
     const secondFinished = new Promise(resolve => { resolveSecond = resolve; });
 
-    document.startViewTransition = jest
+    document.startViewTransition = vi
         .fn()
         .mockImplementationOnce(cb => {
             cb();
@@ -88,8 +88,8 @@ test('runViewTransition sets scoped attributes, invokes startViewTransition, and
             return { finished: secondFinished };
         });
 
-    const firstUpdate = jest.fn();
-    const secondUpdate = jest.fn();
+    const firstUpdate = vi.fn();
+    const secondUpdate = vi.fn();
 
     expect(runViewTransition({ scope: 'page', type: 'forward', update: firstUpdate })).toBe(true);
     expect(document.documentElement.dataset.vtScope).toBe('page');
@@ -148,25 +148,25 @@ test('App applies directional fallback stage classes and directional wizard step
 });
 
 test('runViewTransition handles synchronous throws and rejected finished promises gracefully', async () => {
-    window.matchMedia = jest.fn().mockReturnValue({ matches: false });
-    document.startViewTransition = jest.fn().mockImplementation(() => {
+    window.matchMedia = vi.fn().mockReturnValue({ matches: false });
+    document.startViewTransition = vi.fn().mockImplementation(() => {
         throw new Error('Transition aborted');
     });
 
-    const update = jest.fn();
-    const after = jest.fn();
+    const update = vi.fn();
+    const after = vi.fn();
     expect(runViewTransition({ scope: 'page', type: 'forward', update, onAfterDomUpdate: after })).toBe(false);
     expect(update).toHaveBeenCalledTimes(1);
     expect(after).toHaveBeenCalledTimes(1);
     expect(document.documentElement.dataset.vt).toBeUndefined();
     expect(document.documentElement.dataset.vtScope).toBeUndefined();
 
-    document.startViewTransition = jest.fn().mockImplementation(cb => {
+    document.startViewTransition = vi.fn().mockImplementation(cb => {
         cb();
         return { finished: Promise.reject(new Error('Skipped')) };
     });
-    const finished = jest.fn();
-    expect(runViewTransition({ scope: 'modal', type: 'modal-close', update: jest.fn(), onFinished: finished })).toBe(true);
+    const finished = vi.fn();
+    expect(runViewTransition({ scope: 'modal', type: 'modal-close', update: vi.fn(), onFinished: finished })).toBe(true);
     await waitFor(() => expect(finished).toHaveBeenCalledTimes(1));
     expect(document.documentElement.dataset.vt).toBeUndefined();
     expect(document.documentElement.dataset.vtScope).toBeUndefined();

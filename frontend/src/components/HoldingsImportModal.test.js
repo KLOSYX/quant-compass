@@ -121,7 +121,7 @@ const mockParseResponse = {
 beforeEach(() => {
     localStorage.clear();
     localStorage.setItem('appLanguage', 'zh');
-    global.fetch = jest.fn().mockResolvedValue({
+    global.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => mockParseResponse
     });
@@ -132,8 +132,8 @@ afterEach(() => {
 });
 
 test('import modal blocks confirm until ambiguous truncated fund is resolved, then commits confirmed totals', async () => {
-    const onConfirm = jest.fn();
-    const onClose = jest.fn();
+    const onConfirm = vi.fn();
+    const onClose = vi.fn();
 
     render(
         <LanguageProvider>
@@ -214,8 +214,8 @@ test('buildHoldingsImportUpdate preserves unmatched holdings by default and adds
 });
 
 test('role filtering does not silently zero cash/holdings and resolving unmatched fund prevents wipe', async () => {
-    const onConfirm = jest.fn();
-    const onClose = jest.fn();
+    const onConfirm = vi.fn();
+    const onClose = vi.fn();
     const responseWithUnmatchedOverlap = {
         ...mockParseResponse,
         unmatched_existing_holdings: [
@@ -223,7 +223,7 @@ test('role filtering does not silently zero cash/holdings and resolving unmatche
             { code: '000300', name: '沪深300旧持仓', current_amount: 5000 }
         ]
     };
-    global.fetch = jest.fn().mockResolvedValue({
+    global.fetch = vi.fn().mockResolvedValue({
         ok: true,
         json: async () => responseWithUnmatchedOverlap
     });

@@ -15,7 +15,7 @@ function renderBrief(text, kind = 'cio_brief', status = 'completed') {
     };
     return render(
         <LanguageProvider>
-            <AgentBriefRenderer turn={turn} workbench={{}} canFollowUp={false} onFollowUp={jest.fn()} />
+            <AgentBriefRenderer turn={turn} workbench={{}} canFollowUp={false} onFollowUp={vi.fn()} />
         </LanguageProvider>
     );
 }

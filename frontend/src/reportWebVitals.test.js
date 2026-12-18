@@ -1,14 +1,15 @@
+import * as metrics from 'web-vitals';
 import reportWebVitals from './reportWebVitals';
 
-jest.mock('web-vitals', () => ({
-    onCLS: jest.fn(), onINP: jest.fn(), onFCP: jest.fn(), onLCP: jest.fn(), onTTFB: jest.fn()
+vi.mock('web-vitals', () => ({
+    onCLS: vi.fn(), onINP: vi.fn(), onFCP: vi.fn(), onLCP: vi.fn(), onTTFB: vi.fn()
 }));
 
 test('web vitals remain opt-in and register each supported metric', async () => {
     expect(reportWebVitals()).toBeUndefined();
-    const callback = jest.fn();
+    const callback = vi.fn();
     await reportWebVitals(callback);
-    for (const metric of Object.values(require('web-vitals'))) {
+    for (const metric of Object.values(metrics)) {
         expect(metric).toHaveBeenCalledTimes(1);
         expect(metric).toHaveBeenCalledWith(callback);
     }

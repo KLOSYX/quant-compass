@@ -4,7 +4,7 @@ import { LanguageProvider } from './LanguageContext';
 import { ledgerTranslations } from './i18n/ledgerTranslations';
 import { translations } from './i18n/translations';
 
-jest.mock('echarts-for-react', () => () => <div />);
+vi.mock('echarts-for-react', () => ({ default: () => <div /> }));
 
 const t = { ...translations.zh, ...ledgerTranslations.zh };
 const button = name => screen.getByRole('button', { name });
@@ -17,7 +17,7 @@ const original = {
 };
 
 afterEach(() => {
-    jest.restoreAllMocks();
+    vi.restoreAllMocks();
     localStorage.clear();
 });
 
@@ -30,7 +30,7 @@ test.each([
     localStorage.setItem('fundCodes', JSON.stringify(Object.keys(original.weights)));
     localStorage.setItem('fundAssetCategories', JSON.stringify({ EQ: 'equity', GOLD: 'gold', BD: 'bond' }));
     localStorage.setItem('confirmedTarget', JSON.stringify(original));
-    jest.spyOn(global, 'fetch').mockImplementation(async url => ({
+    vi.spyOn(global, 'fetch').mockImplementation(async url => ({
         ok: true,
         json: async () => url === '/api/check_history' ? { history_window: { limiting_funds: [] } } : {
             efficient_frontier: [], target_candidates: {

@@ -26,17 +26,17 @@ const rejected = {
 
 function setup(historyWindow, language = 'en', overrides = {}) {
     localStorage.setItem('appLanguage', language);
-    const actions = { onBindHistoryProxy: jest.fn(), onRemoveHistoryProxy: jest.fn(), onSubstituteChange: jest.fn() };
+    const actions = { onBindHistoryProxy: vi.fn(), onRemoveHistoryProxy: vi.fn(), onSubstituteChange: vi.fn() };
     render(<LanguageProvider><HistoryWindowBanner historyWindow={historyWindow}
         fundCodes={['021189', 'OLD', 'SUB']} fundNames={{ OLD: 'Older Index' }} substitutes={{ SUB: 'OLD' }}
         {...actions} {...overrides} /></LanguageProvider>);
     return actions;
 }
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => vi.restoreAllMocks());
 
 test.each(['zh', 'en'])('opens the short window and supports all three choices in %s', async language => {
     const t = strategyTranslations[language];
-    const mockFetch = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({
+    const mockFetch = vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({
         catalog: { available: true, codes: 1753, first_price_date: '2020-01-02', latest_price_date: '2026-11-30' },
         items: [{ etf_code: '515080.SH', name: 'Dividend ETF', first_price_date: '2020-03-12' }]
     }) });
@@ -93,7 +93,7 @@ test('keeps older primary available when two limiting funds share the same incep
     };
     render(<LanguageProvider><HistoryWindowBanner historyWindow={tie}
         fundCodes={['021189', 'TIE', 'OLD']} fundNames={{ OLD: 'Older Index' }} substitutes={{}}
-        onBindHistoryProxy={jest.fn()} onRemoveHistoryProxy={jest.fn()} onSubstituteChange={jest.fn()} /></LanguageProvider>);
+        onBindHistoryProxy={vi.fn()} onRemoveHistoryProxy={vi.fn()} onSubstituteChange={vi.fn()} /></LanguageProvider>);
     expect(screen.getAllByRole('combobox', { name: strategyTranslations.en.history_primary })).toHaveLength(2);
 });
 

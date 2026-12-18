@@ -7,7 +7,7 @@ import { strategyTranslations } from './i18n/strategyTranslations';
 import { ledgerTranslations } from './i18n/ledgerTranslations';
 import * as reports from './exportPortfolioReport';
 
-jest.mock('echarts-for-react', () => () => <div />);
+vi.mock('echarts-for-react', () => ({ default: () => <div /> }));
 
 const t = { ...translations.zh, ...ledgerTranslations.zh };
 const strategy = strategyTranslations.zh;
@@ -15,7 +15,7 @@ const renderInChinese = component => render(<LanguageProvider>{component}</Langu
 const response = body => ({ ok: true, json: async () => body });
 
 beforeEach(() => localStorage.clear());
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => vi.restoreAllMocks());
 
 test('binds, restores and clears history proxies with research-only requests', async () => {
     const target = { weights: { OLD: 1, NEW: 0 } };
@@ -25,7 +25,7 @@ test('binds, restores and clears history proxies with research-only requests', a
     localStorage.setItem('confirmedTarget', JSON.stringify(target));
     localStorage.setItem('monthlyInvestment', '120');
     const requests = [];
-    jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
         const body = JSON.parse(options.body);
         requests.push({ url, body });
         if (url === '/api/current_recommendation') return response(plan(0));
@@ -105,7 +105,7 @@ test('opens the saved budget and sends only the monthly request, restoring both 
     localStorage.setItem('monthlyInvestment', '240');
     localStorage.setItem('initialHoldings', JSON.stringify({ A: '600', RiskFree: '300' }));
     localStorage.setItem('currentCash', '37');
-    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(response({ ...plan(37), fund_names: { A: 'Fund A' } }));
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(response({ ...plan(37), fund_names: { A: 'Fund A' } }));
     const first = renderInChinese(<App />);
     fireEvent.click(screen.getByRole('button', { name: t.home_action_monthly_cta }));
     expect(screen.getByRole('radio', { name: new RegExp(t.monthly_sell_policy_rebalance_title) })).toBeChecked();
@@ -145,7 +145,7 @@ test('opens the saved budget and sends only the monthly request, restoring both 
 });
 
 test('guides the first fund entry and highlights the matching date preset', async () => {
-    jest.spyOn(global, 'fetch').mockResolvedValue(response({ fund_names: { A: 'Fund A' } }));
+    vi.spyOn(global, 'fetch').mockResolvedValue(response({ fund_names: { A: 'Fund A' } }));
     renderInChinese(<App />);
     fireEvent.click(screen.getByRole('button', { name: t.home_start_setup_cta }));
     expect(screen.getByText(t.workbench_empty_assets)).toBeVisible();
@@ -184,7 +184,7 @@ test('decouples monthly checklist from backtests and runs backtests on demand in
         asset_diagnostics: [{ code: 'A', name: 'Fund A', status: 'unused_in_sample' }]
     };
     const backtest = { annualized_return: 0.05, max_drawdown: 0.12 };
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async url => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async url => {
         if (url === '/api/analyze') return response(analysis);
         if (url === '/api/current_recommendation') {
             return response({ monthly_budget: 120, recommended_monthly_investment: 80, fund_advice: [] });
@@ -323,12 +323,12 @@ async function setupAccount(recommend = inputs => response(plan(inputs.current_c
     localStorage.setItem('currentCash', '370');
     localStorage.setItem('monthlyInvestment', '240');
     localStorage.setItem('initialHoldings', JSON.stringify({ A: '6000' }));
-    jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => (
+    vi.spyOn(global, 'fetch').mockImplementation(async (url, options) => (
         url === '/api/analyze'
             ? response({ analysis_status: 'target_only_fallback', fallback_target: target })
             : recommend(JSON.parse(options.body))
     ));
-    const download = jest.spyOn(reports, 'downloadPortfolioReport').mockImplementation(() => {});
+    const download = vi.spyOn(reports, 'downloadPortfolioReport').mockImplementation(() => {});
     renderInChinese(<App />);
     fireEvent.click(screen.getByRole('button', { name: t.home_action_monthly_cta }));
     fireEvent.click(screen.getByRole('button', { name: t.monthly_next_holdings }));

@@ -47,8 +47,8 @@ beforeEach(() => {
     localStorage.clear();
     localStorage.setItem('appLanguage', 'en');
     global.TextDecoder = TextDecoder;
-    global.crypto = {randomUUID: () => request};
-    global.fetch = jest.fn().mockResolvedValue(status());
+    vi.stubGlobal('crypto', {randomUUID: () => request});
+    global.fetch = vi.fn().mockResolvedValue(status());
 });
 afterEach(() => { delete global.fetch; });
 
@@ -150,7 +150,7 @@ test('refresh recovers original request without sending a new message; invalid v
     fireEvent.click(button('Recover turn'));
     expect(await screen.findByText('saved')).toBeVisible();
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({mode: 'recover', session_id: session, request_id: request});
-    await expect(readEvents(chunks(first('send').replace('"v":1','"v":2')), request, null, jest.fn())).rejects.toMatchObject({code: 'INVALID_STREAM'});
+    await expect(readEvents(chunks(first('send').replace('"v":1','"v":2')), request, null, vi.fn())).rejects.toMatchObject({code: 'INVALID_STREAM'});
 });
 
 test('Chinese and English labels have the same keys and substitutions', () => {
@@ -172,12 +172,12 @@ test('Codex requires consent and ignores legacy provider pointers', async () => 
     fireEvent.click(screen.getByRole('checkbox'));
     expect(button('Send')).toBeEnabled();
     expect(savedConversation().session).toBeNull();
-    await expect(readEvents(chunks(content('session', 1, {mode:'send',provider:'gemini',stage:'assets',plan_status:'missing',decision_hash:null}) + end(2)), request, null, jest.fn())).rejects.toThrow();
+    await expect(readEvents(chunks(content('session', 1, {mode:'send',provider:'gemini',stage:'assets',plan_status:'missing',decision_hash:null}) + end(2)), request, null, vi.fn())).rejects.toThrow();
 });
 
 test('a queued stop for a rejected request cannot cancel its successor', async () => {
     const next = 'f0a57bf6-0c3d-4fc9-a664-aa9c6e891061';
-    global.crypto.randomUUID = jest.fn().mockReturnValueOnce(request).mockReturnValueOnce(next);
+    global.crypto.randomUUID = vi.fn().mockReturnValueOnce(request).mockReturnValueOnce(next);
     let rejectFirst;
     const pendingFirst = new Promise(resolve => { rejectFirst = () => resolve(asJson({error: {code: 'AGENT_UNAVAILABLE'}}, false)); });
     fetch.mockResolvedValueOnce(status()).mockReturnValueOnce(pendingFirst)
@@ -342,7 +342,7 @@ test('clear on an already-gone backend session resets cleanly without trapping t
 });
 
 test('Codex metadata, copy use the actual turn', async () => {
-    const writeText = jest.fn().mockResolvedValue(undefined);
+    const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText}});
     try {
         global.fetch.mockResolvedValueOnce(status()).mockResolvedValueOnce(chunks(first('send') +
@@ -386,8 +386,8 @@ const waitingLogin = {id:session, state:'waiting', auth_url:'https://auth.openai
 
 test('browser sign-in opens only OpenAI and refreshes status without sending chat', async () => {
     sessionStorage.clear();
-    const popup = {location:{replace:jest.fn()},close:jest.fn()};
-    const launch = jest.spyOn(window,'open').mockReturnValue(popup);
+    const popup = {location:{replace:vi.fn()},close:vi.fn()};
+    const launch = vi.spyOn(window,'open').mockReturnValue(popup);
     try {
         global.fetch.mockResolvedValueOnce(offlineCodex()).mockResolvedValueOnce(asJson(waitingLogin))
             .mockResolvedValueOnce(asJson({id:session, state:'completed', auth_url:null})).mockResolvedValueOnce(status());
@@ -403,16 +403,22 @@ test('browser sign-in opens only OpenAI and refreshes status without sending cha
 });
 
 test('blocked popup offers a safe link, cancellation and retry', async () => {
-    const launch = jest.spyOn(window,'open').mockReturnValue(null);
+    const launch = vi.spyOn(window,'open').mockReturnValue(null);
     try {
         global.fetch.mockResolvedValueOnce(offlineCodex()).mockResolvedValueOnce(asJson(waitingLogin))
-            .mockResolvedValueOnce(asJson(waitingLogin)).mockResolvedValueOnce(asJson({id:session,state:'cancelled',auth_url:null}));
+            .mockImplementation(async (path, {method}) => {
+                if (path !== '/api/agent/login/' + session) throw new Error(path);
+                if (method === 'GET') return asJson(waitingLogin);
+                if (method === 'DELETE') return asJson({id:session,state:'cancelled',auth_url:null});
+                throw new Error(method);
+            });
         await open();
         fireEvent.click(button('Sign in with ChatGPT'));
         expect(await screen.findByRole('link',{name:'Open sign-in page'})).toHaveAttribute('href',waitingLogin.auth_url);
-        fireEvent.click(button('Cancel sign-in'));
+        await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/agent/login/' + session, expect.objectContaining({method:'GET'})));
+        await act(async () => { fireEvent.click(button('Cancel sign-in')); });
         expect(await screen.findByText('Sign-in cancelled.')).toBeVisible();
-        expect(fetch.mock.calls[3][1].method).toBe('DELETE');
+        expect(fetch.mock.calls.filter(([, options]) => options.method === 'DELETE')).toHaveLength(1);
         expect(button('Sign in with ChatGPT')).toBeEnabled();
     } finally { launch.mockRestore(); }
 });
@@ -426,7 +432,7 @@ test('resumes login after refresh without starting a second flow', async () => {
 });
 
 test('switching panels keeps login progress and never launches a second flow', async () => {
-    const launch = jest.spyOn(window, 'open').mockReturnValue(null);
+    const launch = vi.spyOn(window, 'open').mockReturnValue(null);
     try {
         global.fetch.mockResolvedValueOnce(offlineCodex()).mockResolvedValueOnce(asJson(waitingLogin))
             .mockResolvedValue(asJson(waitingLogin));
