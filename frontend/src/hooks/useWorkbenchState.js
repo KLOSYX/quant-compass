@@ -360,7 +360,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         }
     };
 
-    const handleAnalysisSubmit = async (e, proxies = fundHistoryProxies) => {
+    const handleAnalysisSubmit = async (e, proxies = fundHistoryProxies, pendingEntries = null) => {
         e?.preventDefault?.();
         clearAnalysisOutputs();
         if (activeView !== 'goal' || goalStep !== 1) {
@@ -376,6 +376,14 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
                 start_date: startDate, end_date: endDate
             });
             if (analysisRevision.current !== revision) return;
+            if (pendingEntries) {
+                const splices = check.history_window?.proxy_splices || [];
+                const verified = pendingEntries.every(({ fundCode, proxyCode, source }) => splices.some(row =>
+                    row.fund_code === fundCode && row.proxy_code === proxyCode &&
+                    row.selected_source === source && row.status === 'applied'));
+                if (!verified) throw new Error(t('proxy_recheck_failed'));
+                saveHistoryProxies(proxies);
+            }
             rememberFundNames(check.fund_names);
             setPendingHistoryCheck({ historyWindow: check.history_window, funds: getActionableProxyFunds(check.history_window) });
         } catch (err) {
@@ -385,11 +393,12 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         }
     };
 
-    const onApplyHistoryProxiesBatch = entries => {
+    const onApplyHistoryProxiesBatch = (entries, verifyFirst = false) => {
         const next = { ...fundHistoryProxies };
         (entries || []).forEach(({ fundCode, proxyCode, source = 'auto' }) => {
             if (fundCode && proxyCode) next[fundCode] = { proxy_code: proxyCode, source };
         });
+        if (verifyFirst) return handleAnalysisSubmit(null, next, entries);
         saveHistoryProxies(next);
         if (activeView === 'goal' && goalStep === 1) return handleAnalysisSubmit(null, next);
         setPendingHistoryCheck(null);
