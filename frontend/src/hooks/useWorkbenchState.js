@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { bindRecommendation } from '../components/agent/AgentContextBuilder';
 import { downloadPortfolioReport } from '../exportPortfolioReport';
-import { sameTargetWeights } from '../TargetChangePreview';
+import { isPathTarget, sameTargetSnapshot, sameTargetWeights } from '../TargetChangePreview';
 import {
     getISODate,
     sanitizeLegacyHoldings,
@@ -143,8 +143,12 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
 
     useEffect(() => {
         const missingCodes = fundCodes.filter(code => !fundNames[code] && !restoredCodes.has(code));
-        if (missingCodes.length === 0) return undefined;
+        if (!missingCodes.length) {
+            setLoading(prev => prev.names?.length ? { ...prev, names: [] } : prev);
+            return undefined;
+        }
         let cancelled = false;
+        setLoading(prev => ({ ...prev, names: missingCodes }));
         fetch('/api/fund_names', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -157,7 +161,10 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
             .then(result => {
                 if (!cancelled) rememberFundNames(result.fund_names);
             })
-            .catch(() => {});
+            .catch(() => {})
+            .finally(() => {
+                if (!cancelled) setLoading(prev => ({ ...prev, names: [] }));
+            });
         return () => { cancelled = true; };
     }, [fundCodes, fundNames, restoredCodes, rememberFundNames]);
 
@@ -248,7 +255,8 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
 
     const handleApplyHoldingsImport = importPlan => commitHoldingsImport(
         { fundCodes, fundNames, fundAssetCategories, fundFees, fundInvestmentLimits, initialHoldings, currentCash },
-        { setInitialHoldings, setCurrentCash, setFundCodes, setFundNames, setFundAssetCategories, setFundFees, setFundInvestmentLimits, setAnalysisResult, setStrategyResult, setRecommendationResult },
+        { setInitialHoldings, setCurrentCash, setFundCodes, setFundNames, setFundAssetCategories, setFundFees,
+            setFundInvestmentLimits, setAnalysisResult: clearAnalysisOutputs, setStrategyResult, setRecommendationResult },
         importPlan
     );
 
@@ -352,34 +360,29 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         }
     };
 
-    const handleAnalysisSubmit = async e => {
+    const handleAnalysisSubmit = async (e, proxies = fundHistoryProxies) => {
         e?.preventDefault?.();
         clearAnalysisOutputs();
-        const revision = ++analysisRevision.current;
-        if (activeView === 'goal' && goalStep === 1) {
-            setLoading(prev => ({ ...prev, analysis: true }));
-            setError(null);
-            try {
-                const checkPayload = {
-                    ...analysisSettings(fundSubstituteFor),
-                    history_proxies: activeHistoryProxiesPayload(fundHistoryProxies, fundSubstituteFor),
-                    start_date: startDate,
-                    end_date: endDate
-                };
-                const check = await postPortfolioRequest('check_history', checkPayload);
-                if (analysisRevision.current !== revision) return;
-                rememberFundNames(check.fund_names);
-                const actionable = getActionableProxyFunds(check.history_window);
-                if (actionable.length > 0) {
-                    setPendingHistoryCheck({ historyWindow: check.history_window, funds: actionable });
-                    setLoading(prev => ({ ...prev, analysis: false }));
-                    return;
-                }
-            } catch {
-                // Fall through to full analysis so real errors surface consistently.
-            }
+        if (activeView !== 'goal' || goalStep !== 1) {
+            return runAnalysisWithProxies(proxies, fundSubstituteFor, activeView === 'goal');
         }
-        return runAnalysisWithProxies(fundHistoryProxies, fundSubstituteFor, activeView === 'goal');
+        const revision = ++analysisRevision.current;
+        setLoading(prev => ({ ...prev, analysis: true }));
+        setError(null);
+        try {
+            const check = await postPortfolioRequest('check_history', {
+                ...analysisSettings(fundSubstituteFor),
+                history_proxies: activeHistoryProxiesPayload(proxies),
+                start_date: startDate, end_date: endDate
+            });
+            if (analysisRevision.current !== revision) return;
+            rememberFundNames(check.fund_names);
+            setPendingHistoryCheck({ historyWindow: check.history_window, funds: getActionableProxyFunds(check.history_window) });
+        } catch (err) {
+            if (analysisRevision.current === revision) setPendingHistoryCheck({ funds: [], error: err.message });
+        } finally {
+            if (analysisRevision.current === revision) setLoading(prev => ({ ...prev, analysis: false }));
+        }
     };
 
     const onApplyHistoryProxiesBatch = entries => {
@@ -388,6 +391,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
             if (fundCode && proxyCode) next[fundCode] = { proxy_code: proxyCode, source };
         });
         saveHistoryProxies(next);
+        if (activeView === 'goal' && goalStep === 1) return handleAnalysisSubmit(null, next);
         setPendingHistoryCheck(null);
         return runAnalysisWithProxies(next, fundSubstituteFor, activeView === 'goal');
     };
@@ -419,6 +423,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         const next = { ...fundHistoryProxies };
         delete next[fundCode];
         saveHistoryProxies(next);
+        if (activeView === 'goal' && goalStep === 1) return clearAnalysisOutputs();
         runAnalysisWithProxies(next, fundSubstituteFor, false);
     };
 
@@ -509,7 +514,8 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         const problem = problemWith(point);
         setError(problem || null);
         if (problem) { setTargetPreview(null); return; }
-        if (hasConfirmedTarget && sameTargetWeights(selectedPoint, point)) {
+        const matches = undo || isPathTarget(point) ? sameTargetSnapshot : sameTargetWeights;
+        if (hasConfirmedTarget && matches(selectedPoint, point)) {
             setTargetPreview(null);
             return;
         }
@@ -547,7 +553,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     const openGoal = (step = 1) => setActiveView('goal', () => { setError(null); setGoalStep(step); });
     const openResearch = () => setActiveView('research', () => setError(null));
 
-    const canUndoTarget = previousTarget && !problemWith(previousTarget) && !sameTargetWeights(previousTarget, selectedPoint);
+    const canUndoTarget = previousTarget && !problemWith(previousTarget) && !sameTargetSnapshot(previousTarget, selectedPoint);
     const historyActions = {
         fundCodes, fundNames, substitutes: fundSubstituteFor, onBindHistoryProxy, onRemoveHistoryProxy,
         onBindHistoryProxiesBatch: onApplyHistoryProxiesBatch,

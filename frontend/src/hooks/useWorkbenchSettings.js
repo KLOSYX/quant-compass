@@ -3,7 +3,15 @@ import {
     getStoredNumber,
     getStoredPercentWithLegacyRatioSupport
 } from '../portfolioViewUtils';
-import { getStoredBool, getStoredJson } from './workbenchHelpers';
+import { getStoredBool, getStoredJson, localMonth } from './workbenchHelpers';
+
+const cashKey = 'availableCash.v1';
+
+function initialCash() {
+    const saved = getStoredJson(cashKey, null);
+    return saved?.month === localMonth() && Number.isFinite(saved.amount) && saved.amount > 0
+        ? saved : { month: localMonth(), amount: 0 };
+}
 
 export function useWorkbenchSettings(fundCodes) {
     const [showAdvancedParams, setShowAdvancedParams] = useState(false);
@@ -17,9 +25,42 @@ export function useWorkbenchSettings(fundCodes) {
         localStorage.setItem('rebalanceTrimMode', rebalanceTrimMode);
     }, [rebalanceEnabled, rebalanceTrimMode]);
 
-    const [availableCash, setAvailableCash] = useState(0);
-    const [carryCash, setCarryCash] = useState(0);
     const [carryConfirmed, setCarryConfirmed] = useState(false);
+    const [cash, setCash] = useState(initialCash);
+    const availableCash = cash.month === localMonth() ? cash.amount : 0;
+    const setAvailableCash = value => {
+        const month = localMonth();
+        const amount = Number(value);
+        setCash({ month, amount: value });
+        if (Number.isFinite(amount) && amount > 0) {
+            localStorage.setItem(cashKey, JSON.stringify({ month, amount }));
+        } else {
+            localStorage.removeItem(cashKey);
+        }
+    };
+    useEffect(() => {
+        if (!cash.amount) return;
+        let timer;
+        const expire = () => {
+            clearTimeout(timer);
+            const now = new Date();
+            if (cash.month !== localMonth()) {
+                setCash({ month: localMonth(), amount: 0 });
+                setCarryConfirmed(false);
+                return;
+            }
+            // Recheck long months before reaching the browser timeout limit.
+            const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+            timer = setTimeout(expire, Math.min(next - now, 2_147_483_647));
+        };
+        expire();
+        window.addEventListener('focus', expire);
+        return () => {
+            clearTimeout(timer);
+            window.removeEventListener('focus', expire);
+        };
+    }, [cash]);
+    const [carryCash, setCarryCash] = useState(0);
     const [pendingReserve, setPendingReserve] = useState(() => getStoredNumber('pendingProceeds', 0));
     const [authorizeNext, setAuthorizeNext] = useState(false);
     const [pendingProceeds, setPendingProceeds] = useState(0);
@@ -55,7 +96,7 @@ export function useWorkbenchSettings(fundCodes) {
         showAdvancedParams, setShowAdvancedParams, minimumCashReserve, setMinimumCashReserve,
         carryCash, setCarryCash, carryConfirmed, setCarryConfirmed,
         pendingReserve, setPendingReserve, splitPending: true, authorizeNext, setAuthorizeNext,
-        availableCash, setAvailableCash, pendingProceeds, setPendingProceeds,
+        cashMonth: cash.month, availableCash, setAvailableCash, pendingProceeds, setPendingProceeds,
         exceptionCodes, pendingSells, setPendingSells, redemptionLimits, setRedemptionLimits,
         updateException, removeException, addedExceptionCodes, setAddedExceptionCodes,
         plannedPurchaseDays, setPlannedPurchaseDays, planningPeriodDays, setPlanningPeriodDays,

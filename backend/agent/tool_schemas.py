@@ -69,14 +69,4 @@ PARAMETERS = {
             "window_months": {"enum": [3, 6, 12], "default": 12},
         },
     },
-    "run_python_analysis": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["code"],
-        "properties": {
-            "code": {"type": "string", "minLength": 1, "maxLength": 8000},
-            "purpose": {"type": "string", "maxLength": 160, "default": ""},
-            "include_workbench_data": {"type": "boolean", "default": True},
-        },
-    },
 }

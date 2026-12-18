@@ -46,6 +46,7 @@ export default function HoldingsImportModal({
     const [tab, setTab] = useState('csv');
     const [rawContent, setRawContent] = useState('');
     const [fileName, setFileName] = useState('');
+    const [readingFile, setReadingFile] = useState(false);
     const [useAi, setUseAi] = useState(false);
     const [provider, setProvider] = useState('gemini');
     const [loading, setLoading] = useState(false);
@@ -142,8 +143,15 @@ export default function HoldingsImportModal({
         if (!file) return;
         setFileName(file.name);
         setError('');
-        const buffer = await file.arrayBuffer();
-        setRawContent(decodeFileBytes(buffer));
+        setReadingFile(true);
+        setRawContent('');
+        try {
+            setRawContent(decodeFileBytes(await file.arrayBuffer()));
+        } catch {
+            setError(t('import_parse_error'));
+        } finally {
+            setReadingFile(false);
+        }
     };
 
     const roleSet = useMemo(() => new Set(selectedRoles), [selectedRoles]);
@@ -347,6 +355,7 @@ export default function HoldingsImportModal({
                                     role="tab"
                                     aria-selected={tab === 'text'}
                                     className={`import-tab-btn${tab === 'text' ? ' is-active' : ''}`}
+                                    disabled={readingFile}
                                     onClick={() => { setTab('text'); setError(''); }}
                                 >
                                     <Sparkles size={14} aria-hidden="true" />
@@ -361,10 +370,13 @@ export default function HoldingsImportModal({
                                         id="holdings-csv-file"
                                         type="file"
                                         accept=".csv,.txt,.tsv"
+                                        disabled={readingFile || loading}
                                         onChange={handleFileChange}
                                     />
                                     {fileName && (
-                                        <p className="ledger-meta-note">{t('import_file_selected').replace('{name}', fileName)}</p>
+                                        <p className={readingFile ? 'ledger-meta-note wait-indicator' : 'ledger-meta-note'}>
+                                            {t('import_file_selected').replace('{name}', fileName)}
+                                        </p>
                                     )}
                                 </div>
                             ) : (
@@ -404,7 +416,7 @@ export default function HoldingsImportModal({
                                 <div className="import-filter-bar">
                                     {parsed.available_months?.length > 0 && (
                                         <label className="import-month-picker">
-                                            <span>{t('import_month_label')}</span>
+                                            <span className={loading ? 'wait-indicator' : undefined}>{t('import_month_label')}</span>
                                             <select
                                                 className="form-input"
                                                 value={parsed.selected_month || ''}
@@ -551,7 +563,8 @@ export default function HoldingsImportModal({
                             <button
                                 type="button"
                                 className="btn btn-primary"
-                                disabled={loading || !rawContent.trim()}
+                                aria-busy={loading}
+                                disabled={readingFile || loading || !rawContent.trim()}
                                 onClick={() => void runParse(null)}
                             >
                                 <Sparkles size={15} aria-hidden="true" />
@@ -566,7 +579,7 @@ export default function HoldingsImportModal({
                             <button
                                 type="button"
                                 className="btn btn-primary"
-                                disabled={totals.needsReview > 0}
+                                disabled={loading || totals.needsReview > 0}
                                 onClick={handleConfirm}
                             >
                                 <Check size={15} aria-hidden="true" />

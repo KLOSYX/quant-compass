@@ -2,17 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUp, ChevronRight, FileText, Maximize2, Minimize2, Radar, Settings, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { useLanguage } from '../../LanguageContext';
 import { buildAgentContext, stages } from './AgentContextBuilder';
-import { agentRequest, savedProvider, saveProvider } from './agentTransport';
+import { agentRequest } from './agentTransport';
+import CodexModelPicker, { useCodexSelection } from './CodexModelPicker';
 import useAgentConversation from './useAgentConversation';
-import AgentToolCard, { AgentToolSteps } from './AgentToolCard';
-import AgentSettingsPanel from './AgentSettingsPanel';
+import { AgentToolSteps } from './AgentToolCard';
+import CodexTurnFooter, { CodexMark } from './CodexTurnFooter';
+import AgentSettingsPanel, { useCodexLogin } from './AgentSettingsPanel';
 import AgentBriefRenderer from './AgentBriefRenderer';
 import { buildCioBriefRequest, deriveProactiveSignals } from './proactiveSignals';
 import { runViewTransition } from '../../utils/viewTransition';
 import '../../styles/agent.css';
 
 const KNOWN_ERROR_LABELS = new Set([
-    'PROVIDER_MISMATCH', 'TURN_ACTIVE', 'ORIGIN_FORBIDDEN', 'UPSTREAM_AUTH',
+    'CAPACITY_EXCEEDED', 'TURN_ACTIVE', 'ORIGIN_FORBIDDEN', 'UPSTREAM_AUTH',
     'AGENT_UNAVAILABLE', 'UPSTREAM_ERROR', 'UPSTREAM_TIMEOUT', 'UPSTREAM_LIMIT',
     'TOOL_LIMIT', 'RESULT_TOO_LARGE'
 ]);
@@ -35,31 +37,27 @@ export default function AgentDrawer({
     const [wide, setWide] = useState(storedWideMode);
     const [status, setStatus] = useState(null);
     const [attempt, setAttempt] = useState(0);
+    const login = useCodexLogin(status, () => {
+        setStatus(null);
+        setAttempt(n => n + 1);
+        setView('chat');
+    });
     const [scope, setScope] = useState('auto');
     const [text, setText] = useState('');
     const [deferredTrigger, setDeferredTrigger] = useState(null);
     const trigger = useRef(null), dialog = useRef(null), closeButton = useRef(null), input = useRef(null), bodyRef = useRef(null), prevTurnsLen = useRef(0), openRef = useRef(open);
     openRef.current = open;
-    const openai = useAgentConversation('openai'), gemini = useAgentConversation('gemini');
-    const reconcileOpenai = openai.reconcileSession, reconcileGemini = gemini.reconcileSession;
-    const [provider, setSelection] = useState(() => {
-        if (gemini.ids.pending) return 'gemini';
-        if (openai.ids.pending) return 'openai';
-        const stored = savedProvider();
-        return ['gemini', 'openai'].includes(stored) ? stored : null;
+    const selection = useCodexSelection(status);
+    const conversation = useAgentConversation('codex', selection.options);
+    const reconcile = conversation.reconcileSession;
+    const [consent, setConsent] = useState(() => {
+        try { return sessionStorage.getItem('quantCompass.agent.codex.consent') === 'yes'; }
+        catch { return false; }
     });
-    const activeProvider = provider || 'gemini';
-    const conversation = activeProvider === 'openai' ? openai : gemini;
-    const config = status?.providers
-        ? status.providers[activeProvider]
-        : (activeProvider === 'openai' ? status : null);
-    const switchLocked = [openai, gemini].some(slot => slot.busy || slot.ids.pending || slot.deletePending);
-
-    function choose(next) {
-        if (!next || next === activeProvider || switchLocked) return;
-        setText('');
-        setSelection(next);
-        saveProvider(next);
+    function authorize(value) {
+        setConsent(value);
+        try { sessionStorage.setItem('quantCompass.agent.codex.consent', value ? 'yes' : 'no'); }
+        catch { /* Consent lasts only for this page. */ }
     }
 
     const baseContext = useMemo(() => buildAgentContext({ ...workbench, language }), [workbench, language]);
@@ -148,20 +146,22 @@ export default function AgentDrawer({
                 if (controller.signal.aborted) return;
                 if (typeof liveHeader === 'string') {
                     const live = new Set(liveHeader.split(',').map(item => item.trim()).filter(Boolean));
-                    reconcileOpenai(live.has('openai'));
-                    reconcileGemini(live.has('gemini'));
+                    reconcile(live.has('codex'));
                 }
+                if (result.pending_login && result.configured) setView('settings');
                 setStatus(result);
-                setSelection(previous => {
-                    if (previous) return previous;
-                    if (!result.providers) return 'openai';
-                    return result.default_provider || 'gemini';
-                });
             })
             .catch(() => { if (!controller.signal.aborted) setStatus({ error: true }); });
 
         function keyboard(event) {
-            if (event.key === 'Escape') { event.preventDefault(); close(); return; }
+            if (event.key === 'Escape') {
+                // A native picker handles Escape before the surrounding drawer.
+                if (event.target.tagName === 'OPTION' ||
+                    (event.target.tagName === 'SELECT' && window.CSS?.supports?.('selector(:open)') && event.target.matches(':open'))) return;
+                event.preventDefault();
+                close();
+                return;
+            }
             if (event.key !== 'Tab' || !dialog.current) return;
             const focusable = [...dialog.current.querySelectorAll('button:not(:disabled),input:not(:disabled),select,textarea,summary,[tabindex="0"]')]
                 .filter(element => element.tagName === 'SUMMARY'
@@ -181,10 +181,10 @@ export default function AgentDrawer({
             controller.abort();
             document.removeEventListener('keydown', keyboard);
         };
-    }, [open, attempt, close, reconcileOpenai, reconcileGemini]);
+    }, [open, attempt, close, reconcile]);
 
-    const enabled = Boolean(status?.enabled && config?.configured && activeProvider);
-    const readyToSend = enabled && !conversation.busy && !conversation.deletePending && !conversation.ids.pending && !conversation.lost;
+    const enabled = Boolean(status?.enabled && status?.configured && !login.waiting && login.phase !== 'starting');
+    const readyToSend = enabled && consent && !selection.invalid && !conversation.conflict && !conversation.busy && !conversation.deletePending && !conversation.ids.pending && !conversation.lost;
     const canSend = readyToSend && text.trim() && [...text.trim()].length <= 4000;
 
     const dispatchAction = useCallback((action) => {
@@ -201,12 +201,11 @@ export default function AgentDrawer({
             setDeferredTrigger(action);
             return;
         }
-        saveProvider(activeProvider);
-        conversation.send(action.prompt, scoped, true, {
+        conversation.send(action.prompt, scoped, consent, {
             kind: action.kind || 'insight',
             displayLabel: action.displayLabel || action.ctaLabel || action.label || null
         });
-    }, [activeProvider, baseContext, context, conversation, readyToSend]);
+    }, [baseContext, context, conversation, readyToSend, consent]);
 
     useEffect(() => {
         if (!deferredTrigger || !open || !status || status.error) return;
@@ -230,8 +229,7 @@ export default function AgentDrawer({
         if (event) event.preventDefault();
         if (!canSend) return;
         input.current?.focus();
-        saveProvider(activeProvider);
-        conversation.send(text, context, true);
+        conversation.send(text, context, consent);
         setText('');
     }
 
@@ -239,20 +237,6 @@ export default function AgentDrawer({
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             submit();
-        }
-    }
-
-    function handleSettingsSaved(updatedStatus, configuredTab) {
-        setStatus(updatedStatus);
-        const chosen = updatedStatus?.providers?.[configuredTab]?.configured
-            ? configuredTab
-            : (updatedStatus?.default_provider || configuredTab);
-        if (!switchLocked && chosen) {
-            setSelection(chosen);
-            saveProvider(chosen);
-        }
-        if (deferredTrigger && updatedStatus?.providers?.[chosen]?.configured) {
-            setView('chat');
         }
     }
 
@@ -264,7 +248,7 @@ export default function AgentDrawer({
     return <>
         <button type="button" className="agent-fab" ref={trigger} aria-label={label('open')}
             aria-controls="workbench-agent" aria-expanded={open} onClick={openDrawer}>
-            <Sparkles size={17} aria-hidden="true" />
+            <CodexMark />
             <span>{label('open')}</span>
             {signals.length > 0 && (
                 <span className="agent-fab-dot" aria-hidden="true">{signals.length}</span>
@@ -275,12 +259,12 @@ export default function AgentDrawer({
                 aria-labelledby="agent-title" ref={dialog}>
                 <header className="agent-head">
                     <div className="agent-head-brand">
-                        <span className="agent-head-mark" aria-hidden="true"><Sparkles size={16} /></span>
+                        <span className="agent-head-mark" aria-hidden="true"><CodexMark /></span>
                         <div className="agent-head-titles">
                             <h2 id="agent-title">{label('title')}</h2>
                             <span className={`agent-status-pill ${enabled ? 'is-online' : ''}`}>
                                 {enabled
-                                    ? `${activeProvider === 'gemini' ? 'Gemini' : 'OpenAI'}${config?.model ? ` · ${config.model}` : ''}`
+                                    ? 'Codex'
                                     : label('unconfiguredBadge')}
                             </span>
                         </div>
@@ -305,24 +289,10 @@ export default function AgentDrawer({
 
                 {view === 'settings' ? (
                     <div key="settings" className="agent-body agent-panel-stage">
-                        <AgentSettingsPanel
-                            status={status?.error ? null : status}
-                            initialProvider={activeProvider}
-                            switchLocked={switchLocked}
-                            onSaved={handleSettingsSaved}
-                        />
+                        <AgentSettingsPanel status={status} login={login} />
                     </div>
                 ) : <div key="chat" className="agent-panel-stage agent-chat-shell">
                     <div className="agent-context-bar">
-                        {status?.providers && (
-                            <label className="agent-context-pill">
-                                <span>{label('provider')}</span>
-                                <select value={activeProvider} disabled={switchLocked} onChange={event => choose(event.target.value)}>
-                                    <option value="gemini">Google Gemini</option>
-                                    <option value="openai">OpenAI / Compatible</option>
-                                </select>
-                            </label>
-                        )}
                         <label className="agent-context-pill">
                             <span>{label('topic')}</span>
                             <select value={scope} onChange={event => setScope(event.target.value)}>
@@ -330,6 +300,7 @@ export default function AgentDrawer({
                                 {stages.map(stage => <option key={stage} value={stage}>{label(stage)}</option>)}
                             </select>
                         </label>
+                        <span className="codex-access" title={label('readOnlyHint')}>{label('readOnly')}</span>
                     </div>
 
                     <div className="agent-body" ref={bodyRef}>
@@ -342,27 +313,17 @@ export default function AgentDrawer({
                                 </div>
                             </div>
                         ) : !status ? (
-                            <p className="agent-loading" role="status">{label('loading')}</p>
+                            <p className="agent-loading wait-indicator" role="status">{label('loading')}</p>
                         ) : !enabled && (
-                            <div className="agent-onboarding">
-                                <h3>{label('onboardingTitle')}</h3>
-                                {deferredTrigger && (
-                                    <p className="agent-pending-intent">
-                                        {label('pendingIntentHint').replace('{action}', deferredTrigger.displayLabel || label('cio_brief_btn'))}
-                                    </p>
-                                )}
-                                <p>{label('onboardingCopy')}</p>
-                                <button type="button" className="agent-send" onClick={() => setView('settings')}>
-                                    <Settings size={15} />{label('openSettings')}
-                                </button>
-                                <p className="agent-onboarding-footnote">{label('offline')}</p>
-                            </div>
+                            <AgentSettingsPanel status={status} login={login}
+                                pendingIntent={deferredTrigger && (deferredTrigger.displayLabel || label('cio_brief_btn'))} />
                         )}
 
                         {context.plan.status === 'stale' && <p className="agent-notice" role="status">{label('stale')}</p>}
 
                         {!hasTurns && (
                             <div className="agent-welcome">
+                                {enabled && <h3 className="codex-welcome">{label('codexWelcome')}</h3>}
                                 {canRunCioBrief && (
                                     <div className="agent-cio-box">
                                         <div className="agent-cio-copy">
@@ -432,8 +393,6 @@ export default function AgentDrawer({
                                 const stale = turn.hash && (context.plan.status !== 'current' || context.plan.decision_hash !== turn.hash || turn.planStatus === 'stale');
                                 const headingText = turn.displayLabel || turn.question;
                                 const allCards = Object.values(turn.cards);
-                                const simCards = allCards.filter(card => card.status === 'ok' && card.tool === 'simulate_what_if');
-                                const stepCards = allCards.filter(card => !(card.status === 'ok' && card.tool === 'simulate_what_if'));
                                 const hasReplyParts = Object.keys(turn.parts).length > 0;
                                 return (
                                     <article className={`agent-turn${turn.kind === 'cio_brief' ? ' is-brief' : ''}`} key={turn.id}>
@@ -443,12 +402,12 @@ export default function AgentDrawer({
                                             </div>
                                         )}
                                         <div className="agent-msg-assistant">
-                                            <span className="agent-avatar" aria-hidden="true"><Sparkles size={13} /></span>
+                                            <span className="agent-avatar" aria-hidden="true"><CodexMark /></span>
                                             <div className="agent-reply">
                                                 {stale && <p className="agent-notice">{label('old')}</p>}
-                                                <AgentToolSteps cards={stepCards} turnStatus={turn.status} />
-                                                {turn.status === 'running' && !hasReplyParts && stepCards.length === 0 && (
-                                                    <p className="agent-thinking">{label('thinking')}</p>
+                                                <AgentToolSteps cards={allCards} turnStatus={turn.status} />
+                                                {turn.status === 'running' && !hasReplyParts && allCards.length === 0 && (
+                                                    <p className="agent-thinking">{label(turn.model ? 'workingCodex' : 'startingCodex')}</p>
                                                 )}
                                                 <AgentBriefRenderer
                                                     turn={turn}
@@ -456,14 +415,14 @@ export default function AgentDrawer({
                                                     canFollowUp={readyToSend}
                                                     onFollowUp={dispatchAction}
                                                 />
-                                                {simCards.map(card => <AgentToolCard key={card.tool_id} card={card} />)}
                                                 {turn.error && (
                                                     <p className="agent-turn-error" role="alert">
                                                         {label(KNOWN_ERROR_LABELS.has(turn.error) ? turn.error : 'error')}
                                                         {turn.errorMessage && ` (${turn.errorMessage})`}
                                                     </p>
                                                 )}
-                                                <small className={`agent-turn-status is-${turn.status}`} role="status">{label(turn.status)}{turn.error && ' · ' + turn.error}</small>
+                                                <CodexTurnFooter turn={turn} label={label} canEdit={!text && !conversation.busy}
+                                                    onEdit={() => { setText(turn.question); input.current?.focus(); }} />
                                             </div>
                                         </div>
                                     </article>
@@ -506,7 +465,8 @@ export default function AgentDrawer({
                             </details>
                         )}
 
-                        {conversation.error && (
+                        {conversation.conflict && <p className="agent-notice" role="alert">{label('otherTab')}</p>}
+                        {conversation.error && !conversation.conflict && (
                             <p className="agent-notice is-danger" role="alert">
                                 {label(KNOWN_ERROR_LABELS.has(conversation.error)
                                     ? conversation.error : conversation.error === 'INVALID_STREAM' ? 'invalid' : conversation.error === 'BODY_TOO_LARGE' ? 'size' : 'error')} · {conversation.error}
@@ -528,31 +488,38 @@ export default function AgentDrawer({
                     </div>
 
                     <form className="agent-compose" onSubmit={submit}>
+                        {enabled && <label className="codex-consent">
+                            <input type="checkbox" checked={consent} onChange={event => authorize(event.target.checked)} />
+                            {label(consent ? 'consentShort' : 'consent')}
+                        </label>}
                         <div className="agent-composer-box">
                             <textarea ref={input} value={text} onChange={event => setText(event.target.value)}
                                 onKeyDown={handleTextareaKeyDown}
                                 rows={2} aria-label={label('input')} placeholder={label('input')} />
                             <div className="agent-actions">
-                                <button type="button" className="agent-ghost-btn"
+                                {enabled && status.models && <CodexModelPicker selection={selection}
+                                    disabled={conversation.busy || Boolean(conversation.ids.pending)}
+                                    onReload={() => setAttempt(n => n + 1)} />}
+                                <button type="button" className="agent-ghost-btn" title={label('clear')} aria-label={label('clear')}
+                                    aria-busy={conversation.deletePending && conversation.busy}
                                     disabled={(!conversation.ids.session && !hasTurns) || Boolean(conversation.ids.pending) || conversation.busy}
                                     onClick={conversation.clear}>
-                                    <Trash2 size={14} /><span>{label('clear')}</span>
+                                    <Trash2 size={14} aria-hidden="true" />
                                 </button>
-                                <span className="agent-compose-hint">{label('sendHint')}</span>
                                 {conversation.ids.pending && (
-                                    <button type="button" className="agent-stop-btn" disabled={conversation.stopping && conversation.busy}
+                                    <button type="button" className="agent-stop-btn" disabled={conversation.stopping && conversation.busy} aria-busy={conversation.stopping && conversation.busy}
                                         onClick={conversation.stop}>
                                         <Square size={12} /><span>{label(conversation.stopping ? 'cancelling' : 'stop')}</span>
                                     </button>
                                 )}
-                                <button type="submit" className="agent-send-circle" aria-label={label('send')} title={label('send')} disabled={!canSend}>
+                                <button type="submit" className="agent-send-circle" aria-label={label('send')} title={label('sendHint')} disabled={!canSend}>
                                     <ArrowUp size={16} aria-hidden="true" />
                                 </button>
                             </div>
                         </div>
                         <details className="agent-disclosure">
                             <summary>{label('retentionShort')} · {label('retentionDetail')}</summary>
-                            <p>{label('localRuntimeRetention')}</p>
+                            <p>{label('readOnlyHint')} {label('localRuntimeRetention')}</p>
                         </details>
                     </form>
                 </div>}

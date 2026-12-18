@@ -263,7 +263,8 @@ export default function HoldingsBudgetSection({
                                     <div className="settings-fields">
                                         <div className="form-group">
                                             <label className="form-label" htmlFor="available-cash">{t('available_cash')}</label>
-                                            <input id="available-cash" className="form-input" type="number" min="0" value={availableCash} onChange={e => { setAvailableCash(e.target.value); settings.setCarryConfirmed(false); }} />
+                                            <input id="available-cash" aria-describedby="available-cash-help" className="form-input" type="number" min="0" value={availableCash} onChange={e => { setAvailableCash(e.target.value); settings.setCarryConfirmed(false); }} />
+                                            <p id="available-cash-help" className="field-help">{t('available_cash_help')}</p>
                                         </div>
                                         <div className="form-group">
                                             <label className="form-label" htmlFor="pending-proceeds">{t('investment_pending')}</label>
@@ -492,6 +493,7 @@ export default function HoldingsBudgetSection({
                         type="button"
                         className="btn btn-primary btn-lg strategy-submit"
                         onClick={handleStrategySubmit}
+                        aria-busy={loading.recommendation}
                         disabled={loading.analysis || loading.recommendation}
                     >
                         {loading.recommendation ? t('analyzing') : t('monthly_generate_cta')}

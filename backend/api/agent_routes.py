@@ -9,19 +9,15 @@ from fastapi import APIRouter, Body, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
-from openai import APIError
-
-from agent.bridge import upstream_error
-from agent.config import provider_status
+from agent.codex_client import status as codex_status
+from agent.model_catalog import ModelCatalog
 from agent.service import AgentService, event_stream
-from agent.settings_store import update_settings
 from agent.turn import BridgeError
 from api.agent_models import (
     AgentError,
-    AgentSettingsUpdate,
     AgentStatus,
-    AgentTestRequest,
-    AgentTestResult,
+    LoginRequest,
+    LoginStatus,
     CancelRequest,
     CancelStatus,
     DeleteStatus,
@@ -45,7 +41,6 @@ HTTP_ERRORS = {
     "TURN_NOT_FOUND": 404,
     "TURN_ACTIVE": 409,
     "TURN_MISMATCH": 409,
-    "PROVIDER_MISMATCH": 409,
     "DUPLICATE_REQUEST": 409,
     "BODY_TOO_LARGE": 413,
     "UNSUPPORTED_MEDIA_TYPE": 415,
@@ -138,12 +133,8 @@ class LocalAgentRoute(APIRoute):
                 return await handler(request)
             except RequestValidationError as exc:
                 # Only schema-owned names may appear in errors (extra keys are untrusted).
-                fields = (
-                    set(SendMessage.model_fields)
-                    | set(RecoverMessage.model_fields)
-                    | set(AgentSettingsUpdate.model_fields)
-                    | set(AgentTestRequest.model_fields)
-                    | {"gemini", "openai", "api_key", "base_url", "body", "path"}
+                fields = set(SendMessage.model_fields) | set(
+                    RecoverMessage.model_fields
                 )
                 locations = [
                     ".".join(str(k) for k in error["loc"] if k in fields)
@@ -157,8 +148,6 @@ class LocalAgentRoute(APIRoute):
                 )
             except BridgeError as exc:
                 return failure(exc)
-            except (APIError, TimeoutError) as exc:
-                return failure(upstream_error(exc))
 
         return run
 
@@ -215,53 +204,55 @@ async def status(request: Request, response: Response):
             samesite="strict",
             path="/api/agent",
         )
-    live_providers = (
-        [
-            provider
-            for provider in ("openai", "gemini")
-            if (identity, provider) in SERVICE.by_owner
-        ]
-        if identity
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Agent-Live-Providers"] = (
+        "codex" if identity in SERVICE.by_owner else ""
+    )
+    info = codex_status()
+    catalog = SERVICE.catalog
+    models = (
+        await catalog.load()
+        if info["configured"] and SERVICE.login.state not in {"starting", "waiting"}
         else []
     )
+    return AgentStatus(
+        **info, models=models, pending_login=SERVICE.login.pending(identity)
+    )
+
+
+def login_owner(request, response):
     response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Agent-Live-Providers"] = ",".join(live_providers)
-    return AgentStatus(**provider_status())
+    identity = owner(request)
+    if (
+        not identity
+        or request.url.hostname not in {"127.0.0.1", "localhost"}
+        or request.client is None
+        or request.client.host not in {"127.0.0.1", "::1"}
+    ):
+        raise BridgeError("ORIGIN_FORBIDDEN", "Use the local workbench.")
+    return identity
 
 
-@router.put("/settings", response_model=AgentStatus)
-async def save_agent_settings(
-    payload: AgentSettingsUpdate, request: Request, response: Response
-):
-    if not owner(request):
-        response.set_cookie(
-            COOKIE,
-            SERVICE.issue_owner(),
-            httponly=True,
-            samesite="strict",
-            path="/api/agent",
-        )
-    SERVICE.ensure_idle()
-    update_settings(payload.model_dump(exclude_none=True))
-    await SERVICE.reset_bridges()
-    response.headers["Cache-Control"] = "no-store"
-    return AgentStatus(**provider_status())
+@router.post("/login", response_model=LoginStatus)
+async def login(payload: LoginRequest, request: Request, response: Response):
+    identity = login_owner(request, response)
+    if SERVICE.by_owner:
+        raise BridgeError("TURN_ACTIVE", "Clear conversations before signing in again.")
+    SERVICE.catalog = ModelCatalog()
+    return await SERVICE.login.start(identity)
 
 
-@router.post("/test", response_model=AgentTestResult)
-async def test_agent_connection(
-    payload: AgentTestRequest, request: Request, response: Response
-):
-    if not owner(request):
-        response.set_cookie(
-            COOKIE,
-            SERVICE.issue_owner(),
-            httponly=True,
-            samesite="strict",
-            path="/api/agent",
-        )
-    response.headers["Cache-Control"] = "no-store"
-    return AgentTestResult(**(await SERVICE.test_connection(payload.provider)))
+@router.get("/login/{identifier}", response_model=LoginStatus)
+async def login_status(identifier: UUID, request: Request, response: Response):
+    return SERVICE.login.check(login_owner(request, response), identifier)
+
+
+@router.delete("/login/{identifier}", response_model=LoginStatus)
+async def cancel_login(identifier: UUID, request: Request, response: Response):
+    identity = login_owner(request, response)
+    SERVICE.login.check(identity, identifier)
+    await SERVICE.login.close()
+    return SERVICE.login.check(identity, identifier)
 
 
 @router.post(
@@ -282,7 +273,7 @@ async def chat(
         session, turn = SERVICE.send(identity, payload)
     else:
         session = SERVICE.session(identity, payload.session_id)
-        turn = SERVICE.get_bridge(session.provider).recover(session, payload.request_id)
+        turn = SERVICE.recover(session, payload.request_id)
     return StreamingResponse(
         event_stream(session, turn, payload.mode),
         media_type="text/event-stream",
@@ -299,9 +290,7 @@ async def cancel(
     session_id: UUID, payload: CancelRequest, request: Request, response: Response
 ):
     session = SERVICE.session(owner(request), session_id)
-    state = await SERVICE.get_bridge(session.provider).cancel(
-        session, payload.request_id
-    )
+    state = await SERVICE.cancel(session, payload.request_id)
     response.status_code = 202 if state == "cancelling" else 200
     return CancelStatus(
         session_id=session_id, request_id=payload.request_id, status=state
@@ -312,6 +301,5 @@ async def cancel(
 async def delete(session_id: UUID, request: Request):
     identity = owner(request)
     session = SERVICE.session(identity, session_id)
-    await SERVICE.get_bridge(session.provider).delete(session)
-    SERVICE.forget(identity, session)
+    await SERVICE.delete(identity, session)
     return DeleteStatus(session_id=session_id, deleted=True)

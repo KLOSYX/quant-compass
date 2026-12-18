@@ -50,7 +50,7 @@ function ValueInvesting() {
                             />
                         </div>
                         <div className="form-group">
-                            <button className="btn btn-primary w-full" onClick={handleScreen} disabled={loading}>
+                            <button className="btn btn-primary w-full" onClick={handleScreen} disabled={loading} aria-busy={loading}>
                                 {loading ? t('screening') : t('start_screen_btn')}
                             </button>
                         </div>

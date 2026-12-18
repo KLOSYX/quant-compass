@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 from api import routes
 from core.audit_store import AuditStore
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 from main import app
 
@@ -263,8 +263,8 @@ def test_fund_names_response_drift_fails_contract(
     path = "/api/fund_names"
     route = next(
         route
-        for route in app.routes
-        if isinstance(route, APIRoute)
+        for route in iter_route_contexts(app.routes)
+        if isinstance(route.original_route, APIRoute)
         and route.path == path
         and "POST" in route.methods
     )
@@ -303,8 +303,8 @@ def test_agent_openapi_surface_and_discriminated_stream():
     }
     assert agent == {
         "/api/agent/status": {"get"},
-        "/api/agent/settings": {"put"},
-        "/api/agent/test": {"post"},
+        "/api/agent/login": {"post"},
+        "/api/agent/login/{identifier}": {"get", "delete"},
         "/api/agent/chat": {"post"},
         "/api/agent/sessions/{session_id}/cancel": {"post"},
         "/api/agent/sessions/{session_id}": {"delete"},

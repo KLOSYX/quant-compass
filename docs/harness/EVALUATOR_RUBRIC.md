@@ -75,3 +75,15 @@
 - 半分费用、负相关极小点、同组共享上限、零持仓退出不冻结其他合资格替代。覆盖 `test_rebalance_rounding.py`、`test_batch2_audit_regressions.py`。浏览器 E4/E5 验证中英文导出没有条件买单、刷新不恢复授权。
 - 未确认结转不应被更高优先级状态遮蔽，旧未分类待收按 Q，未成交挂单不永久冻结模拟账户。覆盖 `test_legacy_shadow_pending_is_repair_and_raw_is_immutable`、`test_unconfirmed_carry_warning_independent_of_sell_priority`、`test_simulation_pending_order_expires_without_fill_and_invalid_carry_is_rejected`。
 - 回测专用的次期授权开关不能进入本期推荐请求。浏览器曾返回 422，见 `PortfolioOptimizer.regression.test.js` 和 E5。改变开关只作废回测结果。
+
+### 工作台会话冲突
+
+同源标签页共享 owner cookie，独立的 sessionStorage 可能没有会话指针。明确拒绝的请求必须退出 pending，且新标签不能静默继承其他标签的模型上下文。反例为已有会话时新标签首次发送收到 TURN_ACTIVE，清空未触达后端后会反复失败，或容量拒绝被误作待恢复请求。证据见 AgentDrawer.test.js 的 orphan session 与 capacity 场景。
+
+授权进度应绑定工作台抽屉，切换设置与聊天不能丢失取消入口或重复开启登录。反例是两个视图各自持有挂载时的授权状态，切换时丢失轮询。见 AgentDrawer.test.js 的 switching panels 场景。
+
+工具运行状态不能晚于所属轮次结束。反例为收到试算 tool_start 后直接取消或失败，未收到 tool_result 导致摘要和子项持续旋转。见 AgentDrawer.test.js 的 unfinished simulation 场景。
+
+本月明确授权的存量现金在同源、同月重开时必须原额进入请求，清空和跨月不得沿用。反例为填写 80000 后重新挂载，请求值变为 0。见 monthlyCash.test.js 与 test_monthly_cash_survives_reload。
+
+长期目标卡片的使用中状态、预览与撤销必须一致识别方案更新。反例为已确认 80% 增长方案，重算后权重相同但历史区间或年化复利变化，旧版仍禁用选用按钮。见 TargetReselection.test.js 的区间、统计与权重对照场景。

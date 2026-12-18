@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, Calendar, ChevronDown, FolderPlus, Plus, SlidersHorizontal, X } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
 import { ASSET_CATEGORY_OPTIONS, getISODate } from '../portfolioViewUtils';
+import HistoryReview from './HistoryReview';
 import HistoryProxyBatchCard from './HistoryProxyBatchCard';
 
 const PRESETS = [
@@ -27,7 +28,7 @@ function dateRange(years) {
 }
 
 function FundCard({
-    code, fundCodes, fundNames, category, substitutes, fees, feeHandlers, limits,
+    code, fundCodes, fundNames, lookingUp, category, substitutes, fees, feeHandlers, limits,
     onCategoryChange, onSubstituteChange, onLimitChange, onRemove, historyProxy, onRemoveHistoryProxy
 }) {
     const { t } = useLanguage();
@@ -44,7 +45,9 @@ function FundCard({
             <div className="fund-card-main">
                 <div className="fund-card-identity">
                     <div className="fund-card-name-row">
-                        <strong title={fundName || code}>{fundName || t('fund_name_loading')}</strong>
+                        <strong title={fundName || code} className={lookingUp ? 'wait-indicator' : undefined}>
+                            {fundName || (lookingUp ? t('fund_name_loading') : code)}
+                        </strong>
                         <span className="asset-code">{code}</span>
                     </div>
                     <div className="fund-card-pills">
@@ -156,7 +159,7 @@ function FundCard({
 }
 
 export default function AssetSetupSection({
-    fundCodes, fundNames, fundAssetCategories, fundSubstituteFor, fundInvestmentLimits,
+    fundCodes, fundNames, pendingNames, fundAssetCategories, fundSubstituteFor, fundInvestmentLimits,
     fundFees, fundBuyFees, fundSellFees, startDate, endDate, onDateChange, onAdd, onRemove,
     onCategoryChange, onSubstituteChange, onBuyFeeChange, onSellFeeChange, onFeeChange,
     onLimitChange, onSubmit, onGoToStep2, loading, fundHistoryProxies = {}, onRemoveHistoryProxy,
@@ -209,6 +212,7 @@ export default function AssetSetupSection({
                                         code={code}
                                         fundCodes={fundCodes}
                                         fundNames={fundNames}
+                                        lookingUp={pendingNames?.includes(code)}
                                         category={ASSET_CATEGORY_OPTIONS.includes(fundAssetCategories[code]) ? fundAssetCategories[code] : 'other'}
                                         substitutes={fundSubstituteFor}
                                         limits={fundInvestmentLimits[code]}
@@ -273,6 +277,9 @@ export default function AssetSetupSection({
                             </div>
                         </details>
 
+                        {pendingHistoryCheck && <HistoryReview check={pendingHistoryCheck}
+                            startDate={startDate} endDate={endDate} fundNames={fundNames}
+                            substitutes={fundSubstituteFor} onContinue={onSkipHistoryProxyPrecheck} />}
                         {pendingHistoryCheck?.funds?.length > 0 && (
                             <HistoryProxyBatchCard
                                 funds={pendingHistoryCheck.funds}
@@ -290,8 +297,8 @@ export default function AssetSetupSection({
                                     {t('goal_next_existing_cta')}
                                 </button>
                             ) : <span />}
-                            <button type="submit" className="btn btn-primary btn-lg analyze-button" disabled={loading || fundCodes.length === 0}>
-                                {loading ? t('analyzing') : t('goal_next_analyze_cta')}
+                            <button type="submit" className={pendingHistoryCheck ? "text-link-btn" : "btn btn-primary btn-lg analyze-button"} aria-busy={loading} disabled={loading || fundCodes.length === 0}>
+                                {t(loading ? 'review_checking' : pendingHistoryCheck ? 'review_retry' : 'goal_next_analyze_cta')}
                                 <ArrowRight size={17} aria-hidden="true" />
                             </button>
                         </div>

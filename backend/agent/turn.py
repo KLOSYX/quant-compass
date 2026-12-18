@@ -26,6 +26,8 @@ class BridgeError(RuntimeError):
 class ManagedTurn:
     request_id: UUID
     context: WorkbenchContext
+    model: str | None = None
+    effort: str | None = None
     deadline: float = 0.0
     cancel_requested: bool = False
     status: str = "starting"
@@ -74,15 +76,13 @@ class ManagedTurn:
 
 @dataclass
 class ManagedSession:
-    provider: str = "openai"
-    remote_id: str = field(default="", repr=False)
-    delete_attempted: bool = False
+    provider: str = "codex"
+    client: Any = field(default=None, repr=False)
+    idle_timer: Any = field(default=None, repr=False)
     deleting: bool = False
     session_id: UUID = field(default_factory=uuid4)
-    history: list[dict[str, Any]] = field(default_factory=list, repr=False)
     active: ManagedTurn | None = field(default=None, repr=False)
     turns: dict[UUID, ManagedTurn] = field(default_factory=dict, repr=False)
-    control: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def reserve(self, request_id: UUID, context: WorkbenchContext) -> ManagedTurn:
         if self.deleting:

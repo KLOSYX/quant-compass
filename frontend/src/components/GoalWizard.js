@@ -132,6 +132,7 @@ export default function GoalWizard({
                         pendingHistoryCheck={pendingHistoryCheck}
                         onApplyHistoryProxiesBatch={onApplyHistoryProxiesBatch}
                         onSkipHistoryProxyPrecheck={onSkipHistoryProxyPrecheck}
+                        pendingNames={loading.names}
                         loading={loading.analysis}
                     />
                 ) : (

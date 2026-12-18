@@ -152,7 +152,7 @@ def test_regular_fund_keeps_using_open_fund_nav():
         patch(
             "core.data.ak.fund_open_fund_info_em", return_value=history
         ) as open_fetch,
-        patch("core.data.ak.fund_money_fund_info_em") as money_fetch,
+        patch("core.data._fetch_money_fund_history") as money_fetch,
     ):
         nav, names, _ = data_module.get_fund_data(
             ["000001"], date(2024, 1, 1), date(2024, 2, 29), None

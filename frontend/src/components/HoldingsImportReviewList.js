@@ -12,7 +12,7 @@ function CandidatePicker({ item, onPickCode, t }) {
 
     const runSearch = async () => {
         const trimmed = query.trim();
-        if (!trimmed) return;
+        if (searching || !trimmed) return;
         setSearching(true);
         setSearchError(false);
         try {
@@ -59,7 +59,7 @@ function CandidatePicker({ item, onPickCode, t }) {
                     placeholder={t('import_search_placeholder')}
                     aria-label={`${t('import_search_placeholder')} ${item.raw_name}`}
                 />
-                <button type="button" className="btn btn-secondary" disabled={searching || !query.trim()} onClick={runSearch}>
+                <button type="button" className="btn btn-secondary" aria-busy={searching} disabled={searching || !query.trim()} onClick={runSearch}>
                     <Search size={14} aria-hidden="true" />
                     <span>{t('import_search_btn')}</span>
                 </button>

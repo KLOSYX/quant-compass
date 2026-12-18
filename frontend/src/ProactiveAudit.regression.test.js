@@ -1,5 +1,4 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
     buildExecutionPayload,
     getStoredBool,
@@ -7,8 +6,6 @@ import {
     removeFundFromMaps
 } from './hooks/workbenchHelpers';
 import { buildAgentContext } from './components/agent/AgentContextBuilder';
-import AgentSettingsPanel from './components/agent/AgentSettingsPanel';
-import { LanguageProvider } from './LanguageContext';
 
 beforeEach(() => {
     localStorage.clear();
@@ -125,57 +122,4 @@ test('buildAgentContext drops incompatible confirmed target, sanitizes substitut
     expect(ctx.backtest.status).toBe('current');
     expect(ctx.backtest.start_date).toBe('2023-01-31');
     expect(ctx.backtest.end_date).toBe('2025-12-31');
-});
-
-test('AgentSettingsPanel saves preset model before testing when env key has no configured model', async () => {
-    const envOnlyStatus = {
-        enabled: true,
-        default_provider: null,
-        providers: {
-            gemini: {
-                configured: false,
-                model: null,
-                default_model: 'gemini-2.5-flash',
-                key_source: 'env',
-                api_key_masked: 'AIza••••1234',
-                base_url: null,
-                use_system_proxy: false
-            },
-            openai: {
-                configured: false,
-                model: null,
-                default_model: 'gpt-4.1-mini',
-                key_source: 'none',
-                base_url: null,
-                use_system_proxy: false
-            }
-        }
-    };
-    const savedStatus = {
-        ...envOnlyStatus,
-        default_provider: 'gemini',
-        providers: {
-            ...envOnlyStatus.providers,
-            gemini: { ...envOnlyStatus.providers.gemini, configured: true, model: 'gemini-2.5-flash' }
-        }
-    };
-    global.fetch = jest.fn()
-        .mockResolvedValueOnce({ ok: true, json: async () => savedStatus })
-        .mockResolvedValueOnce({
-            ok: true,
-            json: async () => ({ ok: true, provider: 'gemini', model: 'gemini-2.5-flash', latency_ms: 35, detail: 'ok' })
-        });
-
-    render(
-        <LanguageProvider>
-            <AgentSettingsPanel status={envOnlyStatus} initialProvider="gemini" switchLocked={false} />
-        </LanguageProvider>
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: /Test connection/i }));
-    await waitFor(() => expect(screen.getByText(/Connected · gemini-2\.5-flash/)).toBeVisible());
-    expect(global.fetch).toHaveBeenCalledTimes(2);
-    expect(global.fetch.mock.calls[0][0]).toBe('/api/agent/settings');
-    expect(global.fetch.mock.calls[0][1].method).toBe('PUT');
-    expect(global.fetch.mock.calls[1][0]).toBe('/api/agent/test');
 });

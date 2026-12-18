@@ -1,7 +1,6 @@
 """Layer C acceptance through the production React bundle and real HTTP routes."""
 
 import re
-import json
 import asyncio
 from threading import Event
 from uuid import uuid4
@@ -17,64 +16,57 @@ from server_fixture import FUND_NAMES, HISTORY_END, ROOT
 FUND_CATEGORIES = dict(zip(FUND_NAMES, ("equity", "bond", "money_market")))
 
 
+async def offline_models(self):
+    self.rows = [
+        dict(
+            model="fixture-alpha",
+            label="Alpha with a deliberately long model name for narrow screens",
+            efforts=["low", "medium"],
+            default_effort="low",
+            is_default=True,
+        ),
+        dict(
+            model="fixture-beta",
+            label="Beta",
+            efforts=["medium", "high"],
+            default_effort="medium",
+            is_default=False,
+        ),
+    ]
+    return self.rows
+
+
 @pytest.mark.parametrize("language", ["zh", "en"])
-def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
+def test_codex_drawer(page, server_url, monkeypatch, language):
     """Production drawer, same-origin HTTP, and local Agent runtime with synthetic adapter."""
     from agent import service
-    from agent.model_adapters import StepOutcome
     from api import agent_routes
 
     seen_messages = []
     release = Event()
     server_loop = None
 
-    class SyntheticAdapter:
-        def __init__(self, provider):
-            self.provider = provider
+    async def synthetic(self, turn, message):
+        nonlocal server_loop
+        server_loop = asyncio.get_running_loop()
+        assert "synthetic question" in message
+        assert (turn.model, turn.effort) == ("fixture-beta", "high")
+        seen_messages.append("codex")
+        if language == "en":
+            assert await asyncio.to_thread(release.wait, 30)
+        turn.publish_text(0, 0, "Synthetic Codex reply", replace=False)
 
-        async def close(self):
-            return None
+    monkeypatch.setattr(service.CodexClient, "run", synthetic)
 
-        async def stream_step(self, history, *, instructions, tools, on_text):
-            nonlocal server_loop
-            server_loop = asyncio.get_running_loop()
-            assert "synthetic question" in history[-1]["content"]
-            seen_messages.append(self.provider)
-            if language == "en":
-                assert await asyncio.to_thread(release.wait, 30)
-            on_text("Synthetic Google reply")
-            return StepOutcome(
-                text="Synthetic Google reply",
-                tool_calls=[],
-                assistant_record={
-                    "role": "assistant",
-                    "content": "Synthetic Google reply",
-                    "tool_calls": [],
-                },
-            )
+    def ready():
+        return dict(enabled=True, configured=True)
 
-    monkeypatch.setattr(
-        service.GeminiGenerateAdapter,
-        "from_config",
-        classmethod(lambda cls, config, **kw: SyntheticAdapter("gemini")),
-    )
-    monkeypatch.setattr(
-        service.OpenAIChatAdapter,
-        "from_config",
-        classmethod(lambda cls, config, **kw: SyntheticAdapter("openai")),
-    )
-    # Each test deployment has its own in-memory bindings and synthetic credentials.
+    monkeypatch.setattr(service, "status", ready)
+    monkeypatch.setattr(agent_routes.ModelCatalog, "load", offline_models)
+    monkeypatch.setattr(agent_routes, "codex_status", ready)
     isolated = service.AgentService()
     monkeypatch.setattr(agent_routes, "SERVICE", isolated)
     monkeypatch.setattr(agent_routes, "LOCAL_ORIGINS", [server_url])
-    for key in (
-        "GEMINI_API_KEY",
-        "QUANT_COMPASS_GEMINI_MODEL",
-        "OPENAI_API_KEY",
-        "QUANT_COMPASS_AGENT_MODEL",
-    ):
-        monkeypatch.setenv(key, "synthetic")
-    monkeypatch.setenv("QUANT_COMPASS_AGENT_DEFAULT_PROVIDER", "gemini")
     page.set_viewport_size({"width": 420, "height": 800})
     page.add_init_script(f"localStorage.setItem('appLanguage', '{language}')")
     page.goto("/")
@@ -85,24 +77,39 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
     page.locator("#fundCodeInput").fill("900001")
     page.locator(".agent-fab").click()
     dialog = page.get_by_role("dialog")
-    expect(dialog.locator(".agent-compose input[type='checkbox']")).to_have_count(0)
-    provider = dialog.get_by_role("combobox").first
-    expect(provider).to_have_value("gemini")
+    dialog.get_by_role("checkbox").check()
+    picker = dialog.locator(".codex-model-picker select")
+    send = dialog.locator("button[type=submit]")
+    page.set_viewport_size({"width": 320, "height": 800})
+    for control in (picker.first, picker.last):
+        expect(control).to_be_visible()
+        assert abs(control.bounding_box()["y"] - send.bounding_box()["y"]) < 8
+    page.set_viewport_size({"width": 420, "height": 800})
+    for menu in (
+        dialog.locator(".agent-context-pill select"),
+        picker.first,
+        picker.last,
+    ):
+        menu.click()
+        page.keyboard.press("Escape")
+        expect(dialog).to_be_visible()
+    picker.first.select_option("fixture-beta")
+    expect(picker.last).to_have_value("medium")
+    picker.last.select_option("high")
+    assert dialog.evaluate("el=>el.scrollWidth<=el.clientWidth")
     dialog.get_by_role("textbox").fill("synthetic question")
     with page.expect_request(lambda req: req.url.endswith("/api/agent/chat")) as posted:
         dialog.locator("button[type=submit]").click()
     if language == "en":
         page.wait_for_function(
-            "() => !!sessionStorage.getItem('quantCompass.agent.gemini.session')"
+            "() => !!sessionStorage.getItem('quantCompass.agent.codex.session')"
         )
-        expect(provider).to_be_disabled()
         other = page.context.new_page()
         try:
             other.goto(server_url)
             other.locator(".agent-fab").click()
             second = {
                 **posted.value.post_data_json,
-                "provider": "openai",
                 "request_id": str(uuid4()),
             }
             rejected = other.request.post(server_url + "/api/agent/chat", data=second)
@@ -127,23 +134,19 @@ def test_cloud_provider_drawer(page, server_url, monkeypatch, language):
         finally:
             release.set()
             other.close()
-    expect(dialog.get_by_text("Synthetic Google reply")).to_be_visible()
-    provider.select_option("openai")
-    expect(dialog.get_by_text("Synthetic Google reply")).to_have_count(0)
-    provider.select_option("gemini")
-    expect(dialog.get_by_text("Synthetic Google reply")).to_be_visible()
+    expect(dialog.get_by_text("Synthetic Codex reply")).to_be_visible()
     dialog.get_by_role(
         "button", name="清空对话" if language == "zh" else "Clear conversation"
     ).click()
-    expect(dialog.get_by_text("Synthetic Google reply")).to_have_count(0)
+    expect(dialog.get_by_text("Synthetic Codex reply")).to_have_count(0)
     page.keyboard.press("Escape")
     expect(page.locator(".agent-fab")).to_be_focused()
     expect(page.locator("#fundCodeInput")).to_have_value("900001")
-    assert seen_messages == ["gemini"]
+    assert seen_messages == ["codex"]
     asyncio.run_coroutine_threadsafe(isolated.close(), server_loop).result(timeout=10)
 
 
-ANALYZE_BUTTON = "下一步：测算并挑选方案"
+ANALYZE_BUTTON = "下一步：核对历史数据"
 RECOMMEND_BUTTON = "生成本月操作清单"
 FEE_LABELS = {
     "zh": r"(?:预计交易费用|总交易费用|交易总费用|交易费用合计|总费用|交易费用|交易费)",
@@ -220,9 +223,14 @@ def analyze(page, start="2020-01-01"):
     dates = date_drawer.locator('input[type="date"]')
     dates.nth(0).fill(start)
     dates.nth(1).fill(HISTORY_END)
-    _, analysis = post_from_ui(
-        page, "analyze", page.get_by_role("button", name=ANALYZE_BUTTON)
+    _, check = post_from_ui(
+        page, "check_history", page.get_by_role("button", name=ANALYZE_BUTTON)
     )
+    window = check["history_window"]
+    review = page.get_by_role("region", name="测算前核对历史数据")
+    expect(review).to_contain_text(window["actual_start_date"])
+    expect(review).to_contain_text(f"{window['common_months']} 个月")
+    _, analysis = post_from_ui(page, "analyze", page.get_by_test_id("confirm-history"))
     expect(page.locator("#step-frontier")).to_be_visible()
     assert len(analysis["efficient_frontier"]) > 1
     return analysis
@@ -405,6 +413,58 @@ def test_e2_purchase_limits_and_cash_reserve_shortfall(page):
     expect(plan_cells(page, "现金").last).to_contain_text("重新计算")
     check_projected_cash(page, result)
     assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+
+
+def test_reselect_growth_after_history_change(page):
+    start_and_confirm(page)
+    card = page.get_by_test_id("goal-card-path_growth")
+    select = card.get_by_role("button", name="预览并选用此方案")
+    confirm = page.get_by_role("button", name="确认切换目标")
+    select.click()
+    confirm.click()
+
+    def saved():
+        return page.evaluate("JSON.parse(localStorage.getItem('confirmedTarget'))")
+
+    original = saved()
+    updated = analyze(page, start="2023-01-01")["target_candidates"]["candidates"][
+        "path_growth"
+    ]
+    assert original["weights"] == updated["weights"]
+    assert original["window_start"] != updated["window_start"]
+    select.click()
+    expect(page.locator(".target-change-preview")).to_contain_text(
+        updated["window_start"]
+    )
+    assert saved() == original
+    confirm.click()
+    assert saved()["window_start"] == updated["window_start"]
+    expect(card.get_by_role("button", name="当前正在使用")).to_be_disabled()
+    page.get_by_role("button", name="撤销最近一次目标切换").click()
+    confirm.click()
+    assert saved()["risk_audit"] == original["risk_audit"]
+    assert saved()["window_start"] == original["window_start"]
+
+
+def test_monthly_cash_survives_reload(page):
+    start_and_confirm(page)
+    open_monthly_step1(page)
+    page.locator("#workbench-current-cash").fill("100000")
+    toggle = page.locator('[aria-controls="advanced-settings"]')
+    toggle.click()
+    amount = page.locator("#available-cash")
+    amount.fill("80000")
+    page.reload()
+    open_monthly_step1(page)
+    toggle.click()
+    expect(amount).to_have_value("80000")
+    expect(
+        page.get_by_role("checkbox", name=re.compile("已核对本期结转"))
+    ).not_to_be_checked()
+    fill_account(page, {}, cash=100000, contribution=1000)
+    submitted, _ = recommend(page)
+    assert submitted["available_existing_cash"] == 80000
+    assert submitted["current_cash"] == 100000
 
 
 def test_e3_reanalysis_and_reload_preserve_confirmed_target(page):
@@ -663,7 +723,7 @@ def test_agent_drawer_global_access_stale_plan_and_keyboard(page):
     expect(page.get_by_text("This plan is stale.", exact=False)).to_be_visible()
     expect(page.get_by_role("button", name="Close assistant")).to_be_focused()
 
-    # Verify warm-white theme, wide toggle, and local Gemini-default settings save + clear roundtrip.
+    # Verify warm-white theme, wide toggle, and Codex setup instructions.
     agent_dialog = page.locator("#workbench-agent")
     bg = agent_dialog.evaluate("el => getComputedStyle(el).backgroundColor")
     assert bg == "rgb(247, 246, 242)"
@@ -674,12 +734,7 @@ def test_agent_drawer_global_access_stale_plan_and_keyboard(page):
     assert drawer_box_wide > drawer_box_std + 100
     agent_dialog.get_by_role("button", name="Standard view").click()
     agent_dialog.get_by_role("button", name="Settings", exact=True).click()
-    agent_dialog.locator("#agent-api-key").fill("AIzaSyntheticE2EKey9999")
-    agent_dialog.get_by_role("button", name="Save settings").click()
-    expect(agent_dialog.get_by_text("AIza••••9999")).to_be_visible()
-    agent_dialog.get_by_role("button", name="Clear saved key").click()
-    agent_dialog.get_by_role("button", name="Save settings").click()
-    expect(agent_dialog.get_by_text("Source: not set")).to_be_visible()
+    expect(agent_dialog.get_by_text("Set up local Codex")).to_be_visible()
     assert_no_i18n_keys(agent_dialog.inner_text())
     page.keyboard.press("Escape")
 
@@ -929,74 +984,36 @@ def test_e8_smart_holdings_import_and_one_click_cio_brief(
 ):
     """E8: Smart CSV holdings import with secondary confirmation + one-click 4-part CIO brief."""
     from agent import service
-    from agent.model_adapters import StepOutcome, ToolAction
     from api import agent_routes
 
     server_loop = None
 
-    class BriefAdapter:
-        provider = "gemini"
+    async def brief_turn(self, turn, message):
+        nonlocal server_loop
+        server_loop = asyncio.get_running_loop()
+        self.mcp.turn = turn
+        await self.mcp.call(
+            "get_portfolio_diagnostics", {"include_previous_comparison": True}
+        )
+        brief = (
+            "① 本月为何这样买/卖：优先用本月新增资金补齐低配基金，控制交易成本。\n"
+            "② 相比上月配置漂移变化：本次为首次审计记录，暂无上月基线可供对比。\n"
+            "③ 滞留 Cash 与复查条件：剩余现金严格留存用于应急底线保护，下月定投日前复查。\n"
+            "④ 当前组合最大的 1 个隐性风险点：权益类标的集中度偏高（历史风险仅为估计）。"
+        )
+        turn.publish_text(0, 0, brief, replace=False)
 
-        def __init__(self):
-            self.step = 0
+    monkeypatch.setattr(service.CodexClient, "run", brief_turn)
 
-        async def close(self):
-            return None
+    def ready():
+        return dict(enabled=True, configured=True)
 
-        async def stream_step(self, history, *, instructions, tools, on_text):
-            nonlocal server_loop
-            server_loop = asyncio.get_running_loop()
-            self.step += 1
-            if self.step == 1:
-                call = ToolAction(
-                    call_id="diag1",
-                    name="get_portfolio_diagnostics",
-                    arguments={"include_previous_comparison": True},
-                )
-                return StepOutcome(
-                    tool_calls=[call],
-                    assistant_record={
-                        "role": "assistant",
-                        "content": "",
-                        "tool_calls": [
-                            {
-                                "call_id": call.call_id,
-                                "name": call.name,
-                                "arguments": call.arguments,
-                                "raw_arguments": json.dumps(call.arguments),
-                            }
-                        ],
-                    },
-                )
-            brief = (
-                "① 本月为何这样买/卖：优先用本月新增资金补齐低配基金，控制交易成本。\n"
-                "② 相比上月配置漂移变化：本次为首次审计记录，暂无上月基线可供对比。\n"
-                "③ 滞留 Cash 与复查条件：剩余现金严格留存用于应急底线保护，下月定投日前复查。\n"
-                "④ 当前组合最大的 1 个隐性风险点：权益类标的集中度偏高（历史风险仅为估计）。"
-            )
-            on_text(brief)
-            return StepOutcome(
-                text=brief,
-                tool_calls=[],
-                assistant_record={
-                    "role": "assistant",
-                    "content": brief,
-                    "tool_calls": [],
-                },
-            )
-
-    monkeypatch.setattr(
-        service.GeminiGenerateAdapter,
-        "from_config",
-        classmethod(lambda cls, config, **kw: BriefAdapter()),
-    )
+    monkeypatch.setattr(service, "status", ready)
+    monkeypatch.setattr(agent_routes.ModelCatalog, "load", offline_models)
+    monkeypatch.setattr(agent_routes, "codex_status", ready)
     isolated = service.AgentService()
     monkeypatch.setattr(agent_routes, "SERVICE", isolated)
     monkeypatch.setattr(agent_routes, "LOCAL_ORIGINS", [server_url])
-    monkeypatch.setenv("GEMINI_API_KEY", "synthetic")
-    monkeypatch.setenv("QUANT_COMPASS_GEMINI_MODEL", "synthetic")
-    monkeypatch.setenv("QUANT_COMPASS_AGENT_DEFAULT_PROVIDER", "gemini")
-
     _, weights = start_and_confirm(page)
     open_monthly_step1(page)
     page.locator("#workbench-monthly-budget").fill("2000")
@@ -1036,6 +1053,7 @@ def test_e8_smart_holdings_import_and_one_click_cio_brief(
     page.get_by_role("button", name="一键生成本月 CIO 复盘简报").click()
     drawer = page.locator("#workbench-agent")
     expect(drawer).to_be_visible()
+    drawer.get_by_role("checkbox").check()
     expect(drawer.locator(".ic-brief-card")).to_have_count(4, timeout=15_000)
     expect(drawer.get_by_text("本月为何这样买/卖")).to_be_visible()
     expect(drawer.get_by_text("相比上月配置漂移变化")).to_be_visible()
@@ -1049,3 +1067,63 @@ def test_e8_smart_holdings_import_and_one_click_cio_brief(
     )
     assert overflow <= 1
     asyncio.run_coroutine_threadsafe(isolated.close(), server_loop).result(timeout=10)
+
+
+def test_browser_login_drawer(page, server_url, monkeypatch):
+    """Exercise popup, local OAuth status refresh, and separate chat consent."""
+    from api import agent_routes
+    from agent import codex_client, service
+
+    signed_in = Event()
+
+    def status():
+        return dict(enabled=True, configured=signed_in.is_set())
+
+    class Login:
+        def __init__(self, slots):
+            pass
+
+        async def start(self, *, login_only):
+            assert login_only
+
+        async def rpc(self, method, params):
+            assert method == "account/login/start"
+            return dict(
+                type="chatgpt",
+                loginId="synthetic",
+                authUrl="https://auth.openai.com/oauth/authorize?state=fixture",
+            )
+
+        async def read(self):
+            assert await asyncio.to_thread(signed_in.wait, 15)
+            return dict(
+                method="account/login/completed",
+                params=dict(loginId="synthetic", success=True),
+            )
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(agent_routes, "SERVICE", service.AgentService())
+    monkeypatch.setattr(agent_routes.ModelCatalog, "load", offline_models)
+    monkeypatch.setattr(agent_routes, "codex_status", status)
+    monkeypatch.setattr(codex_client, "status", status)
+    monkeypatch.setattr(codex_client, "executable", lambda: "fixture")
+    monkeypatch.setattr(codex_client, "CodexClient", Login)
+    page.context.route(
+        "https://auth.openai.com/oauth/authorize**",
+        lambda route: route.fulfill(
+            body="Synthetic authorization", content_type="text/plain"
+        ),
+    )
+    page.goto("/")
+    page.locator(".agent-fab").click()
+    drawer = page.locator("#workbench-agent")
+    with page.expect_popup() as popup:
+        drawer.get_by_role("button", name="使用 ChatGPT 登录").click()
+    expect(popup.value.locator("body")).to_have_text("Synthetic authorization")
+    expect(drawer.get_by_role("button", name="取消登录")).to_be_visible()
+    signed_in.set()
+    expect(drawer.get_by_role("checkbox")).not_to_be_checked()
+    expect(drawer.get_by_text("Codex", exact=True)).to_be_visible()
+    popup.value.close()

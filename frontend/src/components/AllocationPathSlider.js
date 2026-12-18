@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
-import { sameTargetWeights } from '../TargetChangePreview';
+import { sameTargetSnapshot } from '../TargetChangePreview';
 import { formatPercentValue } from '../portfolioViewUtils';
 import { chartPalette } from './workbenchChartTheme';
 import {
@@ -62,7 +62,7 @@ export default function AllocationPathSlider({
     const segments = allocationPath?.segments || [];
     const endpoints = getEndpoints(segments, t);
     const slices = categorySlicesFromPoint(currentPoint, fundAssetCategories, t);
-    const isCurrent = hasConfirmedTarget && sameTargetWeights(currentPoint, selectedPoint);
+    const isCurrent = hasConfirmedTarget && sameTargetSnapshot(currentPoint, selectedPoint);
     const growthLoss = currentPoint?.growth_down_15?.loss_per_100k;
     const worstMonth = currentPoint?.worst_month;
     const hasGrowthSegment = segments.includes('B_to_G') || segments.includes('L_to_G');

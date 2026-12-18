@@ -48,7 +48,8 @@ function CatalogSearch({ catalog, onBind, t }) {
                     setResult(null);
                     setStatus('');
                 }} />
-            <button className="btn btn-secondary" type="submit">{t('history_search')}</button>
+            <button className="btn btn-secondary" type="submit" disabled={status === 'history_searching'}
+                aria-busy={status === 'history_searching'}>{t('history_search')}</button>
         </form>
         {coverage && <p className="panel-copy">{coverage.available
             ? `${t('history_catalog')} · ${coverage.codes ?? '—'} ETF · ${coverage.first_price_date ?? '—'} – ${coverage.latest_price_date ?? '—'}`

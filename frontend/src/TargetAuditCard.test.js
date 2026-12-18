@@ -57,6 +57,7 @@ test.each(['zh', 'en'])('previews and audits primary + legacy candidates with nu
     render(<LanguageProvider><PortfolioOptimizer /></LanguageProvider>);
     fireEvent.click(screen.getByRole('button', { name: t.home_start_setup_cta }));
     fireEvent.click(screen.getByRole('button', { name: t.goal_next_analyze_cta }));
+    fireEvent.click(await screen.findByTestId('confirm-history'));
     const proView = await screen.findByTestId('goal-pro-view');
     proView.open = true;
     const card = within(screen.getByRole('region', { name: t.audit_title }));

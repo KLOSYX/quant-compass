@@ -131,7 +131,7 @@ export default function MonthlyWizard({
                                 <button
                                     type="button"
                                     className="btn btn-primary"
-                                    disabled={loading.recommendation}
+                                    disabled={loading.recommendation} aria-busy={loading.recommendation}
                                     onClick={handleStrategySubmit}
                                 >
                                     <RefreshCw size={15} aria-hidden="true" />

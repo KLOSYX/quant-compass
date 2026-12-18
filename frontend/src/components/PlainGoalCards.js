@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, ChevronDown, Info, ShieldAlert } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
 import { groupWeightsByCategory } from '../hooks/workbenchHelpers';
-import { sameTargetWeights } from '../TargetChangePreview';
+import { sameTargetSnapshot } from '../TargetChangePreview';
 import { formatPercentValue, formatRatio } from '../portfolioViewUtils';
 import { chartPalette } from './workbenchChartTheme';
 
@@ -191,7 +191,7 @@ export default function PlainGoalCards({
                     const candidate = candidatesMap[id];
                     const isClosest = closestId === id;
                     const isRecommended = !hasStressAnswer && defaultId !== null && id === defaultId;
-                    const isCurrent = hasConfirmedTarget && sameTargetWeights(candidate, selectedPoint);
+                    const isCurrent = hasConfirmedTarget && sameTargetSnapshot(candidate, selectedPoint);
                     const slices = categorySlicesFromPoint(candidate, fundAssetCategories, t);
                     const categoryRows = getCategoryRows(candidate.risk_audit);
                     const concentratedRow = categoryRows.find(row => row?.high_concentration);
