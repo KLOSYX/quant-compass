@@ -406,13 +406,19 @@ test('blocked popup offers a safe link, cancellation and retry', async () => {
     const launch = vi.spyOn(window,'open').mockReturnValue(null);
     try {
         global.fetch.mockResolvedValueOnce(offlineCodex()).mockResolvedValueOnce(asJson(waitingLogin))
-            .mockResolvedValueOnce(asJson(waitingLogin)).mockResolvedValueOnce(asJson({id:session,state:'cancelled',auth_url:null}));
+            .mockImplementation(async (path, {method}) => {
+                if (path !== '/api/agent/login/' + session) throw new Error(path);
+                if (method === 'GET') return asJson(waitingLogin);
+                if (method === 'DELETE') return asJson({id:session,state:'cancelled',auth_url:null});
+                throw new Error(method);
+            });
         await open();
         fireEvent.click(button('Sign in with ChatGPT'));
         expect(await screen.findByRole('link',{name:'Open sign-in page'})).toHaveAttribute('href',waitingLogin.auth_url);
-        fireEvent.click(button('Cancel sign-in'));
+        await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/agent/login/' + session, expect.objectContaining({method:'GET'})));
+        await act(async () => { fireEvent.click(button('Cancel sign-in')); });
         expect(await screen.findByText('Sign-in cancelled.')).toBeVisible();
-        expect(fetch.mock.calls[3][1].method).toBe('DELETE');
+        expect(fetch.mock.calls.filter(([, options]) => options.method === 'DELETE')).toHaveLength(1);
         expect(button('Sign in with ChatGPT')).toBeEnabled();
     } finally { launch.mockRestore(); }
 });

@@ -330,11 +330,11 @@ test('renders 3-block allocation cards, honest metrics, stress comfort highlight
     // Optional stress comfort question highlights nearest primary card (¥7500 -> alphaHat=0.5 -> path_balanced)
     const stressInput = screen.getByLabelText(ledgerTranslations.zh.goal_stress_question_label);
     fireEvent.change(stressInput, { target: { value: '7500' } });
-    expect(within(balCard).getByTestId('goal-closest-badge')).toHaveTextContent(ledgerTranslations.zh.goal_candidate_closest_badge);
+    await waitFor(() => expect(within(screen.getByTestId('goal-card-path_balanced')).getByTestId('goal-closest-badge')).toHaveTextContent(ledgerTranslations.zh.goal_candidate_closest_badge));
     fireEvent.change(stressInput, { target: { value: '2500' } });
-    expect(within(screen.getByTestId('goal-card-path_conservative')).getByTestId('goal-closest-badge')).toBeVisible();
+    await waitFor(() => expect(within(screen.getByTestId('goal-card-path_conservative')).getByTestId('goal-closest-badge')).toBeVisible());
     fireEvent.click(screen.getByRole('button', { name: ledgerTranslations.zh.goal_stress_question_clear }));
-    expect(screen.queryByTestId('goal-closest-badge')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('goal-closest-badge')).not.toBeInTheDocument());
 
     // Continuous slider selects liquidity point (index 0 -> MM=100%) and opens TargetChangePreview
     const sliderSection = screen.getByTestId('allocation-path-slider');
