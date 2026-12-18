@@ -90,11 +90,39 @@ def _etf_nav_total_return(proxy_code):
     return reconstruct_total_return_index(nav, nav.attrs["corporate_actions"])
 
 
+def _fund_nav_overlap(fund, proxy, end_date):
+    """Stricter heuristic for online peers. Reserve six months outside the ranking year."""
+    cutoff = min(
+        fund.index[-1],
+        proxy.index[-1],
+        pd.Timestamp(end_date) if end_date else fund.index[-1],
+    )
+    close = pd.offsets.MonthEnd().rollback(cutoff)
+    levels = pd.DataFrame({"fund": fund, "proxy": proxy}).dropna().loc[:cutoff]
+    monthly = levels.resample("ME").last().loc[:close]
+    returns = monthly.pct_change(fill_method=None).tail(20)
+    if len(returns) < 20 or returns.isna().any().any():
+        return False
+    # The oldest block is disjoint from the last 12 months even for a slightly stale ranking.
+    for block in (returns.iloc[:6], returns.iloc[-6:], returns.iloc[-12:-6]):
+        if block.fund.nunique() < 2 or block.proxy.nunique() < 2:
+            return False
+        error = block.proxy - block.fund
+        volatility = block.fund.std()
+        if not (
+            block.fund.corr(block.proxy) >= 0.90
+            and (error**2).mean() ** 0.5 <= 0.5 * volatility
+            and error[block.fund.idxmin()] <= volatility
+        ):
+            return False
+    return True
+
+
 def resolve_history_proxy_series(fund_code, fund_daily_tr, spec, *, end_date=None):
     """Return the extended series and auditable channel attempts, or the original and rejection."""
     code = spec["proxy_code"].strip().upper()
     requested = spec.get("source", "auto")
-    matches = search_offline_etfs(code)
+    matches = [] if requested == "fund_nav" else search_offline_etfs(code)
     name = next(
         (
             item["name"]
@@ -129,11 +157,36 @@ def resolve_history_proxy_series(fund_code, fund_daily_tr, spec, *, end_date=Non
                 proxy = load_offline_etf_adjusted_series(code)
             elif source == "etf_nav":
                 proxy = _etf_nav_total_return(code)
+            elif source == "fund_nav":
+                from core.data import _get_fund_list
+
+                if code == fund_code or "." in code:
+                    raise ValueError("Expected another open fund code")
+                catalog = _get_fund_list()
+                if (
+                    catalog.at[code, "基金类型"] != catalog.at[fund_code, "基金类型"]
+                    or "货币" in catalog.at[code, "基金类型"]
+                ):
+                    raise ValueError("Incompatible fund category")
+                report["proxy_name"] = str(catalog.at[code, "基金简称"])
+                proxy = _etf_nav_total_return(code)
             else:
                 raise ValueError(f"Unknown proxy source {source}")
             attempt["proxy_start_date"] = _iso(proxy.index[0])
             metrics = evaluate_proxy_overlap(fund_daily_tr, proxy, end_date)
             passed = metrics.pop("passed")
+            if source == "fund_nav" and passed:
+                months = (
+                    proxy.loc[: fund_daily_tr.index[0]].index.to_period("M").unique()
+                )
+                expected = pd.period_range(
+                    proxy.index[0], fund_daily_tr.index[0], freq="M"
+                )[:-1]
+                passed = (
+                    len(expected) > 0
+                    and expected.isin(months).all()
+                    and _fund_nav_overlap(fund_daily_tr, proxy, end_date)
+                )
             attempt.update(metrics)
             if passed:
                 extended = splice_proxy_before_inception(fund_daily_tr, proxy)
@@ -153,7 +206,7 @@ def resolve_history_proxy_series(fund_code, fund_daily_tr, spec, *, end_date=Non
         if attempt["status"] == "applied":
             report["selected_source"] = source
             return extended, report
-    if requested != "auto":
+    if requested in ("offline_etf_price", "etf_nav"):
         report["recommended_alternative_source"] = (
             "etf_nav" if requested == "offline_etf_price" else "offline_etf_price"
         )
