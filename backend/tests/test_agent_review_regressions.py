@@ -1,15 +1,13 @@
 import json
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from agent.asset_inspection import _window_metric
-from agent.read_tools import HISTORY_TOOL, RECONCILIATION_TOOL
-from agent.tools import ToolCall, execute_bounded
-from core.audit_store import AuditStore
-from core.decision_replay import replay_decision
+from agent.analysis_tools import _window_metric
+from agent.tools import HISTORY_TOOL, RECONCILIATION_TOOL, encode_json, execute_bounded
+from core.audit import AuditStore
+from core.audit import replay_decision
 from main import app
 from tests import agent_fixtures
 
@@ -68,18 +66,19 @@ def test_annualized_risk_and_correlation_require_joint_daily_intervals():
 def test_cloud_reconciliation_only_sends_per_asset_differences(
     common_recommendation, scope
 ):
+    from agent.tools import ToolCall
+
     _, payload, _, context, _ = common_recommendation
     result = execute_bounded(RECONCILIATION_TOOL, context, {"scope": scope})
-    call = ToolCall.from_action(
-        SimpleNamespace(name=RECONCILIATION_TOOL.name, call_id="call", turn_id="turn"),
-        result,
-    )
-    local = call.browser_card()["data"]["summary"]["deviations"]["rows"]
+    card = ToolCall(
+        "tool-1", RECONCILIATION_TOOL.name, "turn-1", "call-1", result
+    ).browser_card()
+    local = card["data"]["summary"]["deviations"]["rows"]
     assert (
         next(r for r in local if r["code"] == "A")["current_holding"]
         == payload["current_holdings"]["A"]
     )
-    wire = json.loads(call.upstream_event()["output"])
+    wire = json.loads(encode_json(result.model_data))
     rows = wire["summary"]["deviations"]["rows"]
     assert len(rows) == len(local)
     assert all(set(r) == {"code", "bucket", "target_deviation"} for r in rows)
@@ -121,7 +120,7 @@ def test_history_orders_production_and_legacy_fill_dates_together(
 def test_archived_quotes_are_independent_of_peer_quote_dates(
     common_recommendation, monkeypatch
 ):
-    from agent.asset_inspection import INSPECT_TOOL
+    from agent.analysis_tools import INSPECT_TOOL
     from api import routes
     from core import data
     from core.domain import ReturnQuality
@@ -192,8 +191,8 @@ def test_archived_quotes_are_independent_of_peer_quote_dates(
 def test_unversioned_eastmoney_archive_cannot_establish_observation_dates(
     common_recommendation,
 ):
-    from agent.asset_inspection import INSPECT_TOOL
-    from core.market_data import build_market_snapshot
+    from agent.analysis_tools import INSPECT_TOOL
+    from core.nav_reconcile import build_market_snapshot
 
     path, request, _, context, provider = common_recommendation
     nav, names, warnings = provider.return_value

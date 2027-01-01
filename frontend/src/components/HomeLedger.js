@@ -1,45 +1,28 @@
 import React from 'react';
 import { ArrowRight, CalendarCheck2, CheckCircle2, Compass, SlidersHorizontal } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
-import { groupWeightsByCategory } from '../hooks/workbenchHelpers';
-import { formatPercentValue } from '../portfolioViewUtils';
-import { chartPalette } from './workbenchChartTheme';
+import { useWorkbench } from '../hooks/useWorkbenchState';
+import { categorySlicesFromPoint, formatLedgerAmount } from '../portfolioViewUtils';
+import { AllocationBar } from './ui';
 import AgentRadarBar from './agent/AgentRadarBar';
 
-const formatLedgerAmount = value => Number.isFinite(value)
-    ? value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-    : '0.00';
+const sumHoldings = holdings => Object.values(holdings || {}).reduce((sum, raw) => {
+    const value = parseFloat(raw);
+    return Number.isFinite(value) && value > 0 ? sum + value : sum;
+}, 0);
 
-function sumRecordedHoldings(initialHoldings) {
-    return Object.values(initialHoldings || {}).reduce((sum, raw) => {
-        const value = parseFloat(raw);
-        return Number.isFinite(value) && value > 0 ? sum + value : sum;
-    }, 0);
-}
-
-export default function HomeLedger({
-    fundCodes,
-    fundAssetCategories,
-    confirmedPoint,
-    selectedPoint,
-    hasConfirmedTarget,
-    hasTarget,
-    incompatibility,
-    initialHoldings,
-    currentCash,
-    hasRecommendation,
-    workbench,
-    onAskAgent,
-    onOpenMonthly,
-    onOpenGoal
-}) {
+export default function HomeLedger() {
     const { t } = useLanguage();
-    const holdingsTotal = sumRecordedHoldings(initialHoldings);
+    const {
+        fundCodes, fundAssetCategories, confirmedPoint, selectedPoint, hasConfirmedTarget,
+        hasTarget, incompatibility, initialHoldings, currentCash, hasRecommendation,
+        workbenchSnapshot, onAskAgent, openMonthly, openGoal
+    } = useWorkbench();
+
+    const holdingsTotal = sumHoldings(initialHoldings);
     const parsedCash = parseFloat(currentCash);
     const cashTotal = Number.isFinite(parsedCash) && parsedCash > 0 ? parsedCash : 0;
-    const recordedTotal = holdingsTotal + cashTotal;
     const activeTarget = hasConfirmedTarget ? confirmedPoint : (hasTarget ? selectedPoint : null);
-    const categorySlices = activeTarget ? groupWeightsByCategory(activeTarget.weights, fundAssetCategories, t) : [];
 
     if (!activeTarget) {
         return (
@@ -48,31 +31,22 @@ export default function HomeLedger({
                     <span className="ledger-kicker">{t('home_kicker')}</span>
                     <h2 id="home-welcome-heading" className="ledger-hero-title">{t('home_welcome_title')}</h2>
                     <p className="ledger-hero-copy">{t('home_welcome_subtitle')}</p>
-
                     {confirmedPoint && incompatibility && (
                         <div role="alert" className="inline-alert inline-alert-warning">
                             <strong>{t('home_target_incompatible_notice')}</strong>
                             <span>{incompatibility}</span>
                         </div>
                     )}
-
                     <ol className="onboarding-steps">
-                        <li>
-                            <strong>{t('home_step1_title')}</strong>
-                            <p>{t('home_step1_desc')}</p>
-                        </li>
-                        <li>
-                            <strong>{t('home_step2_title')}</strong>
-                            <p>{t('home_step2_desc')}</p>
-                        </li>
-                        <li>
-                            <strong>{t('home_step3_title')}</strong>
-                            <p>{t('home_step3_desc')}</p>
-                        </li>
+                        {[1, 2, 3].map(step => (
+                            <li key={step}>
+                                <strong>{t(`home_step${step}_title`)}</strong>
+                                <p>{t(`home_step${step}_desc`)}</p>
+                            </li>
+                        ))}
                     </ol>
-
                     <div className="ledger-hero-actions">
-                        <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenGoal(1)}>
+                        <button type="button" className="btn btn-primary btn-lg" onClick={() => openGoal(1)}>
                             {t('home_start_setup_cta')}
                             <ArrowRight size={17} aria-hidden="true" />
                         </button>
@@ -82,6 +56,7 @@ export default function HomeLedger({
         );
     }
 
+    const categorySlices = categorySlicesFromPoint(activeTarget, fundAssetCategories, t);
     return (
         <section className="ledger-home" aria-labelledby="home-overview-heading">
             <div className="ledger-home-intro">
@@ -94,17 +69,17 @@ export default function HomeLedger({
                 <div className="ledger-snapshot-row">
                     <div>
                         <span className="ledger-meta-label">{t('home_total_assets_label')}</span>
-                        <div className="ledger-total-figure">¥{formatLedgerAmount(recordedTotal)}</div>
+                        <div className="ledger-total-figure">¥{formatLedgerAmount(holdingsTotal + cashTotal, '0.00')}</div>
                         <p className="ledger-meta-note">{t('home_total_assets_note')}</p>
                     </div>
                     <div className="ledger-bucket-split">
                         <div>
                             <span>{t('home_holdings_part')}</span>
-                            <strong>¥{formatLedgerAmount(holdingsTotal)}</strong>
+                            <strong>¥{formatLedgerAmount(holdingsTotal, '0.00')}</strong>
                         </div>
                         <div>
                             <span>{t('home_cash_part')}</span>
-                            <strong>¥{formatLedgerAmount(cashTotal)}</strong>
+                            <strong>¥{formatLedgerAmount(cashTotal, '0.00')}</strong>
                         </div>
                     </div>
                 </div>
@@ -119,33 +94,11 @@ export default function HomeLedger({
                             {t('home_target_funds_count').replace('{count}', fundCodes.length)}
                         </span>
                     </div>
-                    <div className="category-bar-track" aria-hidden="true">
-                        {categorySlices.map((slice, index) => (
-                            <span
-                                key={slice.key}
-                                style={{
-                                    width: formatPercentValue(slice.weight, 4),
-                                    backgroundColor: chartPalette[index % chartPalette.length]
-                                }}
-                            />
-                        ))}
-                    </div>
-                    <ul className="category-bar-legend">
-                        {categorySlices.map((slice, index) => (
-                            <li key={slice.key}>
-                                <span
-                                    className="legend-swatch"
-                                    style={{ backgroundColor: chartPalette[index % chartPalette.length] }}
-                                />
-                                <span>{slice.label}</span>
-                                <strong>{formatPercentValue(slice.weight, 1)}</strong>
-                            </li>
-                        ))}
-                    </ul>
+                    <AllocationBar slices={categorySlices} digits={1} />
                 </div>
             </div>
 
-            <AgentRadarBar variant="home" workbench={workbench} onAskAgent={onAskAgent} />
+            <AgentRadarBar variant="home" workbench={workbenchSnapshot} onAskAgent={onAskAgent} />
 
             <div className="ledger-entry-grid">
                 <article className="ledger-entry-card ledger-entry-primary">
@@ -161,12 +114,12 @@ export default function HomeLedger({
                     <h3>{t('home_action_monthly_title')}</h3>
                     <p>{t('home_action_monthly_desc')}</p>
                     <div className="entry-card-actions">
-                        <button type="button" className="btn btn-primary" onClick={() => onOpenMonthly(1)}>
+                        <button type="button" className="btn btn-primary" onClick={() => openMonthly(1)}>
                             {t('home_action_monthly_cta')}
                             <ArrowRight size={16} aria-hidden="true" />
                         </button>
                         {hasRecommendation && (
-                            <button type="button" className="text-link-btn" onClick={() => onOpenMonthly(3)}>
+                            <button type="button" className="text-link-btn" onClick={() => openMonthly(3)}>
                                 {t('home_view_last_plan')}
                             </button>
                         )}
@@ -180,7 +133,7 @@ export default function HomeLedger({
                     <h3>{t('home_action_goal_title')}</h3>
                     <p>{t('home_action_goal_desc')}</p>
                     <div className="entry-card-actions">
-                        <button type="button" className="btn btn-secondary" onClick={() => onOpenGoal(1)}>
+                        <button type="button" className="btn btn-secondary" onClick={() => openGoal(1)}>
                             {t('home_action_goal_cta')}
                             <ArrowRight size={16} aria-hidden="true" />
                         </button>

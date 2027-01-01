@@ -3,8 +3,8 @@ import os
 import httpx
 import pytest
 from agent import codex_client
-from agent.workbench_mcp import WorkbenchMCP, TOOLS
-from agent.turn import ManagedSession
+from agent.codex_client import WorkbenchMCP, TOOLS
+from agent.service import ManagedSession
 from tests.agent_fixtures import common_recommendation as recommendation
 from uuid import uuid4
 
@@ -22,7 +22,7 @@ def test_real_codex_discovery(tmp_path, monkeypatch, common_recommendation):
         try:
             async with asyncio.timeout(40):
                 await client.start()
-                from agent.model_catalog import read_models
+                from agent.codex_client import read_models
 
                 models = await read_models(client)
                 assert models and all(m["model"] and m["label"] for m in models)
@@ -213,8 +213,8 @@ wire_api="responses"
 
 
 def test_model_catalog_visibility_pagination_and_validation():
-    from agent.model_catalog import read_models, ModelCatalog
-    from agent.turn import BridgeError
+    from agent.codex_client import read_models, ModelCatalog
+    from agent.workbench_context import BridgeError
 
     class Catalog:
         async def rpc(self, method, params):

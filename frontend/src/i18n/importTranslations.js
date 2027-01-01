@@ -26,7 +26,6 @@ const labels = {
     kpi_funds: ['风险基金合计', 'Risk funds'],
     kpi_risk_free: ['货币基金 (RiskFree)', 'RiskFree sleeve'],
     kpi_cash: ['现金 (Cash)', 'Cash total'],
-    kpi_excluded: ['已排除项', 'Excluded'],
     kpi_needs_review: ['待人工核对', 'Needs review'],
     review_notice: [
         '请先核对全部高亮的「待人工核对」条目（选定真实基金代码或改选现金/排除），再确认写入。',

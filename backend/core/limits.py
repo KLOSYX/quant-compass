@@ -1,75 +1,83 @@
+"""Order step rounding, period purchase limits, daily decomposition, and remainder distribution."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import math
-from typing import Dict, Mapping, Optional
 
-from core.validation import non_negative_number
+from core.domain import non_negative_number
+
+LIMIT_EPSILON = 1e-9
 
 
-def executable_single_order(
-    amount: float,
-    *,
-    min_purchase_amount: float = 0.0,
-    amount_step: float = 0.01,
-) -> float:
-    """Round a single order down to amount_step and enforce min_purchase_amount."""
+def _round_to_step(amount: float, amount_step: float, rounding) -> float:
     if not math.isfinite(amount) or amount <= 1e-12:
         return 0.0
     step = Decimal(str(amount_step))
-    rounded = float(
-        (Decimal(str(round(float(amount), 10))) / step).to_integral_value(
-            rounding=ROUND_FLOOR
-        )
-        * step
+    q = (Decimal(str(round(float(amount), 10))) / step).to_integral_value(
+        rounding=rounding
     )
-    if rounded + 1e-12 < min_purchase_amount:
-        return 0.0
-    return max(0.0, rounded)
+    return max(0.0, float(q * step))
+
+
+def executable_single_order(
+    amount: float, *, min_purchase_amount: float = 0.0, amount_step: float = 0.01
+) -> float:
+    rounded = _round_to_step(amount, amount_step, ROUND_FLOOR)
+    return 0.0 if rounded + 1e-12 < min_purchase_amount else rounded
 
 
 def _ceil_to_step(amount: float, amount_step: float) -> float:
-    if amount <= 1e-12:
-        return 0.0
-    step = Decimal(str(amount_step))
-    return float(
-        (Decimal(str(round(float(amount), 10))) / step).to_integral_value(
-            rounding=ROUND_CEILING
-        )
-        * step
-    )
+    return _round_to_step(amount, amount_step, ROUND_CEILING)
 
 
-def _normalize_limit_config(limit_config) -> dict | None:
+def _norm_limit(limit_config) -> dict | None:
     if limit_config is None:
         return None
-    return (
-        limit_config.model_dump()
-        if hasattr(limit_config, "model_dump")
-        else dict(limit_config)
-    )
+    if hasattr(limit_config, "model_dump"):
+        return limit_config.model_dump()
+    return limit_config.dict() if hasattr(limit_config, "dict") else dict(limit_config)
 
 
-def monthly_investment_limit(
-    limit_config, timestamp, *, planned_purchase_days=None
-) -> float:
-    """Approximate period capacity using user-configured trading days, not a calendar."""
-    config = _normalize_limit_config(limit_config)
-    if config is None:
-        return math.inf
+def _parse_limit_caps(cfg: dict, planned_purchase_days: int | None):
     days = 21 if planned_purchase_days is None else int(planned_purchase_days)
     if days < 1:
         raise ValueError("planned_purchase_days must be at least 1")
-    candidates = []
-    if config.get("daily_limit") not in (None, ""):
-        daily = non_negative_number(config["daily_limit"], "daily investment limit")
-        used = non_negative_number(config.get("daily_used", 0), "daily used limit")
-        candidates.append(max(0.0, daily * days - used))
-    if config.get("monthly_limit") not in (None, ""):
-        monthly = non_negative_number(
-            config["monthly_limit"], "monthly investment limit"
-        )
-        used = non_negative_number(config.get("monthly_used", 0), "monthly used limit")
-        candidates.append(max(0.0, monthly - used))
-    return min(candidates) if candidates else math.inf
+    daily = (
+        non_negative_number(cfg["daily_limit"], "daily investment limit")
+        if cfg.get("daily_limit") not in (None, "")
+        else None
+    )
+    d_used = (
+        non_negative_number(cfg.get("daily_used", 0), "daily used limit")
+        if daily is not None
+        else 0.0
+    )
+    monthly = (
+        non_negative_number(cfg["monthly_limit"], "monthly investment limit")
+        if cfg.get("monthly_limit") not in (None, "")
+        else None
+    )
+    m_used = (
+        non_negative_number(cfg.get("monthly_used", 0), "monthly used limit")
+        if monthly is not None
+        else 0.0
+    )
+    return days, daily, d_used, monthly, m_used
+
+
+def monthly_investment_limit(
+    limit_config, timestamp=None, *, planned_purchase_days=None
+) -> float:
+    if (cfg := _norm_limit(limit_config)) is None:
+        return math.inf
+    days, daily, d_used, monthly, m_used = _parse_limit_caps(cfg, planned_purchase_days)
+    caps = [
+        *([] if daily is None else [max(0.0, daily * days - d_used)]),
+        *([] if monthly is None else [max(0.0, monthly - m_used)]),
+    ]
+    return min(caps) if caps else math.inf
 
 
 def decompose_legal_daily_orders(
@@ -79,148 +87,95 @@ def decompose_legal_daily_orders(
     min_purchase_amount: float = 0.0,
     amount_step: float = 0.01,
 ) -> list[float] | None:
-    """Decompose total_gross into legal per-day orders using the fewest earliest days.
-
-    Every non-zero daily order satisfies min_purchase_amount <= x_i <= day_caps[i]
-    and is an exact multiple of amount_step. Returns None if infeasible.
-    """
     if total_gross <= 1e-12:
         return [0.0] * len(day_caps)
-    target = executable_single_order(
-        total_gross,
-        min_purchase_amount=0.0,
-        amount_step=amount_step,
-    )
-    if abs(target - total_gross) > 1e-6:
-        return None
+    target = executable_single_order(total_gross, amount_step=amount_step)
     min_order = _ceil_to_step(min_purchase_amount, amount_step)
-    if target + 1e-12 < min_order:
+    if abs(target - total_gross) > 1e-6 or target + 1e-12 < min_order:
         return None
-
     exec_caps = [
         executable_single_order(
-            cap,
-            min_purchase_amount=min_purchase_amount,
-            amount_step=amount_step,
+            c, min_purchase_amount=min_purchase_amount, amount_step=amount_step
         )
-        for cap in day_caps
+        for c in day_caps
     ]
-    # Pick earliest usable days (tie-break by cap descending if needed to pack into fewest days).
-    usable_indices = [idx for idx, cap in enumerate(exec_caps) if cap > 1e-12]
-    if not usable_indices:
+    usable = [i for i, c in enumerate(exec_caps) if c > 1e-12]
+    chosen = None
+    for m in range(1, len(usable) + 1):
+        if target + 1e-12 < m * min_order:
+            break
+        for cand in (
+            usable[:m],
+            sorted(sorted(usable, key=lambda i: (-exec_caps[i], i))[:m]),
+        ):
+            if sum(exec_caps[i] for i in cand) + 1e-12 >= target:
+                chosen = cand
+                break
+        if chosen is not None:
+            break
+    if chosen is None:
         return None
-
-    # Find the smallest number of days m that can legally realize target.
-    chosen_indices: list[int] | None = None
-    for m in range(1, len(usable_indices) + 1):
-        low = m * min_order
-        if target + 1e-12 < low:
-            break
-        # Prefer earliest m usable days if they have enough capacity; otherwise
-        # take top-capacity days preserving earliest-day priority.
-        earliest_m = usable_indices[:m]
-        if sum(exec_caps[i] for i in earliest_m) + 1e-12 >= target:
-            chosen_indices = earliest_m
-            break
-        top_m = sorted(usable_indices, key=lambda i: (-exec_caps[i], i))[:m]
-        if sum(exec_caps[i] for i in top_m) + 1e-12 >= target:
-            chosen_indices = sorted(top_m)
-            break
-
-    if chosen_indices is None:
-        return None
-
     orders = [0.0] * len(day_caps)
-    for idx in chosen_indices:
-        orders[idx] = min_order
-    remaining = max(0.0, target - len(chosen_indices) * min_order)
-    for idx in chosen_indices:
-        if remaining <= 1e-12:
+    for i in chosen:
+        orders[i] = min_order
+    rem = max(0.0, target - len(chosen) * min_order)
+    for i in chosen:
+        if rem <= 1e-12:
             break
-        room = max(0.0, exec_caps[idx] - orders[idx])
         add = executable_single_order(
-            min(remaining, room),
-            min_purchase_amount=0.0,
-            amount_step=amount_step,
+            min(rem, max(0.0, exec_caps[i] - orders[i])), amount_step=amount_step
         )
-        orders[idx] += add
-        remaining = max(0.0, remaining - add)
-    if remaining > 1e-6:
-        return None
-    return orders
+        orders[i] += add
+        rem = max(0.0, rem - add)
+    return None if rem > 1e-6 else orders
 
 
 def max_executable_period_buy(
     requested_gross: float,
     limit_config,
     *,
-    timestamp,
+    timestamp=None,
     buy_fee_rate: float = 0.0,
     planned_purchase_days: int | None = None,
     min_purchase_amount: float = 0.0,
     amount_step: float = 0.01,
     prior_gross_buy: float = 0.0,
 ) -> float:
-    """Return the largest gross buy <= requested_gross realizable as legal daily orders.
-
-    When a daily_limit is configured, each trading day's order must independently
-    satisfy min_purchase_amount and amount_step before aggregating across the
-    user-configured planned_purchase_days. Any prior_gross_buy from Stage 1 is
-    deducted strictly as legal daily orders so Stage 2 uses true remaining daily caps.
-    """
     if requested_gross <= 1e-12:
         return 0.0
-    config = _normalize_limit_config(limit_config)
+    cfg = _norm_limit(limit_config)
     prior = non_negative_number(
-        prior_gross_buy + float((config or {}).get("prior_gross_buy", 0.0)),
+        prior_gross_buy + float((cfg or {}).get("prior_gross_buy", 0.0)),
         "prior gross buy",
     )
-    if config is None:
-        if not math.isfinite(requested_gross):
-            return math.inf
-        return executable_single_order(
-            requested_gross,
-            min_purchase_amount=min_purchase_amount,
-            amount_step=amount_step,
+    if cfg is None:
+        return (
+            math.inf
+            if not math.isfinite(requested_gross)
+            else executable_single_order(
+                requested_gross,
+                min_purchase_amount=min_purchase_amount,
+                amount_step=amount_step,
+            )
         )
-
-    days = 21 if planned_purchase_days is None else int(planned_purchase_days)
-    if days < 1:
-        raise ValueError("planned_purchase_days must be at least 1")
-
-    basis_scale = (
-        1.0 + buy_fee_rate if config.get("limit_basis") == "net_asset_add" else 1.0
+    days, daily, d_used, monthly, m_used = _parse_limit_caps(cfg, planned_purchase_days)
+    scale = 1.0 + buy_fee_rate if cfg.get("limit_basis") == "net_asset_add" else 1.0
+    monthly_cap = (
+        max(0.0, max(0.0, monthly - m_used) * scale - prior)
+        if monthly is not None
+        else math.inf
     )
-
-    monthly_cap = math.inf
-    if config.get("monthly_limit") not in (None, ""):
-        monthly = non_negative_number(
-            config["monthly_limit"], "monthly investment limit"
-        )
-        monthly_used = non_negative_number(
-            config.get("monthly_used", 0), "monthly used limit"
-        )
-        monthly_cap = max(0.0, max(0.0, monthly - monthly_used) * basis_scale - prior)
-
-    has_daily = config.get("daily_limit") not in (None, "")
-    if not has_daily:
+    if daily is None:
         capped = min(requested_gross, monthly_cap)
-        if not math.isfinite(capped):
-            return math.inf
-        return executable_single_order(
-            capped,
-            min_purchase_amount=min_purchase_amount,
-            amount_step=amount_step,
+        return (
+            math.inf
+            if not math.isfinite(capped)
+            else executable_single_order(
+                capped, min_purchase_amount=min_purchase_amount, amount_step=amount_step
+            )
         )
 
-    daily = non_negative_number(config["daily_limit"], "daily investment limit")
-    daily_used = non_negative_number(config.get("daily_used", 0), "daily used limit")
-    day1_gross = max(0.0, daily - daily_used) * basis_scale
-    other_day_gross = daily * basis_scale
-    day_caps = [day1_gross, *([other_day_gross] * (days - 1))]
-
-    # Deduct Stage 1 prior_gross_buy strictly as legal daily batches so each day's
-    # remaining capacity reflects executable Stage 1 orders rather than invalid splits.
+    day_caps = [max(0.0, daily - d_used) * scale, *([daily * scale] * (days - 1))]
     if prior > 1e-12:
         prior_orders = decompose_legal_daily_orders(
             prior,
@@ -230,88 +185,181 @@ def max_executable_period_buy(
         )
         if prior_orders is None:
             return 0.0
-        day_caps = [max(0.0, cap - used) for cap, used in zip(day_caps, prior_orders)]
-
-    usable_day_exec_caps = sorted(
+        day_caps = [max(0.0, c - u) for c, u in zip(day_caps, prior_orders)]
+    usable = sorted(
         (
-            executable_single_order(
-                cap,
-                min_purchase_amount=min_purchase_amount,
-                amount_step=amount_step,
-            )
+            c
             for cap in day_caps
+            if (
+                c := executable_single_order(
+                    cap,
+                    min_purchase_amount=min_purchase_amount,
+                    amount_step=amount_step,
+                )
+            )
+            > 1e-12
         ),
         reverse=True,
     )
-    usable_day_exec_caps = [cap for cap in usable_day_exec_caps if cap > 1e-12]
-    if not usable_day_exec_caps:
+    if not usable:
         return 0.0
-
-    period_cap = min(monthly_cap, sum(usable_day_exec_caps))
-    target = min(requested_gross, period_cap)
-    if target <= 1e-12:
-        return 0.0
-
     target_stepped = executable_single_order(
-        target,
-        min_purchase_amount=0.0,
-        amount_step=amount_step,
+        min(requested_gross, monthly_cap, sum(usable)), amount_step=amount_step
     )
     min_order = _ceil_to_step(min_purchase_amount, amount_step)
     if target_stepped + 1e-12 < min_order:
         return 0.0
-
-    # Any multiple of amount_step in [m * min_order, sum(top m caps)] is
-    # realizable as m legal daily orders. Pick the largest feasible total.
-    best = 0.0
-    prefix_sum = 0.0
-    for order_count, cap in enumerate(usable_day_exec_caps, start=1):
-        prefix_sum += cap
-        low = order_count * min_order
-        if target_stepped + 1e-12 < low:
+    best = prefix = 0.0
+    for count, cap in enumerate(usable, 1):
+        prefix += cap
+        if target_stepped + 1e-12 < count * min_order:
             break
-        candidate = min(target_stepped, prefix_sum)
-        if candidate > best:
-            best = candidate
+        best = max(best, min(target_stepped, prefix))
     return max(0.0, best)
 
 
-def effective_period_gross_limit(
-    limit_config,
-    *,
-    timestamp,
-    buy_fee_rate: float = 0.0,
-    planned_purchase_days: int | None = None,
-    min_purchase_amount: float = 0.0,
-    amount_step: float = 0.01,
-    prior_gross_buy: float = 0.0,
-) -> float:
-    """Upper bound on gross cash out over the planning period respecting daily order rules."""
-    return max_executable_period_buy(
-        math.inf,
-        limit_config,
-        timestamp=timestamp,
-        buy_fee_rate=buy_fee_rate,
-        planned_purchase_days=planned_purchase_days,
-        min_purchase_amount=min_purchase_amount,
-        amount_step=amount_step,
-        prior_gross_buy=prior_gross_buy,
-    )
+def effective_period_gross_limit(limit_config, **kwargs) -> float:
+    return max_executable_period_buy(math.inf, limit_config, **kwargs)
 
 
 def get_monthly_investment_limits(
     fund_codes,
-    fund_investment_limits: Optional[Mapping[str, object]],
-    timestamp,
+    fund_investment_limits: Mapping[str, object] | None,
+    timestamp=None,
     *,
     planned_purchase_days: int | None = None,
-) -> Dict[str, float]:
+) -> dict[str, float]:
     limits = fund_investment_limits or {}
     return {
-        code: monthly_investment_limit(
-            limits.get(code),
-            timestamp,
-            planned_purchase_days=planned_purchase_days,
+        c: monthly_investment_limit(
+            limits.get(c), timestamp, planned_purchase_days=planned_purchase_days
         )
-        for code in fund_codes
+        for c in fund_codes
     }
+
+
+def distribute_step_rounding_remainder(
+    proposed,
+    *,
+    executable,
+    max_cash_to_spend,
+    aggregate_net_gap,
+    fees,
+    group_gap,
+    substitute_for,
+    amount_step,
+    min_purchase_amount,
+):
+    rounded = {c: executable(c, amt) for c, amt in proposed.items()}
+    if min_purchase_amount > 0 and any(
+        amt > LIMIT_EPSILON and rounded[c] == 0 for c, amt in proposed.items()
+    ):
+        return rounded
+    cash = min(max_cash_to_spend, sum(proposed.values())) - sum(rounded.values())
+    net_gap = aggregate_net_gap - sum(amt / (1 + fees[c]) for c, amt in rounded.items())
+    owners = substitute_for or {}
+    sub_room: dict[str, float] = {}
+    for code, owner in owners.items():
+        sub_room[owner] = sub_room.get(owner, 0.0) + (
+            proposed.get(code, 0) - rounded.get(code, 0)
+        ) / (1 + fees[code])
+    ranking = sorted(
+        (c for c in proposed if proposed[c] > 0),
+        key=lambda c: (
+            -(proposed[c] - rounded[c]),
+            -group_gap(owners.get(c, c), rounded),
+            c,
+        ),
+    )
+    for max_add in (amount_step, float("inf")):
+        if max_add > amount_step:
+            ranking.sort(key=lambda c: -group_gap(owners.get(c, c), rounded))
+        for code in ranking:
+            if cash + LIMIT_EPSILON < amount_step:
+                return rounded
+            owner = owners.get(code, code)
+            room = min(
+                group_gap(owner, rounded),
+                net_gap,
+                *([sub_room[owner]] if owner != code else []),
+            )
+            if (
+                add := min(cash, room * (1 + fees[code]))
+            ) + LIMIT_EPSILON < amount_step:
+                continue
+            legal = executable(code, rounded[code] + min(max_add, add))
+            if (delta := legal - rounded[code]) <= 0:
+                continue
+            rounded[code], cash = legal, cash - delta
+            net_delta = delta / (1 + fees[code])
+            net_gap -= net_delta
+            if owner != code:
+                sub_room[owner] -= net_delta
+    return rounded
+
+
+def concentrated_min_buy(
+    codes,
+    sub_codes,
+    weights,
+    targets,
+    buy_rates,
+    max_cash,
+    agg_gap,
+    min_purch,
+    step,
+    baseline,
+    executable,
+    group_holding,
+):
+    def l1(buys):
+        return float(
+            sum(
+                abs(group_holding(c, buys) - targets[c])
+                for c in codes
+                if c not in sub_codes
+            )
+        )
+
+    def fill(seed, cap_each=None):
+        plan = dict(seed)
+        rc = max(0.0, max_cash - sum(plan.values()))
+        ra = max(
+            0.0, agg_gap - sum(plan.get(c, 0.0) / (1.0 + buy_rates[c]) for c in codes)
+        )
+        elig = sorted(
+            (
+                (c, g, buy_rates[c])
+                for c in codes
+                if c not in sub_codes
+                and weights[c] > LIMIT_EPSILON
+                and (g := targets[c] - group_holding(c, plan)) > LIMIT_EPSILON
+            ),
+            key=lambda x: (-x[1], x[2], x[0]),
+        )
+        for c, gap, fee in elig:
+            if (
+                rc <= LIMIT_EPSILON
+                or ra <= LIMIT_EPSILON
+                or (cap_each is not None and rc + LIMIT_EPSILON < cap_each)
+            ):
+                break
+            cap = min(rc, gap * (1.0 + fee), ra * (1.0 + fee))
+            if cap_each is not None and cap + LIMIT_EPSILON < cap_each:
+                continue
+            cur = plan.get(c, 0.0)
+            req = min(cap_each, cap) if cap_each is not None else cur + cap
+            if (added := max(0.0, (feas := executable(c, req)) - cur)) > LIMIT_EPSILON:
+                plan[c] = feas
+                rc, ra = max(0.0, rc - added), max(0.0, ra - added / (1.0 + fee))
+        return plan
+
+    seeded = fill(dict.fromkeys(codes, 0.0), cap_each=_ceil_to_step(min_purch, step))
+    best, best_key = dict(baseline), (l1(baseline), -sum(baseline.values()))
+    for cand in (fill(baseline), fill(seeded)):
+        ck = (l1(cand), -sum(cand.values()))
+        if ck[0] < best_key[0] - 1e-6 or (
+            abs(ck[0] - best_key[0]) <= 1e-6 and ck[1] < best_key[1] - 1e-6
+        ):
+            best, best_key = cand, ck
+    return best, best != baseline

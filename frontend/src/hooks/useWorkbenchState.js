@@ -1,21 +1,18 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { bindRecommendation } from '../components/agent/AgentContextBuilder';
 import { downloadPortfolioReport } from '../exportPortfolioReport';
 import { isPathTarget, sameTargetSnapshot, sameTargetWeights } from '../TargetChangePreview';
+import { getISODate, getRecommendedFrontierPoint, sanitizeLegacyHoldings } from '../portfolioViewUtils';
 import {
-    getISODate,
-    sanitizeLegacyHoldings,
-    getRecommendedFrontierPoint
-} from '../portfolioViewUtils';
-
-import {
+    buildAnalysisPayload,
+    buildExecutionPayload,
     getStoredJson,
     parseFees,
-    targetProblem,
     postPortfolioRequest,
-    buildExecutionPayload,
-    buildAnalysisPayload,
-    removeFundFromMaps
+    removeFundFromMaps,
+    targetProblem,
+    usePersistedJson,
+    usePersistedState
 } from './workbenchHelpers';
 import { getActionableProxyFunds } from '../components/HistoryProxyBatchCard';
 import { commitHoldingsImport } from './holdingsImportApply';
@@ -23,45 +20,44 @@ import { useWorkbenchSettings } from './useWorkbenchSettings';
 import { navigateWithViewTransition } from '../utils/viewTransition';
 
 export { targetProblem };
+export const WorkbenchContext = createContext(null);
+export const useWorkbench = () => useContext(WorkbenchContext);
+
+const defaultStartDate = () => {
+    const saved = localStorage.getItem('startDate');
+    if (saved) return saved;
+    const date = new Date();
+    date.setFullYear(date.getFullYear() - 3);
+    return getISODate(date);
+};
 
 export function useWorkbenchState({ t, language, onProgressChange, externalView, externalNav, onViewChange }) {
     const [internalView, setInternalView] = useState('home');
     const [internalNav, setInternalNav] = useState({ mode: 'initial', direction: 'none' });
     const activeView = externalView ?? internalView;
     const navTransition = externalNav ?? internalNav;
-    const setActiveView = (next, afterUpdate) => {
-        if (onViewChange) {
-            onViewChange(next, afterUpdate);
-            return;
-        }
-        navigateWithViewTransition({
-            currentView: activeView,
-            nextView: next,
-            setNavTransition: setInternalNav,
-            setView: setInternalView,
-            afterUpdate
-        });
-    };
+    const setActiveView = (next, afterUpdate) => (
+        onViewChange
+            ? onViewChange(next, afterUpdate)
+            : navigateWithViewTransition({
+                currentView: activeView, nextView: next,
+                setNavTransition: setInternalNav, setView: setInternalView, afterUpdate
+            })
+    );
     const [monthlyStep, setMonthlyStep] = useState(1);
     const [goalStep, setGoalStep] = useState(1);
 
-    const [fundCodes, setFundCodes] = useState(() => getStoredJson('fundCodes', []));
-    const [fundFees, setFundFees] = useState(() => getStoredJson('fundFees', {}));
-    const [fundBuyFees, setFundBuyFees] = useState(() => getStoredJson('fundBuyFees', {}));
-    const [fundSellFees, setFundSellFees] = useState(() => getStoredJson('fundSellFees', {}));
-    const [fundInvestmentLimits, setFundInvestmentLimits] = useState(() => getStoredJson('fundInvestmentLimits', {}));
-    const [fundSubstituteFor, setFundSubstituteFor] = useState(() => getStoredJson('fundSubstituteFor', {}));
-    const [fundHistoryProxies, setFundHistoryProxies] = useState(() => getStoredJson('fundHistoryProxies', {}));
-    const [fundNames, setFundNames] = useState(() => getStoredJson('fundNames', {}));
-    const [fundAssetCategories, setFundAssetCategories] = useState(() => getStoredJson('fundAssetCategories', {}));
-    const [startDate, setStartDate] = useState(() => {
-        const saved = localStorage.getItem('startDate');
-        if (saved) return saved;
-        const d = new Date();
-        d.setFullYear(d.getFullYear() - 3);
-        return getISODate(d);
-    });
-    const [endDate, setEndDate] = useState(() => localStorage.getItem('endDate') || getISODate(new Date()));
+    const [fundCodes, setFundCodes] = usePersistedJson('fundCodes', []);
+    const [fundFees, setFundFees] = usePersistedJson('fundFees', {});
+    const [fundBuyFees, setFundBuyFees] = usePersistedJson('fundBuyFees', {});
+    const [fundSellFees, setFundSellFees] = usePersistedJson('fundSellFees', {});
+    const [fundInvestmentLimits, setFundInvestmentLimits] = usePersistedJson('fundInvestmentLimits', {});
+    const [fundSubstituteFor, setFundSubstituteFor] = usePersistedJson('fundSubstituteFor', {});
+    const [fundHistoryProxies, setFundHistoryProxies] = usePersistedJson('fundHistoryProxies', {});
+    const [fundNames, setFundNames] = usePersistedJson('fundNames', {});
+    const [fundAssetCategories, setFundAssetCategories] = usePersistedJson('fundAssetCategories', {});
+    const [startDate, setStartDate] = usePersistedState('startDate', defaultStartDate);
+    const [endDate, setEndDate] = usePersistedState('endDate', () => localStorage.getItem('endDate') || getISODate(new Date()));
 
     const [analysisResult, setAnalysisResult] = useState(null);
     const [confirmedPoint, setConfirmedPoint] = useState(() => {
@@ -78,21 +74,11 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     const [previousTarget, setPreviousTarget] = useState(() => getStoredJson('previousConfirmedTarget', null));
     const [targetNotice, setTargetNotice] = useState('');
 
-    const [monthlyInvestment, setMonthlyInvestment] = useState(() => localStorage.getItem('monthlyInvestment') || '');
-    const [initialHoldings, setInitialHoldings] = useState(() => sanitizeLegacyHoldings(getStoredJson('initialHoldings', {})));
-    const [currentCash, setCurrentCash] = useState(() => localStorage.getItem('currentCash') || '');
+    const [monthlyInvestment, setMonthlyInvestment] = usePersistedState('monthlyInvestment', () => localStorage.getItem('monthlyInvestment') || '');
+    const [initialHoldings, setInitialHoldings] = usePersistedState('initialHoldings', () => sanitizeLegacyHoldings(getStoredJson('initialHoldings', {})), JSON.stringify);
+    const [currentCash, setCurrentCash] = usePersistedState('currentCash', () => localStorage.getItem('currentCash') || '');
 
     const settings = useWorkbenchSettings(fundCodes);
-    const {
-        rebalanceEnabled, rebalanceTrimMode, minimumCashReserve,
-        availableCash, pendingProceeds, pendingSells, setPendingSells,
-        redemptionLimits, setRedemptionLimits, addedExceptionCodes,
-        setAddedExceptionCodes, plannedPurchaseDays, planningPeriodDays,
-        rebalanceBand, estimationWindow, enableCvarConstraint,
-        cvarConfidence, cvarLimit, riskHorizonDays,
-        enableDrawdownConstraint, maxDrawdownLimit
-    } = settings;
-
     const [strategyResult, setStrategyResult] = useState(null);
     const [recommendationResult, setRecommendationResult] = useState(null);
     const [pendingHistoryCheck, setPendingHistoryCheck] = useState(null);
@@ -108,11 +94,6 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
 
     const activeHistoryProxiesPayload = (proxies = fundHistoryProxies, relationships = fundSubstituteFor) =>
         Object.fromEntries(Object.entries(proxies).filter(([code]) => fundCodes.includes(code) && !relationships[code]));
-
-    const saveHistoryProxies = next => {
-        setFundHistoryProxies(next);
-        localStorage.setItem('fundHistoryProxies', JSON.stringify(next));
-    };
 
     const clearAnalysisOutputs = () => {
         analysisRevision.current++;
@@ -134,12 +115,9 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         setFundNames(previous => {
             const changed = Object.entries(names).filter(([code, name]) =>
                 name && name !== previous[code] && (name !== code || !previous[code]));
-            if (!changed.length) return previous;
-            const merged = { ...previous, ...Object.fromEntries(changed) };
-            localStorage.setItem('fundNames', JSON.stringify(merged));
-            return merged;
+            return changed.length ? { ...previous, ...Object.fromEntries(changed) } : previous;
         });
-    }, []);
+    }, [setFundNames]);
 
     useEffect(() => {
         const missingCodes = fundCodes.filter(code => !fundNames[code] && !restoredCodes.has(code));
@@ -149,65 +127,30 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         }
         let cancelled = false;
         setLoading(prev => ({ ...prev, names: missingCodes }));
-        fetch('/api/fund_names', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fund_codes: missingCodes })
-        })
-            .then(async response => {
-                if (!response.ok) throw new Error((await response.json()).detail);
-                return response.json();
-            })
-            .then(result => {
-                if (!cancelled) rememberFundNames(result.fund_names);
-            })
+        postPortfolioRequest('fund_names', { fund_codes: missingCodes })
+            .then(result => { if (!cancelled) rememberFundNames(result.fund_names); })
             .catch(() => {})
-            .finally(() => {
-                if (!cancelled) setLoading(prev => ({ ...prev, names: [] }));
-            });
+            .finally(() => { if (!cancelled) setLoading(prev => ({ ...prev, names: [] })); });
         return () => { cancelled = true; };
     }, [fundCodes, fundNames, restoredCodes, rememberFundNames]);
 
-    const handleFeeChange = (code, fee) => {
-        const next = { ...fundFees, [code]: fee };
-        setFundFees(next);
-        localStorage.setItem('fundFees', JSON.stringify(next));
-    };
+    const setMapValue = setter => (code, value) => setter(prev => ({ ...prev, [code]: value }));
+    const handleFeeChange = setMapValue(setFundFees);
+    const handleBuyFeeChange = setMapValue(setFundBuyFees);
+    const handleSellFeeChange = setMapValue(setFundSellFees);
+    const handleHoldingChange = setMapValue(setInitialHoldings);
 
-    const handleBuyFeeChange = (code, fee) => {
-        const next = { ...fundBuyFees, [code]: fee };
-        setFundBuyFees(next);
-        localStorage.setItem('fundBuyFees', JSON.stringify(next));
-    };
-
-    const handleSellFeeChange = (code, fee) => {
-        const next = { ...fundSellFees, [code]: fee };
-        setFundSellFees(next);
-        localStorage.setItem('fundSellFees', JSON.stringify(next));
-    };
-
-    const handleInvestmentLimitChange = (code, field, value) => {
-        const next = {
-            ...fundInvestmentLimits,
-            [code]: { ...(fundInvestmentLimits[code] || {}), [field]: value }
-        };
-        setFundInvestmentLimits(next);
-        localStorage.setItem('fundInvestmentLimits', JSON.stringify(next));
-    };
+    const handleInvestmentLimitChange = (code, field, value) => (
+        setFundInvestmentLimits(prev => ({ ...prev, [code]: { ...(prev[code] || {}), [field]: value } }))
+    );
 
     const handleAddFundCode = code => {
         if (!code || fundCodes.includes(code)) return false;
-        const next = [...fundCodes, code];
         clearAnalysisOutputs();
-        setFundCodes(next);
-        localStorage.setItem('fundCodes', JSON.stringify(next));
+        setFundCodes([...fundCodes, code]);
         handleFeeChange(code, '');
-        const limits = { ...fundInvestmentLimits, [code]: { daily_limit: '', monthly_limit: '' } };
-        setFundInvestmentLimits(limits);
-        localStorage.setItem('fundInvestmentLimits', JSON.stringify(limits));
-        const categories = { ...fundAssetCategories, [code]: 'other' };
-        setFundAssetCategories(categories);
-        localStorage.setItem('fundAssetCategories', JSON.stringify(categories));
+        setFundInvestmentLimits(prev => ({ ...prev, [code]: { daily_limit: '', monthly_limit: '' } }));
+        setFundAssetCategories(prev => ({ ...prev, [code]: 'other' }));
         return true;
     };
 
@@ -216,70 +159,57 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         const next = removeFundFromMaps(codeToRemove, {
             fundCodes, fundFees, fundBuyFees, fundSellFees, fundInvestmentLimits,
             fundAssetCategories, fundHistoryProxies, fundSubstituteFor,
-            pendingSells, redemptionLimits, addedExceptionCodes
+            pendingSells: settings.pendingSells, redemptionLimits: settings.redemptionLimits,
+            addedExceptionCodes: settings.addedExceptionCodes
         });
-        saveHistoryProxies(next.fundHistoryProxies);
-        setFundCodes(next.fundCodes); setFundFees(next.fundFees);
-        setFundBuyFees(next.fundBuyFees); setFundSellFees(next.fundSellFees);
+        setFundCodes(next.fundCodes);
+        setFundFees(next.fundFees);
+        setFundBuyFees(next.fundBuyFees);
+        setFundSellFees(next.fundSellFees);
         setFundInvestmentLimits(next.fundInvestmentLimits);
         setFundAssetCategories(next.fundAssetCategories);
+        setFundHistoryProxies(next.fundHistoryProxies);
         setFundSubstituteFor(next.fundSubstituteFor);
-        setPendingSells(next.pendingSells); setRedemptionLimits(next.redemptionLimits);
-        setAddedExceptionCodes(next.addedExceptionCodes);
-        ['fundCodes', 'fundFees', 'fundBuyFees', 'fundSellFees', 'fundInvestmentLimits',
-            'fundAssetCategories', 'fundSubstituteFor', 'pendingSells', 'redemptionLimits']
-            .forEach(key => localStorage.setItem(key, JSON.stringify(next[key])));
+        settings.setPendingSells(next.pendingSells);
+        settings.setRedemptionLimits(next.redemptionLimits);
+        settings.setAddedExceptionCodes(next.addedExceptionCodes);
     };
 
     const handleAssetCategoryChange = (code, category) => {
-        const next = { ...fundAssetCategories, [code]: category };
         clearAnalysisOutputs();
-        setFundAssetCategories(next);
-        localStorage.setItem('fundAssetCategories', JSON.stringify(next));
-    };
-
-    const handleHoldingChange = (code, value) => {
-        const next = { ...initialHoldings, [code]: value };
-        setInitialHoldings(next);
-        localStorage.setItem('initialHoldings', JSON.stringify(next));
+        setFundAssetCategories(prev => ({ ...prev, [code]: category }));
     };
 
     const handleClearStoredHolding = code => {
-        const next = { ...initialHoldings };
-        delete next[code];
-        setInitialHoldings(next);
-        localStorage.setItem('initialHoldings', JSON.stringify(next));
+        setInitialHoldings(prev => {
+            const next = { ...prev };
+            delete next[code];
+            return next;
+        });
         setStrategyResult(null);
         setRecommendationResult(null);
     };
 
     const handleApplyHoldingsImport = importPlan => commitHoldingsImport(
         { fundCodes, fundNames, fundAssetCategories, fundFees, fundInvestmentLimits, initialHoldings, currentCash },
-        { setInitialHoldings, setCurrentCash, setFundCodes, setFundNames, setFundAssetCategories, setFundFees,
-            setFundInvestmentLimits, setAnalysisResult: clearAnalysisOutputs, setStrategyResult, setRecommendationResult },
+        {
+            setInitialHoldings, setCurrentCash, setFundCodes, setFundNames, setFundAssetCategories,
+            setFundFees, setFundInvestmentLimits, setAnalysisResult: clearAnalysisOutputs,
+            setStrategyResult, setRecommendationResult
+        },
         importPlan
     );
 
     const updateBacktestDate = (field, value) => {
         clearAnalysisOutputs();
-        if (field === 'startDate') setStartDate(value);
-        else setEndDate(value);
-        localStorage.setItem(field, value);
+        (field === 'startDate' ? setStartDate : setEndDate)(value);
     };
 
-    const executionSettings = (live = false) => buildExecutionPayload({
-        fundCodes, rebalanceEnabled, rebalanceTrimMode, rebalanceBand, availableCash,
-        ...settings, redemptionLimits, pendingProceeds, pendingSells
-    }, live);
-
+    const executionSettings = (live = false) => buildExecutionPayload({ fundCodes, ...settings }, live);
     const analysisSettings = (relationships = fundSubstituteFor) => buildAnalysisPayload({
-        fundCodes, fundFees, fundAssetCategories, planningPeriodDays, plannedPurchaseDays,
-        estimationWindow, minimumCashReserve, enableCvarConstraint, cvarConfidence, cvarLimit,
-        riskHorizonDays, enableDrawdownConstraint, maxDrawdownLimit, fundInvestmentLimits
+        fundCodes, fundFees, fundAssetCategories, fundInvestmentLimits, ...settings
     }, relationships);
-
     const transactionFeeInputs = () => ({ buy_fee: parseFees(fundBuyFees), sell_fee: parseFees(fundSellFees) });
-
     const holdingInputs = () => Object.fromEntries(
         Object.entries(initialHoldings)
             .map(([code, value]) => [code, parseFloat(value)])
@@ -289,7 +219,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     const hasAssets = fundCodes.length > 0;
     const hasAnalysis = Boolean(analysisResult);
     const hasReview = hasAnalysis || Boolean(confirmedPoint);
-    // This switch belongs only to historical simulations, never to live orders.
+
     useEffect(() => {
         backtestRevision.current++;
         setStrategyResult(null);
@@ -297,9 +227,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     }, [settings.authorizeNext]);
 
     const planInputs = hasTarget ? JSON.stringify({
-        ...analysisSettings(),
-        ...executionSettings(true),
-        ...transactionFeeInputs(),
+        ...analysisSettings(), ...executionSettings(true), ...transactionFeeInputs(),
         weights: selectedPoint.weights,
         current_holdings: holdingInputs(),
         current_cash: parseFloat(currentCash) || 0,
@@ -318,10 +246,6 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
     const runAnalysisWithProxies = async (nextProxies, relationships = fundSubstituteFor, advanceToStep2 = false) => {
         const revision = ++analysisRevision.current;
         backtestRevision.current++;
-        const researchSettings = {
-            ...analysisSettings(relationships),
-            history_proxies: activeHistoryProxiesPayload(nextProxies, relationships)
-        };
         const compatible = confirmedPoint && !targetProblem(confirmedPoint, fundCodes, relationships, t);
         setTargetPreview(null);
         setTargetNotice('');
@@ -333,7 +257,8 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
 
         try {
             const result = await postPortfolioRequest('analyze', {
-                ...researchSettings,
+                ...analysisSettings(relationships),
+                history_proxies: activeHistoryProxiesPayload(nextProxies, relationships),
                 target_weights: compatible && Object.keys(confirmedPoint.weights).every(code => fundCodes.includes(code))
                     ? confirmedPoint.weights : undefined,
                 start_date: startDate,
@@ -379,10 +304,10 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
             if (pendingEntries) {
                 const splices = check.history_window?.proxy_splices || [];
                 const verified = pendingEntries.every(({ fundCode, proxyCode, source }) => splices.some(row =>
-                    row.fund_code === fundCode && row.proxy_code === proxyCode &&
-                    row.selected_source === source && row.status === 'applied'));
+                    row.fund_code === fundCode && row.proxy_code === proxyCode
+                    && row.selected_source === source && row.status === 'applied'));
                 if (!verified) throw new Error(t('proxy_recheck_failed'));
-                saveHistoryProxies(proxies);
+                setFundHistoryProxies(proxies);
             }
             rememberFundNames(check.fund_names);
             setPendingHistoryCheck({ historyWindow: check.history_window, funds: getActionableProxyFunds(check.history_window) });
@@ -399,7 +324,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
             if (fundCode && proxyCode) next[fundCode] = { proxy_code: proxyCode, source };
         });
         if (verifyFirst) return handleAnalysisSubmit(null, next, entries);
-        saveHistoryProxies(next);
+        setFundHistoryProxies(next);
         if (activeView === 'goal' && goalStep === 1) return handleAnalysisSubmit(null, next);
         setPendingHistoryCheck(null);
         return runAnalysisWithProxies(next, fundSubstituteFor, activeView === 'goal');
@@ -415,23 +340,22 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         if (primary) next[code] = primary;
         else delete next[code];
         const proxies = activeHistoryProxiesPayload(fundHistoryProxies, next);
-        saveHistoryProxies(proxies);
+        setFundHistoryProxies(proxies);
         setFundSubstituteFor(next);
-        localStorage.setItem('fundSubstituteFor', JSON.stringify(next));
         if (refresh) runAnalysisWithProxies(proxies, next, false);
         else clearAnalysisOutputs();
     };
 
     const onBindHistoryProxy = (fundCode, proxyCode, source = 'auto') => {
         const next = { ...fundHistoryProxies, [fundCode]: { proxy_code: proxyCode, source } };
-        saveHistoryProxies(next);
+        setFundHistoryProxies(next);
         runAnalysisWithProxies(next, fundSubstituteFor, false);
     };
 
     const onRemoveHistoryProxy = fundCode => {
         const next = { ...fundHistoryProxies };
         delete next[fundCode];
-        saveHistoryProxies(next);
+        setFundHistoryProxies(next);
         if (activeView === 'goal' && goalStep === 1) return clearAnalysisOutputs();
         runAnalysisWithProxies(next, fundSubstituteFor, false);
     };
@@ -441,11 +365,10 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         const revision = ++backtestRevision.current;
         setError(null);
         setLoading(prev => ({ ...prev, strategy: true }));
-        const researchSettings = { ...analysisSettings(), history_proxies: activeHistoryProxiesPayload() };
-
         try {
             const basePayload = {
-                ...researchSettings,
+                ...analysisSettings(),
+                history_proxies: activeHistoryProxiesPayload(),
                 ...executionSettings(),
                 ...transactionFeeInputs(),
                 weights: selectedPoint.weights,
@@ -453,21 +376,22 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
                 end_date: analysisResult?.history_window?.requested_end_date ?? analysisResult?.backtest_period?.end_date ?? endDate,
                 monthly_investment: parseFloat(monthlyInvestment) || 0
             };
-
             const [reference, actual] = await Promise.all([
                 postPortfolioRequest('backtest_strategies', {
-                    ...basePayload, available_existing_cash: 0, carry_cash: 0, carry_confirmed: true, initial_holdings: {}, initial_cash: 0, include_walk_forward: false
+                    ...basePayload, available_existing_cash: 0, carry_cash: 0, carry_confirmed: true,
+                    initial_holdings: {}, initial_cash: 0, include_walk_forward: false
                 }),
                 postPortfolioRequest('backtest_strategies', {
-                    ...basePayload, ...executionSettings(true), authorize_settled_next_period: settings.authorizeNext, initial_holdings: holdingInputs(),
-                    initial_cash: parseFloat(currentCash) || 0, include_walk_forward: true
+                    ...basePayload, ...executionSettings(true),
+                    authorize_settled_next_period: settings.authorizeNext,
+                    initial_holdings: holdingInputs(),
+                    initial_cash: parseFloat(currentCash) || 0,
+                    include_walk_forward: true
                 })
             ]);
-
             if (backtestRevision.current !== revision) return;
             setStrategyResult({
-                ...actual,
-                inputs: planInputs,
+                ...actual, inputs: planInputs,
                 ideal_fixed_target: reference.fixed_target,
                 actual_fixed_target: actual.fixed_target
             });
@@ -524,10 +448,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         setError(problem || null);
         if (problem) { setTargetPreview(null); return; }
         const matches = undo || isPathTarget(point) ? sameTargetSnapshot : sameTargetWeights;
-        if (hasConfirmedTarget && matches(selectedPoint, point)) {
-            setTargetPreview(null);
-            return;
-        }
+        if (hasConfirmedTarget && matches(selectedPoint, point)) { setTargetPreview(null); return; }
         setTargetNotice('');
         setTargetPreview({ point, undo });
     };
@@ -553,10 +474,7 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         setBudgetError('');
     };
 
-    const toggleActionChecked = key => {
-        setCheckedActions(prev => ({ ...prev, [key]: !prev[key] }));
-    };
-
+    const toggleActionChecked = key => setCheckedActions(prev => ({ ...prev, [key]: !prev[key] }));
     const openHome = () => setActiveView('home', () => setError(null));
     const openMonthly = (step = 1) => setActiveView('monthly', () => { setError(null); setMonthlyStep(step); });
     const openGoal = (step = 1) => setActiveView('goal', () => { setError(null); setGoalStep(step); });
@@ -583,7 +501,8 @@ export function useWorkbenchState({ t, language, onProgressChange, externalView,
         settings, historyActions,
         handleAddFundCode, handleRemoveAsset, handleFeeChange, handleBuyFeeChange, handleSellFeeChange,
         handleInvestmentLimitChange, handleAssetCategoryChange, handleSubstituteForChange,
-        onBindHistoryProxy, onApplyHistoryProxiesBatch, onSkipHistoryProxyPrecheck, onRemoveHistoryProxy, handleHoldingChange, handleClearStoredHolding, handleApplyHoldingsImport,
+        onBindHistoryProxy, onApplyHistoryProxiesBatch, onSkipHistoryProxyPrecheck, onRemoveHistoryProxy,
+        handleHoldingChange, handleClearStoredHolding, handleApplyHoldingsImport,
         updateBacktestDate, handleAnalysisSubmit, handleStrategySubmit, handleRunBacktest,
         handleExport, previewTarget, confirmTargetChange
     };

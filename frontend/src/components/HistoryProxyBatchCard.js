@@ -24,14 +24,7 @@ function buildInitialSelection(funds) {
     return { selected, choices };
 }
 
-export default function HistoryProxyBatchCard({
-    funds,
-    fundNames = {},
-    mode = 'precheck',
-    busy = false,
-    onApplyBatch,
-    onSkip
-}) {
+export default function HistoryProxyBatchCard({ funds, fundNames = {}, mode = 'precheck', busy = false, onApplyBatch, onSkip }) {
     const { t } = useLanguage();
     const fundKey = funds.map(f => f.code).join(',');
     const prevKeyRef = useRef(fundKey);
@@ -41,45 +34,30 @@ export default function HistoryProxyBatchCard({
     useEffect(() => {
         if (prevKeyRef.current === fundKey) return;
         prevKeyRef.current = fundKey;
-        const initial = buildInitialSelection(funds);
-        setSelectedMap(initial.selected);
-        setChoiceMap(initial.choices);
+        const init = buildInitialSelection(funds);
+        setSelectedMap(init.selected);
+        setChoiceMap(init.choices);
     }, [fundKey, funds]);
 
     if (!funds.length) return null;
 
-    const chosenEntries = funds
-        .filter(fund => selectedMap[fund.code])
-        .map(fund => {
-            const raw = choiceMap[fund.code];
-            const [proxyCode, source] = raw ? raw.split('|') : [
-                proxyCodeOf(fund.suggested_proxies[0]),
-                proxySourceOf(fund.suggested_proxies[0])
-            ];
-            return { fundCode: fund.code, proxyCode, source: source || 'auto' };
-        })
-        .filter(entry => entry.proxyCode);
-
-    const handleSubmit = () => {
-        if (chosenEntries.length > 0) onApplyBatch(chosenEntries);
-        else onSkip?.();
-    };
+    const chosenEntries = funds.filter(f => selectedMap[f.code]).map(f => {
+        const [proxyCode, source] = choiceMap[f.code]
+            ? choiceMap[f.code].split('|')
+            : [proxyCodeOf(f.suggested_proxies[0]), proxySourceOf(f.suggested_proxies[0])];
+        return { fundCode: f.code, proxyCode, source: source || 'auto' };
+    }).filter(e => e.proxyCode);
 
     const applyLabel = chosenEntries.length > 0
-        ? t(mode === 'precheck' ? 'goal_proxy_batch_apply' : 'goal_proxy_batch_apply_rerun')
-            .replace('{count}', chosenEntries.length)
+        ? t(mode === 'precheck' ? 'goal_proxy_batch_apply' : 'goal_proxy_batch_apply_rerun').replace('{count}', chosenEntries.length)
         : t('goal_proxy_batch_skip');
 
     return (
-        <section
-            className="decision-alert proxy-quick-banner proxy-batch-card"
-            aria-label={t('goal_proxy_banner_title').replace('{count}', funds.length)}
-        >
+        <section className="decision-alert proxy-quick-banner proxy-batch-card" aria-label={t('goal_proxy_banner_title').replace('{count}', funds.length)}>
             <AlertTriangle size={18} aria-hidden="true" />
             <div className="proxy-quick-body">
                 <strong>{t('goal_proxy_banner_title').replace('{count}', funds.length)}</strong>
                 <p>{t('goal_proxy_banner_desc')}</p>
-
                 <ul className="proxy-batch-list">
                     {funds.map(fund => {
                         const name = fund.name || fundNames[fund.code] || fund.code;
@@ -88,39 +66,22 @@ export default function HistoryProxyBatchCard({
                         return (
                             <li key={fund.code} className="proxy-batch-item">
                                 <label className="proxy-batch-check">
-                                    <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        disabled={busy}
-                                        onChange={e => setSelectedMap(prev => ({ ...prev, [fund.code]: e.target.checked }))}
-                                    />
+                                    <input type="checkbox" checked={checked} disabled={busy} onChange={e => setSelectedMap(p => ({ ...p, [fund.code]: e.target.checked }))} />
                                     <span className="proxy-batch-fund">
                                         <strong>{name}</strong>
                                         <span className="asset-code">{fund.code}</span>
                                         {fund.earliest_daily_date && (
-                                            <span className="ledger-pill">
-                                                {t('goal_proxy_inception_tag').replace('{date}', fund.earliest_daily_date)}
-                                            </span>
+                                            <span className="ledger-pill">{t('goal_proxy_inception_tag').replace('{date}', fund.earliest_daily_date)}</span>
                                         )}
                                     </span>
                                 </label>
                                 <div className="proxy-batch-target">
                                     {options.length > 1 ? (
-                                        <select
-                                            className="form-input"
-                                            aria-label={`${name} ${t('history_proxy')}`}
-                                            disabled={!checked || busy}
-                                            value={choiceMap[fund.code] || ''}
-                                            onChange={e => setChoiceMap(prev => ({ ...prev, [fund.code]: e.target.value }))}
-                                        >
+                                        <select className="form-input" aria-label={`${name} ${t('history_proxy')}`} disabled={!checked || busy} value={choiceMap[fund.code] || ''} onChange={e => setChoiceMap(p => ({ ...p, [fund.code]: e.target.value }))}>
                                             {options.map(item => {
                                                 const code = proxyCodeOf(item);
                                                 const source = proxySourceOf(item);
-                                                return (
-                                                    <option key={`${code}-${source}`} value={`${code}|${source}`}>
-                                                        ← {proxyNameOf(item)} ({code})
-                                                    </option>
-                                                );
+                                                return <option key={`${code}-${source}`} value={`${code}|${source}`}>← {proxyNameOf(item)} ({code})</option>;
                                             })}
                                         </select>
                                     ) : (
@@ -133,21 +94,13 @@ export default function HistoryProxyBatchCard({
                         );
                     })}
                 </ul>
-
                 <div className="inline-actions proxy-batch-actions">
-                    <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={busy || (mode !== 'precheck' && chosenEntries.length === 0)}
-                        onClick={handleSubmit}
-                    >
+                    <button type="button" className="btn btn-primary" disabled={busy || (mode !== 'precheck' && !chosenEntries.length)} onClick={() => (chosenEntries.length ? onApplyBatch(chosenEntries) : onSkip?.())}>
                         {applyLabel}
                         <ArrowRight size={15} aria-hidden="true" />
                     </button>
                     {mode === 'precheck' && onSkip && (
-                        <button type="button" className="btn btn-secondary" disabled={busy} onClick={onSkip}>
-                            {t('goal_proxy_batch_skip')}
-                        </button>
+                        <button type="button" className="btn btn-secondary" disabled={busy} onClick={onSkip}>{t('goal_proxy_batch_skip')}</button>
                     )}
                 </div>
             </div>

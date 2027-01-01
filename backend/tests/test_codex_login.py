@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent import codex_client
-from agent.codex_login import BrowserLogin
+from agent.codex_client import BrowserLogin
 from agent.service import AgentService
 from api import agent_routes
 from main import app

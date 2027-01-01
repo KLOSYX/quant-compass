@@ -8,8 +8,8 @@ import pytest
 
 from core.backtest import backtest_fixed_target
 from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
-from core.errors import InvalidInputError
-from core.portfolio import decompose_selected_weights
+from core.domain import InvalidInputError
+from core.risk import decompose_selected_weights
 from core.risk import estimate_account_risk
 
 

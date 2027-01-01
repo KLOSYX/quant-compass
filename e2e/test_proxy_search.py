@@ -8,7 +8,7 @@ from test_golden_journeys import ANALYZE_BUTTON, open_goal_step1, post_from_ui
 
 
 def test_find_and_apply_earlier_share(page, monkeypatch, tmp_path):
-    from core import data, proxy_catalog, proxy_search
+    from core import data, history_proxy
 
     funds = data._get_fund_list().copy()
     funds.loc["990002"] = ["示例中短债C", "债券型-中短债"]
@@ -26,10 +26,10 @@ def test_find_and_apply_earlier_share(page, monkeypatch, tmp_path):
         return values
 
     monkeypatch.setattr(data, "_get_fund_nav", nav)
-    monkeypatch.setattr(proxy_search, "suggest_etf_proxies_for_fund", lambda *args: [])
-    monkeypatch.setattr(proxy_catalog, "_summary", lambda *args: pd.DataFrame())
+    monkeypatch.setattr(history_proxy, "suggest_etf_proxies_for_fund", lambda *args: [])
+    monkeypatch.setattr(history_proxy, "_summary", lambda *args: pd.DataFrame())
     monkeypatch.setattr(
-        proxy_catalog, "_profile", lambda *args: ("示例债券指数", pd.NaT)
+        history_proxy, "_profile", lambda *args: ("示例债券指数", pd.NaT)
     )
     page.add_init_script("""
         localStorage.setItem('fundCodes', '["990001", "990002"]');

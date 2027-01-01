@@ -84,7 +84,7 @@ def test_silent_empty_dividend_drop_retries_and_reconciles(monkeypatch):
             return pd.DataFrame() if div_calls == 1 else real_div.copy()
         return pd.DataFrame()
 
-    monkeypatch.setattr("core.nav_reconciliation.time.sleep", lambda _s: None)
+    monkeypatch.setattr("core.nav_reconcile.time.sleep", lambda _s: None)
     monkeypatch.setattr("core.data.ak.fund_open_fund_info_em", fake_em)
     nav = _get_fund_nav("006662", "债券")
     assert div_calls == 2
@@ -107,7 +107,7 @@ def test_persistent_unexplained_cumulative_gap_still_fails_verification(monkeypa
             return pd.DataFrame()
         return pd.DataFrame()
 
-    monkeypatch.setattr("core.nav_reconciliation.time.sleep", lambda _s: None)
+    monkeypatch.setattr("core.nav_reconcile.time.sleep", lambda _s: None)
     monkeypatch.setattr("core.data.ak.fund_open_fund_info_em", fake_em)
     nav = _get_fund_nav("006662", "债券")
     assert div_calls == 3

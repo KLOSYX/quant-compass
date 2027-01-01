@@ -1,19 +1,50 @@
-"""Immutable domain contracts shared by data, strategy, and execution layers."""
+"""Core constants, errors, validation, asset classification, and immutable domain contracts."""
 
 from __future__ import annotations
 
-import hashlib
-import json
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import date, datetime
 from enum import Enum
-from typing import Any, Literal, Mapping
+import hashlib
+import json
+import math
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 
-from core.validation import finite_number, non_negative_number
+# --- Configuration constants ---
+DEFAULT_STRATEGY_MODE = "fixed_weight"
+VALID_STRATEGY_MODES = {DEFAULT_STRATEGY_MODE}
+DEFAULT_ESTIMATION_WINDOW = 36
+DEFAULT_CVAR_CONFIDENCE = 0.95
+DEFAULT_CVAR_LIMIT = 0.08
+DEFAULT_MAX_DRAWDOWN_LIMIT = 0.20
+DEFAULT_RISK_HORIZON_DAYS = 21
+MIN_CVAR_TAIL_OBSERVATIONS = 5
+MIN_SORTINO_DOWNSIDE_OBSERVATIONS = 3
+MIN_WALK_FORWARD_EVALUATION_MONTHS = 24
+MIN_COVARIANCE_ABLATION_SEGMENT_MONTHS = 12
+COVARIANCE_SHRINKAGE = 0.20
+DEFAULT_APPLY_FUND_FEES_TO_HISTORY = False
+MIN_WALK_FORWARD_TRAIN_MONTHS = 24
+DEFAULT_REBALANCE_BAND = 0.02
 
+# --- Asset classification ---
+ASSET_CATEGORIES = (
+    "equity",
+    "bond",
+    "commodity",
+    "gold",
+    "money_market",
+    "cash_equivalent",
+    "other",
+)
+DEFAULT_ASSET_CATEGORY = "other"
+RISK_ASSET_CATEGORIES = frozenset({"equity", "bond", "commodity", "gold", "other"})
+NO_OBSERVATIONS_AT_CUTOFF = "no_observations_at_cutoff"
 
 ReturnQualityStatus = Literal["verified", "reconciled", "partial", "unsupported"]
 AvailabilityQuality = Literal["observed", "inferred"]
@@ -22,6 +53,121 @@ CorporateActionKind = Literal["cash_distribution", "split"]
 LimitBasis = Literal["gross_cash_out", "net_asset_add"]
 
 
+# --- Domain errors ---
+class DomainError(Exception):
+    """Base class for expected domain failures."""
+
+
+class InvalidInputError(DomainError, ValueError):
+    """Inputs cannot be used to compute the requested result."""
+
+
+class FundListUnavailableError(DomainError):
+    """The fund directory could not be initialized."""
+
+
+class FundNavUnavailableError(DomainError):
+    """The requested fund's NAV could not be retrieved or processed."""
+
+
+# --- Numeric validation ---
+def finite_number(value: Any, name: str) -> float:
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"{name} must be finite")
+    return parsed
+
+
+def non_negative_number(value: Any, name: str, *, epsilon: float = 1e-9) -> float:
+    parsed = finite_number(value, name)
+    if parsed < -epsilon:
+        raise ValueError(f"{name} must be non-negative")
+    return max(0.0, parsed)
+
+
+def unit_interval_number(value: Any, name: str, *, include_one: bool = True) -> float:
+    parsed = finite_number(value, name)
+    if parsed < 0.0 or (parsed > 1.0 if include_one else parsed >= 1.0):
+        raise ValueError(
+            f"{name} must be within {'[0, 1]' if include_one else '[0, 1)'}"
+        )
+    return parsed
+
+
+def validate_finite_mapping(
+    values: Mapping[str, object] | None,
+    name: str,
+    *,
+    non_negative: bool = False,
+) -> dict[str, float]:
+    parser = non_negative_number if non_negative else finite_number
+    return {str(k): parser(v, f"{name} {k}") for k, v in (values or {}).items()}
+
+
+# --- Classification helpers ---
+def normalize_asset_categories(
+    fund_codes: Sequence[str], asset_categories: Mapping[str, str] | None
+) -> dict[str, str]:
+    codes = list(dict.fromkeys(fund_codes))
+    supplied = asset_categories or {}
+    unknown = sorted(set(supplied) - set(codes))
+    if unknown:
+        raise ValueError(
+            "asset_categories contain assets outside the current analysis universe: "
+            + ", ".join(unknown)
+        )
+    normalized = {}
+    for code in codes:
+        default = "cash_equivalent" if code == "RiskFree" else DEFAULT_ASSET_CATEGORY
+        category = str(supplied.get(code, default)).strip()
+        if category not in ASSET_CATEGORIES:
+            raise ValueError(f"invalid asset category for {code}: {category!r}")
+        normalized[code] = category
+    return normalized
+
+
+def aggregate_category_values(
+    asset_values: Mapping[str, float], asset_categories: Mapping[str, str]
+) -> dict[str, float]:
+    totals: dict[str, float] = defaultdict(float)
+    for code, raw_value in asset_values.items():
+        value = float(raw_value or 0.0)
+        if value <= 0:
+            continue
+        category = asset_categories.get(code, DEFAULT_ASSET_CATEGORY)
+        if category not in ASSET_CATEGORIES:
+            raise ValueError(f"invalid asset category for {code}: {category!r}")
+        totals[category] += value
+    return dict(totals)
+
+
+def calculate_exposure_metrics(
+    asset_values: Mapping[str, float],
+    *,
+    total_wealth: float,
+    asset_categories: Mapping[str, str],
+) -> dict[str, object]:
+    category_values = aggregate_category_values(asset_values, asset_categories)
+    denom = max(0.0, float(total_wealth or 0.0))
+    exposures = {
+        cat: (val / denom if denom > 0 else 0.0) for cat, val in category_values.items()
+    }
+    return {
+        "category_values": category_values,
+        "category_exposures": exposures,
+        "equity_exposure": exposures.get("equity", 0.0),
+        "risk_asset_exposure": sum(
+            exp for cat, exp in exposures.items() if cat in RISK_ASSET_CATEGORIES
+        ),
+    }
+
+
+# --- Canonical hashing ---
 def _canonicalize(value: Any) -> Any:
     if is_dataclass(value):
         return _canonicalize(asdict(value))
@@ -31,8 +177,8 @@ def _canonicalize(value: Any) -> Any:
         return value.value
     if isinstance(value, Mapping):
         return {
-            str(key): _canonicalize(item)
-            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+            str(k): _canonicalize(v)
+            for k, v in sorted(value.items(), key=lambda pair: str(pair[0]))
         }
     if isinstance(value, (set, frozenset)):
         return sorted((_canonicalize(item) for item in value), key=repr)
@@ -40,17 +186,15 @@ def _canonicalize(value: Any) -> Any:
         return [_canonicalize(item) for item in value]
     if isinstance(value, pd.Series):
         return {
-            "index": [_canonicalize(item) for item in value.index],
-            "values": [_canonicalize(item) for item in value.tolist()],
+            "index": [_canonicalize(i) for i in value.index],
+            "values": [_canonicalize(v) for v in value.tolist()],
             "name": value.name,
         }
     if isinstance(value, pd.DataFrame):
         return {
-            "index": [_canonicalize(item) for item in value.index],
-            "columns": [str(item) for item in value.columns],
-            "values": [
-                [_canonicalize(item) for item in row] for row in value.to_numpy()
-            ],
+            "index": [_canonicalize(i) for i in value.index],
+            "columns": [str(c) for c in value.columns],
+            "values": [[_canonicalize(v) for v in row] for row in value.to_numpy()],
         }
     if isinstance(value, (pd.Timestamp, datetime, date)):
         return pd.Timestamp(value).isoformat()
@@ -69,6 +213,21 @@ def canonical_hash(value: Any) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+# --- Immutable market & execution contracts ---
+def _validated_series(values: pd.Series, name: str) -> pd.Series:
+    if not isinstance(values, pd.Series):
+        raise ValueError(f"{name} must be a pandas Series")
+    parsed = values.astype(float).replace([np.inf, -np.inf], np.nan)
+    if parsed.isna().any():
+        raise ValueError(f"{name} must contain only finite observations")
+    if (parsed <= 0).any():
+        raise ValueError(f"{name} must be strictly positive")
+    parsed.index = pd.to_datetime(parsed.index)
+    if parsed.index.has_duplicates:
+        raise ValueError(f"{name} index must not contain duplicates")
+    return parsed.sort_index()
 
 
 @dataclass(frozen=True)
@@ -92,34 +251,20 @@ class CorporateAction:
             "cash_per_share",
             non_negative_number(self.cash_per_share, "cash_per_share"),
         )
-        split_ratio = finite_number(self.split_ratio, "split_ratio")
-        if split_ratio <= 0:
+        ratio = finite_number(self.split_ratio, "split_ratio")
+        if ratio <= 0:
             raise ValueError("split_ratio must be positive")
-        object.__setattr__(self, "split_ratio", split_ratio)
-        for field_name in (
+        object.__setattr__(self, "split_ratio", ratio)
+        for attr in (
             "record_date",
             "ex_date",
             "payment_date",
             "confirmation_date",
             "observed_at",
         ):
-            raw = getattr(self, field_name)
+            raw = getattr(self, attr)
             if raw is not None:
-                object.__setattr__(self, field_name, pd.Timestamp(raw))
-
-
-def _validated_series(values: pd.Series, name: str) -> pd.Series:
-    if not isinstance(values, pd.Series):
-        raise ValueError(f"{name} must be a pandas Series")
-    parsed = values.astype(float).replace([np.inf, -np.inf], np.nan)
-    if parsed.isna().any():
-        raise ValueError(f"{name} must contain only finite observations")
-    if (parsed <= 0).any():
-        raise ValueError(f"{name} must be strictly positive")
-    parsed.index = pd.to_datetime(parsed.index)
-    if parsed.index.has_duplicates:
-        raise ValueError(f"{name} index must not contain duplicates")
-    return parsed.sort_index()
+                object.__setattr__(self, attr, pd.Timestamp(raw))
 
 
 @dataclass(frozen=True)
@@ -166,15 +311,12 @@ class ReturnQuality:
     def __post_init__(self) -> None:
         if self.status not in {"verified", "reconciled", "partial", "unsupported"}:
             raise ValueError("invalid return quality status")
-        for name in ("reconciliation_error", "reconciliation_tolerance"):
-            value = getattr(self, name)
-            if value is not None:
-                object.__setattr__(self, name, non_negative_number(value, name))
+        for attr in ("reconciliation_error", "reconciliation_tolerance"):
+            val = getattr(self, attr)
+            if val is not None:
+                object.__setattr__(self, attr, non_negative_number(val, attr))
         if self.availability_quality not in {"observed", "inferred"}:
             raise ValueError("invalid availability_quality")
-
-
-NO_OBSERVATIONS_AT_CUTOFF = "no_observations_at_cutoff"
 
 
 def asset_return_verified(
@@ -215,38 +357,40 @@ class MarketSnapshot:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "fetched_at", pd.Timestamp(self.fetched_at))
-        normalized_available = {
-            str(code): pd.Timestamp(timestamp)
-            for code, timestamp in self.available_at.items()
-        }
-        object.__setattr__(self, "available_at", normalized_available)
+        avail = {str(c): pd.Timestamp(ts) for c, ts in self.available_at.items()}
+        object.__setattr__(self, "available_at", avail)
         codes = set(self.price_series)
         if codes != set(self.total_return_series) or codes != set(self.return_quality):
             raise ValueError(
                 "market snapshot series and quality must cover identical assets"
             )
-        if codes != set(normalized_available):
+        if codes != set(avail):
             raise ValueError("available_at must cover every market snapshot asset")
         for code in codes:
-            quality = self.return_quality[code]
-            missing = NO_OBSERVATIONS_AT_CUTOFF in quality.warnings
+            q = self.return_quality[code]
+            missing = NO_OBSERVATIONS_AT_CUTOFF in q.warnings
             if (
                 self.price_series[code].values.empty != missing
                 or self.total_return_series[code].values.empty != missing
-                or (missing and quality.status != "unsupported")
+                or (missing and q.status != "unsupported")
             ):
                 raise ValueError("empty histories must record missing cutoff evidence")
         if not self.data_hash:
-            hash_input = {
-                "prices": self.price_series,
-                "total_returns": self.total_return_series,
-                "actions": self.corporate_actions,
-                "quality": self.return_quality,
-                "fetched_at": self.fetched_at,
-                "available_at": normalized_available,
-                "source": self.source,
-            }
-            object.__setattr__(self, "data_hash", canonical_hash(hash_input))
+            object.__setattr__(
+                self,
+                "data_hash",
+                canonical_hash(
+                    {
+                        "prices": self.price_series,
+                        "total_returns": self.total_return_series,
+                        "actions": self.corporate_actions,
+                        "quality": self.return_quality,
+                        "fetched_at": self.fetched_at,
+                        "available_at": avail,
+                        "source": self.source,
+                    }
+                ),
+            )
 
 
 @dataclass(frozen=True)
@@ -259,8 +403,7 @@ class ExecutionAmount:
         gross = non_negative_number(self.gross_cash_out, "gross_cash_out")
         net = non_negative_number(self.net_asset_add, "net_asset_add")
         fee = non_negative_number(self.buy_fee, "buy_fee")
-        tolerance = max(1e-8, gross * 1e-10)
-        if abs(gross - net - fee) > tolerance:
+        if abs(gross - net - fee) > max(1e-8, gross * 1e-10):
             raise ValueError("gross_cash_out must equal net_asset_add plus buy_fee")
         object.__setattr__(self, "gross_cash_out", gross)
         object.__setattr__(self, "net_asset_add", net)

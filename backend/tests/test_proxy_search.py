@@ -3,12 +3,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from core import (
-    data,
-    history_proxy as history,
-    proxy_catalog as catalog,
-    proxy_search as search,
-)
+from core import data, history_proxy as history
 from main import app
 
 REQUEST = dict(
@@ -40,15 +35,18 @@ def market(monkeypatch):
         {"基金简称": names, "基金类型": "债券型-中短债"}, index=symbols
     )
     monkeypatch.setattr(data, "FUND_LIST_CACHE", frame)
-    monkeypatch.setattr(search, "suggest_etf_proxies_for_fund", lambda *a: [])
+    monkeypatch.setattr(history, "suggest_etf_proxies_for_fund", lambda *a: [])
     monkeypatch.setattr(history, "search_offline_etfs", lambda *a: [])
-    monkeypatch.setattr(search, "_etf_nav_total_return", lambda code: real)
-    monkeypatch.setattr(history, "_etf_nav_total_return", lambda code: series)
     monkeypatch.setattr(
-        catalog, "_profile", lambda code, week: ("中债综合财富指数", pd.NaT)
+        history,
+        "_etf_nav_total_return",
+        lambda code: real if code == "000001" else series,
+    )
+    monkeypatch.setattr(
+        history, "_profile", lambda code, week: ("中债综合财富指数", pd.NaT)
     )
     ranks = pd.DataFrame(
-        {h: np.arange(len(names)) + i for i, h in enumerate(catalog.HORIZONS)},
+        {h: np.arange(len(names)) + i for i, h in enumerate(history.HORIZONS)},
         index=symbols,
     )
     ranks["日期"] = pd.Timestamp("2026-12-17")
@@ -56,7 +54,7 @@ def market(monkeypatch):
         {"成立日期": ["2024-05-21", "2022-12-01"] + ["2020-01-01"] * 6}, index=symbols
     )
     monkeypatch.setattr(
-        catalog, "_summary", lambda kind, *a: ranks if kind == "ranks" else dates
+        history, "_summary", lambda kind, *a: ranks if kind == "ranks" else dates
     )
     return real, series
 
@@ -99,19 +97,23 @@ def test_effective_start_and_confirmation_recheck(market, monkeypatch):
 
 
 def test_profile_catches_late_inception_before_downloading(market, monkeypatch):
+    real, _ = market
     monkeypatch.setattr(
-        catalog,
+        history,
         "_profile",
         lambda *args: ("相同的业绩基准", pd.Timestamp("2022-12-01")),
     )
     monkeypatch.setattr(
-        history, "_etf_nav_total_return", lambda code: pytest.fail("too new")
+        history,
+        "_etf_nav_total_return",
+        lambda code: real if code == "000001" else pytest.fail("too new"),
     )
-    result = search.search_proxies(**REQUEST)
+    result = history.search_proxies(**REQUEST)
     assert result["screened"] > 0 and result["checked"] == 0
 
 
 def test_search_budgets_and_partial_failure(market, monkeypatch):
+    real, _ = market
     profiles, navs = [], []
 
     def missing(code, *args):
@@ -119,12 +121,14 @@ def test_search_budgets_and_partial_failure(market, monkeypatch):
         raise ValueError()
 
     def unavailable(code):
+        if code == "000001":
+            return real
         navs.append(code)
         raise TimeoutError()
 
-    monkeypatch.setattr(catalog, "_profile", missing)
+    monkeypatch.setattr(history, "_profile", missing)
     monkeypatch.setattr(history, "_etf_nav_total_return", unavailable)
-    result = search.search_proxies(**REQUEST)
+    result = history.search_proxies(**REQUEST)
     assert len(profiles) == 6 and len(set(navs)) == 3
     assert result["unavailable"] == ["nav", "profiles"]
     assert not result["candidates"]
@@ -133,7 +137,7 @@ def test_search_budgets_and_partial_failure(market, monkeypatch):
 def test_offline_coverage_avoids_catalog_and_validates(market, monkeypatch):
     _, series = market
     monkeypatch.setattr(
-        search,
+        history,
         "suggest_etf_proxies_for_fund",
         lambda *a: [
             dict(
@@ -148,19 +152,19 @@ def test_offline_coverage_avoids_catalog_and_validates(market, monkeypatch):
         history, "load_offline_etf_adjusted_series", lambda code: series
     )
     monkeypatch.setattr(
-        search, "shortlist", lambda *args: pytest.fail("unnecessary fetch")
+        history, "shortlist", lambda *args: pytest.fail("unnecessary fetch")
     )
-    result = search.search_proxies(**REQUEST)
+    result = history.search_proxies(**REQUEST)
     assert result["candidates"][0]["source"] == "offline_etf_price"
 
 
 def test_non_overlapping_fingerprint_ignores_stale_and_future_data():
     frame = pd.DataFrame(
         [[1, 2, 4, 8], [1, 2, 4, 8], [0, 3, 4, 8], [1, 2, 4, 8]],
-        columns=catalog.HORIZONS,
+        columns=history.HORIZONS,
     )
     frame["日期"] = pd.to_datetime(["2026-12-16"] * 3 + ["2026-12-15"])
-    distances = catalog._distances(frame, 0, pd.Timestamp("2026-12-18"))
+    distances = history._distances(frame, 0, pd.Timestamp("2026-12-18"))
     assert distances[1] == 0 < distances[2] and 3 not in distances
-    assert not catalog._distances(frame, 0, pd.Timestamp("2025-12-18"))
-    assert not catalog._distances(frame, 0, pd.Timestamp("2027-01-18"))
+    assert not history._distances(frame, 0, pd.Timestamp("2025-12-18"))
+    assert not history._distances(frame, 0, pd.Timestamp("2027-01-18"))

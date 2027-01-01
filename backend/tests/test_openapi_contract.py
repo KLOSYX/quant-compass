@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pandas as pd
 import pytest
 from api import routes
-from core.audit_store import AuditStore
+from core.audit import AuditStore
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 from main import app

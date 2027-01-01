@@ -14,7 +14,7 @@ from core.backtest import (
     backtest_fixed_target,
     backtest_lump_sum,
 )
-from core.cash_carryover import (
+from core.ledger import (
     settle_opening_sale_proceeds,
     update_reusable_cash_after_execution,
 )
@@ -23,7 +23,7 @@ from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_m
 from core.domain import CorporateAction, ReturnQuality
 from core.execution import execute_monthly_plan
 from core.ledger import AccountUnitLedger
-from core.limits import max_executable_period_buy
+from core.execution_optimizer import max_executable_period_buy
 from core.walk_forward import evaluate_executable_walk_forward
 from main import app
 

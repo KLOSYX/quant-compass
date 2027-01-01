@@ -1,18 +1,132 @@
+"""Cent-accurate cash settlement, reserve repair, and monthly plan execution."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_FLOOR
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 import math
-from typing import Mapping, Sequence
 
 import pandas as pd
 
-from core.monthly_cash import money, net_buy, net_sale, floor_cash, repair_sales
+from core.domain import non_negative_number, unit_interval_number
 from core.execution_optimizer import allocate_buy_amounts
-from core.limits import effective_period_gross_limit, max_executable_period_buy
-from core.rebalance_rounding import (
-    EXECUTION_EPSILON,
+from core.limits import (
+    concentrated_min_buy,
     distribute_step_rounding_remainder,
+    effective_period_gross_limit,
+    max_executable_period_buy,
 )
-from core.validation import non_negative_number, unit_interval_number
+
+__all__ = [
+    "EXECUTION_EPSILON",
+    "Capital",
+    "ExecutionResult",
+    "FundExecution",
+    "capital_for",
+    "distribute_step_rounding_remainder",
+    "execute_monthly_plan",
+    "floor_cash",
+    "minimum_sale",
+    "money",
+    "net_buy",
+    "net_sale",
+    "repair_gross",
+    "repair_sales",
+]
+
+EXECUTION_EPSILON = 1e-9
+
+
+def money(v, rounding=ROUND_HALF_UP) -> float:
+    return float(Decimal(str(v)).quantize(Decimal("0.01"), rounding=rounding))
+
+
+def floor_cash(v) -> float:
+    return money(v, ROUND_FLOOR)
+
+
+def net_buy(gross, rate) -> float:
+    return money(Decimal(str(gross)) / (1 + Decimal(str(rate))))
+
+
+def net_sale(gross, rate) -> float:
+    g = Decimal(str(money(gross)))
+    return money(g - Decimal(str(money(g * Decimal(str(rate))))))
+
+
+def repair_gross(need, rate) -> float:
+    return money(Decimal(str(need)) / (1 - Decimal(str(rate))), ROUND_CEILING)
+
+
+def minimum_sale(buy, upper, fee) -> float:
+    lo, hi = 0, round(100 * upper)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if net_sale(mid / 100, fee) >= buy:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo / 100
+
+
+@dataclass(frozen=True)
+class Capital:
+    budget: float
+    base: float
+    carry: float
+    deficit: float
+    pending: float
+    repair: float
+
+
+def capital_for(state, context) -> Capital:
+    c, m, a, r = (
+        state.cash,
+        context.monthly_budget,
+        context.available_existing_cash,
+        context.minimum_cash_reserve,
+    )
+    budget = min(m + a, max(0, c + m - r))
+    if (
+        a > c + 1e-9
+        or context.carry_cash > min(c - a, max(0, c + m - r - budget)) + 1e-8
+    ):
+        raise ValueError(
+            "carry_cash or available_existing_cash cannot exceed available cash after reserve"
+        )
+    carry = context.carry_cash if context.carry_confirmed else 0.0
+    deficit, repair = max(0, r - c - m), context.pending_reserve_proceeds
+    pending = context.pending_sale_proceeds - repair
+    base = max(
+        0,
+        sum(state.holdings.values())
+        + budget
+        + carry
+        + pending
+        - max(0, deficit - repair),
+    )
+    return Capital(budget, base, carry, deficit, pending, repair)
+
+
+def repair_sales(codes, sellable, sales, fees, required, pending, rf_fee):
+    rates = {**fees, "RiskFree": rf_fee}
+    need = money(
+        required
+        - sum(net_sale(v, rates[k]) for k, v in (*pending.items(), *sales.items()))
+    )
+    repairs = {}
+    for code in ["RiskFree", *sorted(codes, key=lambda k: (rates[k], k))]:
+        if need <= 0:
+            break
+        if sales.get(code, 0) > 0 or pending.get(code, 0) > 0:
+            continue
+        if (
+            gross := min(floor_cash(sellable[code]), repair_gross(need, rates[code]))
+        ) > 0:
+            repairs[code] = gross
+            need = money(need - net_sale(gross, rates[code]))
+    return repairs, sum(net_sale(g, rates[k]) for k, g in repairs.items()), max(0, need)
 
 
 @dataclass(frozen=True)
@@ -36,22 +150,15 @@ class FundExecution:
 
     @property
     def action(self) -> str:
-        if self.gross_sell > EXECUTION_EPSILON:
-            return "Sell"
-        if self.gross_buy > EXECUTION_EPSILON:
-            return "Buy"
-        return "Hold"
+        return (
+            "Sell"
+            if self.gross_sell > EXECUTION_EPSILON
+            else ("Buy" if self.gross_buy > EXECUTION_EPSILON else "Hold")
+        )
 
 
 @dataclass(frozen=True)
 class ExecutionResult:
-    """Net sales are period flows. Pending balances include opening receivables.
-
-    The low-level executor starts with an empty receivable ledger. plan_month
-    carries opening balances forward once, before ledger.apply_execution replaces
-    the two closing balances.
-    """
-
     funds: Mapping[str, FundExecution]
     total_gross_buy: float
     total_gross_sell: float
@@ -72,11 +179,11 @@ class ExecutionResult:
     transaction_fees: float = 0.0
 
 
-def _non_negative(value, name: str) -> float:
+def _nn(value, name: str) -> float:
     return non_negative_number(value, name, epsilon=EXECUTION_EPSILON)
 
 
-def _fee_rate(value, name: str) -> float:
+def _fee(value, name: str) -> float:
     return unit_interval_number(value, name, include_one=False)
 
 
@@ -91,7 +198,7 @@ def execute_monthly_plan(
     buy_fees: Mapping[str, float] | None,
     sell_fees: Mapping[str, float] | None,
     investment_limits: Mapping[str, object] | None,
-    timestamp,
+    timestamp=None,
     minimum_cash_reserve: float = 0.0,
     exit_fund_codes: Sequence[str] | None = None,
     reuse_settled_sale_proceeds: bool = False,
@@ -114,198 +221,182 @@ def execute_monthly_plan(
     pending_sell_amounts: Mapping[str, float] | None = None,
     existing_pending_proceeds: float = 0.0,
 ) -> ExecutionResult:
-    """Execute one fixed-budget contribution against theoretical target values."""
     codes = list(dict.fromkeys(fund_codes))
-    code_set = set(codes)
-    exits = set(exit_fund_codes or [])
-    buy_fees = buy_fees or {}
-    sell_fees = sell_fees or {}
-    planned_sales = planned_sales or {}
-    pending_sell_amounts = pending_sell_amounts or {}
-    redemption_limits = redemption_limits or {}
+    code_set, exits = set(codes), set(exit_fund_codes or ())
+    buy_fees, sell_fees = buy_fees or {}, sell_fees or {}
+    planned_sales, pending_sell_amounts, redemption_limits = (
+        planned_sales or {},
+        pending_sell_amounts or {},
+        redemption_limits or {},
+    )
 
-    unknown_current = sorted(
-        code
-        for code, value in current_holdings.items()
-        if code not in code_set and _non_negative(value, f"holding {code}") > 0
-    )
-    if unknown_current:
-        raise ValueError(
-            "current_holdings contain assets outside the execution universe: "
-            + ", ".join(unknown_current)
-        )
-    unknown_targets = sorted(
-        code
-        for code, value in target_holdings.items()
-        if code not in code_set and _non_negative(value, f"target {code}") > 0
-    )
-    if unknown_targets:
-        raise ValueError(
-            "target_holdings contain assets outside the execution universe: "
-            + ", ".join(unknown_targets)
-        )
-    unknown_exits = sorted(exits - code_set)
-    if unknown_exits:
+    for label, src in (
+        ("current_holdings", current_holdings),
+        ("target_holdings", target_holdings),
+    ):
+        if bad := sorted(
+            c
+            for c, v in src.items()
+            if c not in code_set and _nn(v, f"{label} {c}") > 0
+        ):
+            raise ValueError(
+                f"{label} contain assets outside the execution universe: "
+                + ", ".join(bad)
+            )
+    if bad := sorted(exits - code_set):
         raise ValueError(
             "exit_fund_codes contain assets outside the current analysis universe: "
-            + ", ".join(unknown_exits)
+            + ", ".join(bad)
         )
 
-    current = {
-        code: _non_negative(current_holdings.get(code, 0.0), f"holding {code}")
-        for code in codes
-    }
-    targets = {
-        code: _non_negative(target_holdings.get(code, 0.0), f"target {code}")
-        for code in codes
-    }
-    weights = {
-        code: _non_negative(target_weights.get(code, 0.0), f"weight {code}")
-        for code in codes
-    }
-    conflicting_exits = sorted(
-        code
-        for code in exits
-        if targets[code] > EXECUTION_EPSILON or weights[code] > EXECUTION_EPSILON
-    )
-    if conflicting_exits:
+    current = {c: _nn(current_holdings.get(c, 0.0), f"holding {c}") for c in codes}
+    targets = {c: _nn(target_holdings.get(c, 0.0), f"target {c}") for c in codes}
+    weights = {c: _nn(target_weights.get(c, 0.0), f"weight {c}") for c in codes}
+    if bad := sorted(
+        c
+        for c in exits
+        if targets[c] > EXECUTION_EPSILON or weights[c] > EXECUTION_EPSILON
+    ):
         raise ValueError(
-            "exit_fund_codes must have zero target weight: "
-            + ", ".join(conflicting_exits)
+            "exit_fund_codes must have zero target weight: " + ", ".join(bad)
         )
 
-    cash_before = _non_negative(current_cash, "current_cash")
-    external_budget = _non_negative(monthly_budget, "monthly_budget")
-    cash_reserve = _non_negative(minimum_cash_reserve, "minimum_cash_reserve")
-    risk_free_before = _non_negative(current_risk_free, "current_risk_free")
-    risk_free_target = _non_negative(target_risk_free, "target_risk_free")
-    available_existing_cash = _non_negative(
-        available_existing_cash, "available_existing_cash"
+    cash_before, ext_budget, cash_reserve = (
+        _nn(current_cash, "current_cash"),
+        _nn(monthly_budget, "monthly_budget"),
+        _nn(minimum_cash_reserve, "minimum_cash_reserve"),
     )
-    existing_pending_proceeds = _non_negative(
-        existing_pending_proceeds, "existing_pending_proceeds"
+    rf_before, rf_target = (
+        _nn(current_risk_free, "current_risk_free"),
+        _nn(target_risk_free, "target_risk_free"),
     )
-    if available_existing_cash > cash_before + EXECUTION_EPSILON:
+    avail_cash, existing_pending = (
+        _nn(available_existing_cash, "available_existing_cash"),
+        _nn(existing_pending_proceeds, "existing_pending_proceeds"),
+    )
+    min_purch, step = (
+        _nn(min_purchase_amount, "min_purchase_amount"),
+        _nn(amount_step, "amount_step"),
+    )
+    if avail_cash > cash_before + EXECUTION_EPSILON:
         raise ValueError("available_existing_cash cannot exceed current_cash")
-    for mapping in (planned_sales, pending_sell_amounts, redemption_limits):
-        if set(mapping) - (code_set | {"RiskFree"}):
-            raise ValueError(
-                "sell settings contain assets outside the execution universe"
-            )
-
-    def available_to_sell(code, holding):
-        pending = _non_negative(
-            pending_sell_amounts.get(code, 0), f"pending sell {code}"
+    if any(
+        set(m) - (code_set | {"RiskFree"})
+        for m in (planned_sales, pending_sell_amounts, redemption_limits)
+    ):
+        raise ValueError("sell settings contain assets outside the execution universe")
+    if reuse_settled_sale_proceeds or step <= 0:
+        raise ValueError(
+            "reuse_settled_sale_proceeds is retired"
+            if reuse_settled_sale_proceeds
+            else "amount_step must be positive"
         )
-        if pending > holding + EXECUTION_EPSILON:
+    cash_target = max(cash_reserve, _nn(target_cash, "target_cash"))
+
+    def sellable_for(code: str, holding: float) -> float:
+        pend = _nn(pending_sell_amounts.get(code, 0), f"pending sell {code}")
+        if pend > holding + EXECUTION_EPSILON:
             raise ValueError(f"pending sell {code} exceeds current holding")
-        limit = _non_negative(
-            redemption_limits.get(code, holding), f"redemption limit {code}"
+        return (
+            0.0
+            if pend
+            else floor_cash(
+                max(
+                    0.0,
+                    min(
+                        holding,
+                        _nn(
+                            redemption_limits.get(code, holding),
+                            f"redemption limit {code}",
+                        ),
+                    ),
+                )
+            )
         )
-        return 0.0 if pending else floor_cash(max(0.0, min(holding, limit)))
 
-    sellable = {code: available_to_sell(code, value) for code, value in current.items()}
-    safe_sellable = available_to_sell("RiskFree", risk_free_before)
-    cash_target = max(cash_reserve, _non_negative(target_cash, "target_cash"))
-    minimum_purchase = _non_negative(min_purchase_amount, "min_purchase_amount")
-    step = _non_negative(amount_step, "amount_step")
-    if step <= 0:
-        raise ValueError("amount_step must be positive")
-
+    sellable = {c: sellable_for(c, v) for c, v in current.items()}
+    safe_sellable = sellable_for("RiskFree", rf_before)
     sell_amounts = {
-        code: sellable[code]
-        if code in exits
-        else min(
-            sellable[code],
-            _non_negative(planned_sales.get(code, 0), f"planned sale {code}"),
-        )
-        for code in codes
+        c: sellable[c]
+        if c in exits
+        else min(sellable[c], _nn(planned_sales.get(c, 0), f"planned sale {c}"))
+        for c in codes
     }
-    sell_fee_rates = {
-        code: _fee_rate(sell_fees.get(code, 0.0), f"sell fee {code}") for code in codes
-    }
-    risk_free_sell_fee = _fee_rate(sell_fees.get("RiskFree", 0.0), "RiskFree sell fee")
-    risk_free_buy_fee = _fee_rate(buy_fees.get("RiskFree", 0.0), "RiskFree buy fee")
-    risk_free_sale = min(
-        safe_sellable,
-        _non_negative(planned_sales.get("RiskFree", 0), "planned safe sale"),
+    sell_rates = {c: _fee(sell_fees.get(c, 0.0), f"sell fee {c}") for c in codes}
+    rf_sell_fee, rf_buy_fee = (
+        _fee(sell_fees.get("RiskFree", 0.0), "RiskFree sell fee"),
+        _fee(buy_fees.get("RiskFree", 0.0), "RiskFree buy fee"),
     )
-    if reuse_settled_sale_proceeds:
-        raise ValueError("reuse_settled_sale_proceeds is retired")
-    remaining_shortfall = reserve_repair_net_sell = 0.0
+    rf_sale = min(
+        safe_sellable, _nn(planned_sales.get("RiskFree", 0), "planned safe sale")
+    )
+
+    rem_shortfall = repair_net_sell = 0.0
     if repair_cash_reserve:
-        repairs, reserve_repair_net_sell, remaining_shortfall = repair_sales(
+        repairs, repair_net_sell, rem_shortfall = repair_sales(
             codes,
             {**sellable, "RiskFree": safe_sellable},
             sell_amounts,
-            sell_fee_rates,
-            cash_reserve - cash_before - external_budget - existing_pending_proceeds,
+            sell_rates,
+            cash_reserve - cash_before - ext_budget - existing_pending,
             pending_sell_amounts,
-            risk_free_sell_fee,
+            rf_sell_fee,
         )
-        risk_free_sale = repairs.pop("RiskFree", 0.0)
+        rf_sale = repairs.pop("RiskFree", 0.0)
         sell_amounts.update(repairs)
-    net_sell_proceeds = {
-        code: net_sale(sell_amounts[code], sell_fee_rates[code]) for code in codes
-    }
-    total_gross_sell = sum(sell_amounts.values()) + risk_free_sale
-    total_net_sell = money(
-        sum(net_sell_proceeds.values()) + net_sale(risk_free_sale, risk_free_sell_fee)
-    )
-    reusable_sales = 0.0
-    post_sell_holdings = {code: current[code] - sell_amounts[code] for code in codes}
-    aggregate_gap = sum(max(0.0, targets[k] - post_sell_holdings[k]) for k in codes)
-    if not independent_gaps:
-        aggregate_gap = max(0, sum(targets.values()) - sum(post_sell_holdings.values()))
-    reserve_liquidity = cash_before + external_budget
-    spendable_liquidity = max(0.0, reserve_liquidity - cash_reserve)
-    max_cash_to_spend = min(
-        external_budget + available_existing_cash, spendable_liquidity
-    )
 
-    investment_limits = dict(investment_limits or {})
-    blocked = {k for k in codes if sell_amounts[k] or pending_sell_amounts.get(k, 0)}
-    owners = substitute_for or {}
-    blocked_groups = {owners.get(k, k) for k in blocked}
-    for code in codes:
-        if code not in exits and owners.get(code, code) not in blocked_groups:
-            continue
-        investment_limits[code] = {"monthly_limit": 0}
-    for code, pending in pending_sell_amounts.items():
-        if pending > EXECUTION_EPSILON:
-            investment_limits[code] = {"monthly_limit": 0}
-    for code, sold in {**sell_amounts, "RiskFree": risk_free_sale}.items():
-        if sold > EXECUTION_EPSILON:
-            investment_limits[code] = {"monthly_limit": 0}
-    buy_fee_rates = {
-        code: _fee_rate(buy_fees.get(code, 0.0), f"buy fee {code}") for code in codes
+    net_sells = {c: net_sale(sell_amounts[c], sell_rates[c]) for c in codes}
+    total_gross_sell = sum(sell_amounts.values()) + rf_sale
+    total_net_sell = money(sum(net_sells.values()) + net_sale(rf_sale, rf_sell_fee))
+    post_sell = {c: current[c] - sell_amounts[c] for c in codes}
+    agg_gap = (
+        sum(max(0.0, targets[c] - post_sell[c]) for c in codes)
+        if independent_gaps
+        else max(0.0, sum(targets.values()) - sum(post_sell.values()))
+    )
+    reserve_liq = cash_before + ext_budget
+    max_cash = min(ext_budget + avail_cash, max(0.0, reserve_liq - cash_reserve))
+
+    limits_map, owners = dict(investment_limits or {}), substitute_for or {}
+    blocked = {
+        owners.get(c, c)
+        for c in codes
+        if sell_amounts[c] or pending_sell_amounts.get(c, 0)
     }
-    effective_limits = {}
-    for code in codes:
-        raw_cfg = investment_limits.get(code)
-        if raw_cfg is None:
-            continue
-        eff_gross = effective_period_gross_limit(
-            raw_cfg,
-            timestamp=timestamp,
-            buy_fee_rate=buy_fee_rates[code],
-            planned_purchase_days=planned_purchase_days,
-            min_purchase_amount=minimum_purchase,
-            amount_step=step,
+    for c in codes:
+        if c in exits or owners.get(c, c) in blocked:
+            limits_map[c] = {"monthly_limit": 0}
+    for c, amt in (
+        *pending_sell_amounts.items(),
+        *sell_amounts.items(),
+        ("RiskFree", rf_sale),
+    ):
+        if amt > EXECUTION_EPSILON:
+            limits_map[c] = {"monthly_limit": 0}
+
+    buy_rates = {c: _fee(buy_fees.get(c, 0.0), f"buy fee {c}") for c in codes}
+    lim_kw = dict(
+        timestamp=timestamp,
+        planned_purchase_days=planned_purchase_days,
+        min_purchase_amount=min_purch,
+        amount_step=step,
+    )
+    eff_limits = {
+        c: {"monthly_limit": eg, "limit_basis": "gross_cash_out"}
+        for c in codes
+        if (cfg := limits_map.get(c)) is not None
+        and math.isfinite(
+            eg := effective_period_gross_limit(cfg, buy_fee_rate=buy_rates[c], **lim_kw)
         )
-        if math.isfinite(eff_gross):
-            effective_limits[code] = {
-                "monthly_limit": eff_gross,
-                "limit_basis": "gross_cash_out",
-            }
+    }
     allocation = allocate_buy_amounts(
         fund_codes=codes,
-        post_sell_holdings=post_sell_holdings,
+        post_sell_holdings=post_sell,
         target_holdings=targets,
         target_weights=weights,
-        buy_fees=buy_fee_rates,
-        max_cash_to_spend=max_cash_to_spend,
-        investment_limits=effective_limits,
+        buy_fees=buy_rates,
+        max_cash_to_spend=max_cash,
+        investment_limits=eff_limits,
         timestamp=timestamp,
         allocation_method=allocation_method,
         covariance=execution_covariance,
@@ -314,328 +405,196 @@ def execute_monthly_plan(
         planned_purchase_days=planned_purchase_days,
     )
 
-    def executable(code, gross):
+    def executable(code: str, gross: float) -> float:
         return max_executable_period_buy(
-            gross,
-            investment_limits.get(code),
-            timestamp=timestamp,
-            buy_fee_rate=buy_fee_rates[code],
-            planned_purchase_days=planned_purchase_days,
-            min_purchase_amount=minimum_purchase,
-            amount_step=step,
+            gross, limits_map.get(code), buy_fee_rate=buy_rates[code], **lim_kw
         )
 
-    substitute_codes = set(substitute_for or {})
-    subs_by_primary: dict[str, list[str]] = {}
-    for sub, primary in (substitute_for or {}).items():
-        if primary:
-            subs_by_primary.setdefault(primary, []).append(sub)
+    sub_codes = set(owners)
+    subs_by_p: dict[str, list[str]] = {}
+    for s, p in owners.items():
+        if p:
+            subs_by_p.setdefault(p, []).append(s)
 
-    def _effective_group_holding(code: str, plan_buys: Mapping[str, float]) -> float:
-        members = [code, *subs_by_primary.get(code, ())]
+    def group_holding(code: str, buys: Mapping[str, float]) -> float:
         return float(
             sum(
-                post_sell_holdings[m] + plan_buys.get(m, 0.0) / (1.0 + buy_fee_rates[m])
-                for m in members
-                if m in post_sell_holdings
+                post_sell[m] + buys.get(m, 0.0) / (1.0 + buy_rates[m])
+                for m in (code, *subs_by_p.get(code, ()))
+                if m in post_sell
             )
         )
 
-    buy_allocations = distribute_step_rounding_remainder(
+    buy_alloc = distribute_step_rounding_remainder(
         allocation.gross_allocations,
         executable=executable,
-        max_cash_to_spend=max_cash_to_spend,
-        aggregate_net_gap=aggregate_gap,
-        min_purchase_amount=minimum_purchase,
-        fees=buy_fee_rates,
+        max_cash_to_spend=max_cash,
+        aggregate_net_gap=agg_gap,
+        min_purchase_amount=min_purch,
+        fees=buy_rates,
         amount_step=step,
-        group_gap=lambda c, buys: targets[c] - _effective_group_holding(c, buys),
+        group_gap=lambda c, b: targets[c] - group_holding(c, b),
         substitute_for=substitute_for,
     )
-    used_concentrated_min_purchase = False
-    if minimum_purchase > EXECUTION_EPSILON and any(
-        allocation.gross_allocations.get(code, 0.0) > EXECUTION_EPSILON
-        and buy_allocations.get(code, 0.0) <= EXECUTION_EPSILON
-        for code in codes
+    used_concentrated = False
+    if min_purch > EXECUTION_EPSILON and any(
+        allocation.gross_allocations.get(c, 0.0) > EXECUTION_EPSILON
+        and buy_alloc.get(c, 0.0) <= EXECUTION_EPSILON
+        for c in codes
     ):
-        # When proportional splitting drops orders below min_purchase_amount,
-        # compare (1) greedy top-up from rounded allocations and (2) seeding
-        # minimum legal orders across eligible receivers before topping up,
-        # picking the feasible plan with strictly lower L1 target deviation.
-        def _l1_risky_deviation(plan_buys: Mapping[str, float]) -> float:
-            return float(
-                sum(
-                    abs(_effective_group_holding(c, plan_buys) - targets[c])
-                    for c in codes
-                    if c not in substitute_codes
-                )
-            )
-
-        def _greedy_top_up(seed_buys: dict[str, float]) -> dict[str, float]:
-            plan = dict(seed_buys)
-            rem_cash = max(0.0, max_cash_to_spend - sum(plan.values()))
-            rem_agg = max(
-                0.0,
-                aggregate_gap
-                - sum(plan.get(c, 0.0) / (1.0 + buy_fee_rates[c]) for c in codes),
-            )
-            eligible = []
-            for c in codes:
-                if c in substitute_codes or weights[c] <= EXECUTION_EPSILON:
-                    continue
-                rem_gap = max(0.0, targets[c] - _effective_group_holding(c, plan))
-                if rem_gap > EXECUTION_EPSILON:
-                    eligible.append((c, rem_gap, buy_fee_rates[c]))
-            eligible.sort(key=lambda item: (-item[1], item[2], item[0]))
-
-            for c, rem_gap, fee in eligible:
-                if rem_cash <= EXECUTION_EPSILON or rem_agg <= EXECUTION_EPSILON:
-                    break
-                existing = plan.get(c, 0.0)
-                max_add = min(
-                    rem_cash,
-                    rem_gap * (1.0 + fee),
-                    rem_agg * (1.0 + fee),
-                )
-                feasible_total = executable(c, existing + max_add)
-                added = max(0.0, feasible_total - existing)
-                if added > EXECUTION_EPSILON:
-                    plan[c] = feasible_total
-                    rem_cash = max(0.0, rem_cash - added)
-                    rem_agg = max(0.0, rem_agg - added / (1.0 + fee))
-            return plan
-
-        candidate_top_up = _greedy_top_up(dict(buy_allocations))
-
-        # Candidate 2: seed minimum legal orders across eligible funds first,
-        # then distribute remaining budget (allows trimming a partial order to
-        # unlock a second receiver that meets min_purchase_amount).
-        seeded = {c: 0.0 for c in codes}
-        seed_rem_cash = max_cash_to_spend
-        seed_rem_agg = max(0.0, aggregate_gap)
-        seed_candidates = sorted(
-            (
-                (
-                    c,
-                    max(0.0, targets[c] - _effective_group_holding(c, seeded)),
-                    buy_fee_rates[c],
-                )
-                for c in codes
-                if c not in substitute_codes
-                and weights[c] > EXECUTION_EPSILON
-                and targets[c] - _effective_group_holding(c, seeded) > EXECUTION_EPSILON
-            ),
-            key=lambda item: (-item[1], item[2], item[0]),
+        buy_alloc, used_concentrated = concentrated_min_buy(
+            codes,
+            sub_codes,
+            weights,
+            targets,
+            buy_rates,
+            max_cash,
+            agg_gap,
+            min_purch,
+            step,
+            buy_alloc,
+            executable,
+            group_holding,
         )
-        min_order_units = (
-            Decimal(str(minimum_purchase)) / Decimal(str(step))
-        ).to_integral_value(rounding=ROUND_FLOOR)
-        min_legal = float(min_order_units * Decimal(str(step)))
-        if min_legal + EXECUTION_EPSILON < minimum_purchase:
-            min_legal = float((min_order_units + 1) * Decimal(str(step)))
-
-        for c, rem_gap, fee in seed_candidates:
-            if seed_rem_cash + EXECUTION_EPSILON < min_legal:
-                break
-            max_for_fund = min(
-                seed_rem_cash,
-                rem_gap * (1.0 + fee),
-                seed_rem_agg * (1.0 + fee),
-            )
-            if max_for_fund + EXECUTION_EPSILON < min_legal:
-                continue
-            seed_buy = executable(c, min(min_legal, max_for_fund))
-            if seed_buy > EXECUTION_EPSILON:
-                seeded[c] = seed_buy
-                seed_rem_cash = max(0.0, seed_rem_cash - seed_buy)
-                seed_rem_agg = max(0.0, seed_rem_agg - seed_buy / (1.0 + fee))
-        candidate_seeded = _greedy_top_up(seeded)
-
-        baseline_rounded = dict(buy_allocations)
-        best_plan = baseline_rounded
-        best_key = (_l1_risky_deviation(best_plan), -sum(best_plan.values()))
-        for cand in (candidate_top_up, candidate_seeded):
-            cand_key = (_l1_risky_deviation(cand), -sum(cand.values()))
-            if cand_key[0] < best_key[0] - 1e-6 or (
-                abs(cand_key[0] - best_key[0]) <= 1e-6
-                and cand_key[1] < best_key[1] - 1e-6
-            ):
-                best_plan = cand
-                best_key = cand_key
-
-        if best_plan != baseline_rounded:
-            buy_allocations = best_plan
-            used_concentrated_min_purchase = True
 
     fund_results = {}
-    for code in codes:
-        gross_buy = float(buy_allocations.get(code, 0.0))
-        net_buy_holding = net_buy(gross_buy, buy_fee_rates[code])
-        executable_holding = post_sell_holdings[code] + net_buy_holding
-        is_substitute_buy = code in substitute_codes and gross_buy > EXECUTION_EPSILON
-        allocation_state = (
+    for c in codes:
+        gb = float(buy_alloc.get(c, 0.0))
+        is_sub = c in sub_codes and gb > EXECUTION_EPSILON
+        state = (
             "EXIT"
-            if code in exits
+            if c in exits
             else "REBALANCE"
-            if planned_sales.get(code, 0) > EXECUTION_EPSILON
-            and sell_amounts[code] > EXECUTION_EPSILON
+            if planned_sales.get(c, 0) > EXECUTION_EPSILON
+            and sell_amounts[c] > EXECUTION_EPSILON
             else "RESERVE_REPAIR"
-            if sell_amounts[code] > EXECUTION_EPSILON
+            if sell_amounts[c] > EXECUTION_EPSILON
             else "ACTIVE_SUBSTITUTE"
-            if is_substitute_buy
+            if is_sub
             else "ACTIVE"
-            if weights[code] > EXECUTION_EPSILON
+            if weights[c] > EXECUTION_EPSILON
             else "NO_NEW_BUY"
         )
-        fund_results[code] = FundExecution(
-            code=code,
-            current_holding=current[code],
-            target_holding=targets[code],
-            executable_holding=executable_holding,
-            allocation_state=allocation_state,
-            gross_buy=gross_buy,
-            gross_sell=sell_amounts[code],
-            net_sell_proceeds=net_sell_proceeds[code],
-            buy_fee_rate=buy_fee_rates[code],
-            sell_fee_rate=sell_fee_rates[code],
-            execution_role="substitute" if code in substitute_codes else "strategic",
-            buy_source=(
-                "limit_substitute"
-                if is_substitute_buy
-                else "target_gap"
-                if gross_buy > EXECUTION_EPSILON
-                else "none"
-            ),
+        fund_results[c] = FundExecution(
+            code=c,
+            current_holding=current[c],
+            target_holding=targets[c],
+            executable_holding=post_sell[c] + net_buy(gb, buy_rates[c]),
+            allocation_state=state,
+            gross_buy=gb,
+            gross_sell=sell_amounts[c],
+            net_sell_proceeds=net_sells[c],
+            buy_fee_rate=buy_rates[c],
+            sell_fee_rate=sell_rates[c],
+            execution_role="substitute" if c in sub_codes else "strategic",
+            buy_source="limit_substitute"
+            if is_sub
+            else ("target_gap" if gb > EXECUTION_EPSILON else "none"),
         )
 
-    total_gross_buy = sum(item.gross_buy for item in fund_results.values())
-    cash_after = cash_before + external_budget + reusable_sales - total_gross_buy
-    pending_sale_proceeds = total_net_sell - reusable_sales
-    reserve_repair_pending_proceeds = (
-        min(pending_sale_proceeds, reserve_repair_net_sell)
-        if not reuse_settled_sale_proceeds
-        else 0.0
+    total_gb = sum(f.gross_buy for f in fund_results.values())
+    cash_after, pending_proceeds, repair_pending = (
+        cash_before + ext_budget - total_gb,
+        total_net_sell,
+        min(total_net_sell, repair_net_sell),
     )
-    risk_free_after = risk_free_before - risk_free_sale
-    risk_free_fee_cost = 0.0
-    gross = 0.0
-    risk_free_total_sold = risk_free_sale
-
+    rf_after, rf_buy, rf_fee = rf_before - rf_sale, 0.0, 0.0
     if (
         target_has_risk_free
-        and not risk_free_sale
+        and not rf_sale
         and not pending_sell_amounts.get("RiskFree", 0)
-        and max_cash_to_spend > total_gross_buy
+        and max_cash > total_gb
     ):
-        config = (investment_limits or {}).get("RiskFree")
-        requested_rf = min(
-            max_cash_to_spend - total_gross_buy,
-            max(0.0, risk_free_target - risk_free_after) * (1 + risk_free_buy_fee),
+        rf_buy = max_executable_period_buy(
+            min(max_cash - total_gb, max(0.0, rf_target - rf_after) * (1 + rf_buy_fee)),
+            limits_map.get("RiskFree"),
+            buy_fee_rate=rf_buy_fee,
+            **lim_kw,
         )
-        gross = max_executable_period_buy(
-            requested_rf,
-            config,
-            timestamp=timestamp,
-            buy_fee_rate=risk_free_buy_fee,
-            planned_purchase_days=planned_purchase_days,
-            min_purchase_amount=minimum_purchase,
-            amount_step=step,
-        )
-        net = net_buy(gross, risk_free_buy_fee)
-        if gross and net > risk_free_target - risk_free_after + 1e-8:
-            gross = max_executable_period_buy(
-                max(0, gross - step),
-                config,
-                timestamp=timestamp,
-                buy_fee_rate=risk_free_buy_fee,
-                planned_purchase_days=planned_purchase_days,
-                min_purchase_amount=minimum_purchase,
-                amount_step=step,
+        if rf_buy and net_buy(rf_buy, rf_buy_fee) > rf_target - rf_after + 1e-8:
+            rf_buy = max_executable_period_buy(
+                max(0, rf_buy - step),
+                limits_map.get("RiskFree"),
+                buy_fee_rate=rf_buy_fee,
+                **lim_kw,
             )
-            net = net_buy(gross, risk_free_buy_fee)
-        risk_free_after += net
-        cash_after -= gross
-        risk_free_fee_cost += gross - net
-
-    opening_wealth = (
-        sum(current.values()) + risk_free_before + cash_before + external_budget
-    )
-    buy_fee_cost = sum(
-        item.gross_buy - net_buy(item.gross_buy, item.buy_fee_rate)
-        for item in fund_results.values()
-    )
-    buy_fee_cost += risk_free_fee_cost
-    sell_fee_cost = total_gross_sell - total_net_sell
-    closing_wealth = (
-        sum(item.executable_holding for item in fund_results.values())
-        + risk_free_after
-        + cash_after
-        + pending_sale_proceeds
-    )
-    accounting_error = opening_wealth - buy_fee_cost - sell_fee_cost - closing_wealth
-    if abs(accounting_error) > 1e-6:
-        raise RuntimeError(
-            f"monthly execution accounting invariant failed: {accounting_error}"
+        rf_net = net_buy(rf_buy, rf_buy_fee)
+        rf_after, cash_after, rf_fee = (
+            rf_after + rf_net,
+            cash_after - rf_buy,
+            rf_buy - rf_net,
         )
 
+    buy_fee_cost = (
+        sum(
+            f.gross_buy - net_buy(f.gross_buy, f.buy_fee_rate)
+            for f in fund_results.values()
+        )
+        + rf_fee
+    )
+    sell_fee_cost = total_gross_sell - total_net_sell
+    acct_err = (
+        (sum(current.values()) + rf_before + cash_before + ext_budget)
+        - buy_fee_cost
+        - sell_fee_cost
+        - (
+            sum(f.executable_holding for f in fund_results.values())
+            + rf_after
+            + cash_after
+            + pending_proceeds
+        )
+    )
+    if abs(acct_err) > 1e-6:
+        raise RuntimeError(f"monthly execution accounting invariant failed: {acct_err}")
     shortfall = max(0.0, cash_reserve - cash_after)
-    initial_shortfall = max(0.0, cash_reserve - reserve_liquidity)
     if (
         cash_after < -EXECUTION_EPSILON
-        or shortfall > initial_shortfall + EXECUTION_EPSILON
+        or shortfall > max(0.0, cash_reserve - reserve_liq) + EXECUTION_EPSILON
     ):
         raise RuntimeError("monthly execution violated available cash or reserve")
-    diagnostics = allocation.diagnostics.to_dict()
-    rounding_remainder = max(
-        0.0, sum(allocation.gross_allocations.values()) - total_gross_buy
-    )
-    if used_concentrated_min_purchase:
-        diagnostics["allocation_mode"] = "concentrated_min_purchase_fallback"
-        risky_unspent_budget = max(0.0, max_cash_to_spend - total_gross_buy)
-        diagnostics["risky_allocator_unspent_budget"] = risky_unspent_budget
-    else:
-        risky_unspent_budget = float(diagnostics["unspent_budget"]) + rounding_remainder
-        diagnostics["risky_allocator_unspent_budget"] = risky_unspent_budget
-        if rounding_remainder > EXECUTION_EPSILON:
-            diagnostics["unspent_reason"] = "purchase_amount_constraints"
 
-    spendable_account_budget = min(
-        external_budget + available_existing_cash + reusable_sales,
-        spendable_liquidity,
-    )
-    account_unspent_budget = max(
-        0.0, spendable_account_budget - total_gross_buy - gross
-    )
-    diagnostics["account_unspent_budget"] = account_unspent_budget
-    diagnostics["unspent_budget"] = account_unspent_budget
-    if account_unspent_budget <= EXECUTION_EPSILON:
-        diagnostics["unspent_reason"] = None
-    elif used_concentrated_min_purchase and account_unspent_budget > EXECUTION_EPSILON:
-        diagnostics["unspent_reason"] = "purchase_amount_constraints"
-    diagnostics["constraint_residuals"] = {
-        "accounting_error": accounting_error,
+    diag = allocation.diagnostics.to_dict()
+    rem_round = max(0.0, sum(allocation.gross_allocations.values()) - total_gb)
+    if used_concentrated:
+        diag["allocation_mode"], diag["risky_allocator_unspent_budget"] = (
+            "concentrated_min_purchase_fallback",
+            max(0.0, max_cash - total_gb),
+        )
+    else:
+        diag["risky_allocator_unspent_budget"] = (
+            float(diag["unspent_budget"]) + rem_round
+        )
+        if rem_round > EXECUTION_EPSILON:
+            diag["unspent_reason"] = "purchase_amount_constraints"
+    acct_unspent = max(0.0, max_cash - total_gb - rf_buy)
+    diag["account_unspent_budget"] = diag["unspent_budget"] = acct_unspent
+    if acct_unspent <= EXECUTION_EPSILON:
+        diag["unspent_reason"] = None
+    elif used_concentrated:
+        diag["unspent_reason"] = "purchase_amount_constraints"
+    diag["constraint_residuals"] = {
+        "accounting_error": acct_err,
         "cash_reserve_shortfall": shortfall,
         "feasible": shortfall <= EXECUTION_EPSILON,
     }
-
-    diagnostics["remaining_repair_shortfall"] = remaining_shortfall
+    diag["remaining_repair_shortfall"] = rem_shortfall
     return ExecutionResult(
         funds=fund_results,
-        total_gross_buy=total_gross_buy,
+        total_gross_buy=total_gb,
         total_gross_sell=total_gross_sell,
         total_net_sell_proceeds=total_net_sell,
-        reused_sale_proceeds=reusable_sales,
+        reused_sale_proceeds=0.0,
         cash_after=cash_after,
-        current_risk_free=risk_free_before,
-        target_risk_free=risk_free_target,
-        risk_free_after=risk_free_after,
+        current_risk_free=rf_before,
+        target_risk_free=rf_target,
+        risk_free_after=rf_after,
         target_cash=cash_target,
-        accounting_error=accounting_error,
-        allocation_diagnostics=diagnostics,
+        accounting_error=acct_err,
+        allocation_diagnostics=diag,
         cash_reserve_shortfall=shortfall,
-        pending_sale_proceeds=pending_sale_proceeds,
-        reserve_repair_pending_proceeds=reserve_repair_pending_proceeds,
-        risk_free_gross_buy=gross,
-        risk_free_gross_sell=risk_free_total_sold,
+        pending_sale_proceeds=pending_proceeds,
+        reserve_repair_pending_proceeds=repair_pending,
+        risk_free_gross_buy=rf_buy,
+        risk_free_gross_sell=rf_sale,
         transaction_fees=money(buy_fee_cost + sell_fee_cost),
     )

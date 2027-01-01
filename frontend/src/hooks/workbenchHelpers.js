@@ -1,6 +1,8 @@
+import { useCallback, useState } from 'react';
 import {
     buildAssetCategoriesPayload,
-    buildSubstituteForPayload
+    buildSubstituteForPayload,
+    categorySlicesFromPoint
 } from '../portfolioViewUtils';
 
 export function localMonth() {
@@ -20,6 +22,22 @@ export const getStoredBool = (key, fallback) => {
     } catch { return fallback; }
 };
 
+export function usePersistedState(key, initial, serialize = String) {
+    const [value, setValue] = useState(initial);
+    const update = useCallback(next => {
+        setValue(prev => {
+            const resolved = typeof next === 'function' ? next(prev) : next;
+            if (!Object.is(resolved, prev)) localStorage.setItem(key, serialize(resolved));
+            return resolved;
+        });
+    }, [key, serialize]);
+    return [value, update];
+}
+
+export const usePersistedJson = (key, fallback) => (
+    usePersistedState(key, () => getStoredJson(key, fallback), JSON.stringify)
+);
+
 export const parseOr = (value, fallback, parse = parseFloat) => {
     const parsed = parse(value);
     return Number.isNaN(parsed) ? fallback : parsed;
@@ -32,8 +50,10 @@ export const parseFees = values => Object.fromEntries(
 export function targetProblem(point, fundCodes, substitutes, t) {
     const entries = Object.entries(point?.weights || {});
     if (!fundCodes.length) return t('target_universe_changed');
-    if (!entries.length || entries.some(([, weight]) => !Number.isFinite(weight) || weight < 0)
-        || Math.abs(entries.reduce((sum, [, weight]) => sum + weight, 0) - 1) > 1e-6) return t('manual_invalid');
+    const sum = entries.reduce((acc, [, w]) => acc + w, 0);
+    if (!entries.length || entries.some(([, w]) => !Number.isFinite(w) || w < 0) || Math.abs(sum - 1) > 1e-6) {
+        return t('manual_invalid');
+    }
     for (const [code, weight] of entries) {
         if (!fundCodes.includes(code)) {
             if (code !== 'RiskFree') return t('target_removed_fund').replace('{code}', code);
@@ -69,11 +89,11 @@ export async function postPortfolioRequest(endpoint, payload) {
 
 export function buildLimitsPayload(fundInvestmentLimits) {
     return Object.entries(fundInvestmentLimits || {}).reduce((acc, [code, limits]) => {
-        const dailyLimit = parseFloat(limits?.daily_limit);
-        const monthlyLimit = parseFloat(limits?.monthly_limit);
         const parsed = {};
-        if (!Number.isNaN(dailyLimit) && dailyLimit >= 0) parsed.daily_limit = dailyLimit;
-        if (!Number.isNaN(monthlyLimit) && monthlyLimit >= 0) parsed.monthly_limit = monthlyLimit;
+        for (const field of ['daily_limit', 'monthly_limit']) {
+            const num = parseFloat(limits?.[field]);
+            if (!Number.isNaN(num) && num >= 0) parsed[field] = num;
+        }
         if (Object.keys(parsed).length > 0) acc[code] = parsed;
         return acc;
     }, {});
@@ -114,55 +134,39 @@ export function buildAnalysisPayload(s, relationships) {
         planning_period_days: Number(s.planningPeriodDays) || 30,
         planned_purchase_days: Number(s.plannedPurchaseDays) || 21,
         strategy_mode: 'fixed_weight',
-        estimation_window: parseOr(s.estimationWindow, 36, value => parseInt(value, 10)),
+        estimation_window: parseOr(s.estimationWindow, 36, v => parseInt(v, 10)),
         minimum_cash_reserve: parseOr(s.minimumCashReserve, 0),
         enable_cvar_constraint: s.enableCvarConstraint,
         cvar_confidence: parseOr(s.cvarConfidence, 95) / 100,
         cvar_limit: parseOr(s.cvarLimit, 8) / 100,
-        risk_horizon_days: parseOr(s.riskHorizonDays, 21, value => parseInt(value, 10)),
+        risk_horizon_days: parseOr(s.riskHorizonDays, 21, v => parseInt(v, 10)),
         enable_drawdown_constraint: s.enableDrawdownConstraint,
         max_drawdown_limit: parseOr(s.maxDrawdownLimit, 20) / 100,
         fund_investment_limits: buildLimitsPayload(s.fundInvestmentLimits)
     };
 }
 
+const FUND_MAP_KEYS = [
+    'fundFees', 'fundBuyFees', 'fundSellFees', 'fundInvestmentLimits',
+    'fundAssetCategories', 'fundHistoryProxies', 'pendingSells', 'redemptionLimits'
+];
+
 export function removeFundFromMaps(codeToRemove, state) {
-    const omit = obj => {
-        const next = { ...obj };
-        delete next[codeToRemove];
-        return next;
-    };
-    return {
+    const next = {
         fundCodes: state.fundCodes.filter(code => code !== codeToRemove),
-        fundFees: omit(state.fundFees),
-        fundBuyFees: omit(state.fundBuyFees),
-        fundSellFees: omit(state.fundSellFees),
-        fundInvestmentLimits: omit(state.fundInvestmentLimits),
-        fundAssetCategories: omit(state.fundAssetCategories),
-        fundHistoryProxies: omit(state.fundHistoryProxies),
-        pendingSells: omit(state.pendingSells),
-        redemptionLimits: omit(state.redemptionLimits),
         addedExceptionCodes: (state.addedExceptionCodes || []).filter(code => code !== codeToRemove),
         fundSubstituteFor: Object.fromEntries(
-            Object.entries(state.fundSubstituteFor).filter(
-                ([substitute, primary]) => substitute !== codeToRemove && primary !== codeToRemove
-            )
+            Object.entries(state.fundSubstituteFor).filter(([sub, pri]) => sub !== codeToRemove && pri !== codeToRemove)
         )
     };
+    for (const key of FUND_MAP_KEYS) {
+        const copy = { ...state[key] };
+        delete copy[codeToRemove];
+        next[key] = copy;
+    }
+    return next;
 }
 
-export function groupWeightsByCategory(weights, fundAssetCategories, t) {
-    const totals = {};
-    Object.entries(weights || {}).forEach(([code, weight]) => {
-        if (!Number.isFinite(weight) || weight <= 1e-6) return;
-        const key = code === 'RiskFree' ? 'RiskFree' : (fundAssetCategories?.[code] || 'other');
-        totals[key] = (totals[key] || 0) + weight;
-    });
-    return Object.entries(totals)
-        .sort((a, b) => b[1] - a[1])
-        .map(([key, weight]) => ({
-            key,
-            label: key === 'RiskFree' ? t('risk_free_asset') : t(`asset_category_${key}`),
-            weight
-        }));
-}
+export const groupWeightsByCategory = (weights, fundAssetCategories, t) => (
+    categorySlicesFromPoint({ weights }, fundAssetCategories, t)
+);

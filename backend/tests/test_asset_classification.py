@@ -11,7 +11,7 @@ from api.models import (
 )
 from api.routes import get_current_recommendation
 from core.backtest import backtest_fixed_target
-from core.classification import (
+from core.domain import (
     aggregate_category_values,
     calculate_exposure_metrics,
     normalize_asset_categories,

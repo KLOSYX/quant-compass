@@ -165,7 +165,7 @@ def test_prior_cash_is_neither_new_budget_nor_reusable_receivables():
 def test_mixed_legacy_keys_and_reuse_rejected_even_for_zero():
     from pydantic import ValidationError
     from api.models import CurrentRecommendationRequest
-    from core.monthly_cash import policy_inputs
+    from api.routes import policy_inputs
 
     req = dict(
         monthly_budget=0, fund_codes=["A"], weights={"A": 1}, pending_sale_proceeds=125
@@ -196,7 +196,7 @@ def test_history_cutoff_and_advisory_outage_cannot_change_risk_order(monkeypatch
     def unavailable(*args):
         raise ArithmeticError("unavailable")
 
-    monkeypatch.setattr("core.return_advisory.evaluate_adjustment", unavailable)
+    monkeypatch.setattr("core.rebalancing.evaluate_adjustment", unavailable)
     z = run({"A": 80000, "B": 20000}, history=h.fillna(0))
     assert z.total_gross_sell == 29000
     assert (
@@ -291,7 +291,7 @@ def test_simulation_pending_order_expires_without_fill_and_invalid_carry_is_reje
 
 
 def test_legacy_shadow_pending_is_repair_and_raw_is_immutable():
-    from core.decision_replay import _execution_context
+    from core.audit import _execution_context
     from dataclasses import asdict
     import json
 

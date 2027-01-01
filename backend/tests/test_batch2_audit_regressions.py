@@ -28,8 +28,8 @@ from core.decision import (
 from core.domain import CorporateAction, ReturnQuality, SubstitutionGroup
 from core.execution import execute_monthly_plan
 from core.ledger import AccountUnitLedger
-from core.market_data import build_market_snapshot
-from core.performance import calculate_xirr
+from core.nav_reconcile import build_market_snapshot
+from core.ledger import calculate_xirr
 from core.risk import (
     calculate_cvar_diagnostics,
     calculate_cvar_loss,

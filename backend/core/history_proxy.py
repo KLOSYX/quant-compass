@@ -1,26 +1,55 @@
-"""Explicit, retrospective ETF backfills and attribution of the shared research window."""
+"""Retrospective history proxies, overlap validation, window attribution, and bounded peer search."""
 
+from __future__ import annotations
+
+from functools import lru_cache
+import re
+import time
+
+import akshare as ak
 import numpy as np
 import pandas as pd
 
-from core.market_data import reconstruct_total_return_index
+from core.nav_reconcile import reconstruct_total_return_index
 from core.offline_etf import (
+    SHORT_SAMPLE_CAUTION_MONTHS,
+    SHORT_SAMPLE_CRITICAL_MONTHS,
+    SHORT_SAMPLE_WARNING_MONTHS,
+    _exposure,
+    _iso,
+    align_research_opening_month,
+    apply_replay_window_to_summary,
+    build_history_window_summary,
     get_offline_etf_metadata,
+    history_window_raw,
     load_offline_etf_adjusted_series,
     search_offline_etfs,
     suggest_etf_proxies_for_fund,
 )
 
-SHORT_SAMPLE_CRITICAL_MONTHS = 24
-SHORT_SAMPLE_WARNING_MONTHS = 36
-SHORT_SAMPLE_CAUTION_MONTHS = 60
+__all__ = [
+    "SHORT_SAMPLE_CAUTION_MONTHS",
+    "SHORT_SAMPLE_CRITICAL_MONTHS",
+    "SHORT_SAMPLE_WARNING_MONTHS",
+    "align_research_opening_month",
+    "apply_history_proxies_to_loaded_data",
+    "apply_replay_window_to_summary",
+    "build_history_window_summary",
+    "evaluate_proxy_overlap",
+    "get_offline_etf_metadata",
+    "history_window_raw",
+    "resolve_history_proxy_series",
+    "search_proxies",
+    "shortlist",
+    "splice_proxy_before_inception",
+]
+
 MIN_OVERLAP_MONTHS = 6
 MIN_OVERLAP_CORRELATION = 0.90
 MAX_OVERLAP_MONTHLY_TE = 0.025
-
-
-def _iso(value):
-    return None if pd.isna(value) else pd.Timestamp(value).date().isoformat()
+HORIZONS = ["近1月", "近3月", "近6月", "近1年"]
+MAX_PROFILES = 5
+ONLINE_BUDGET = 3
 
 
 def _validate_series(series):
@@ -37,7 +66,6 @@ def _validate_series(series):
 
 
 def evaluate_proxy_overlap(fund_daily_tr, proxy_daily_tr, end_date=None):
-    """Compare consecutive monthly returns at common observation dates, without filling gaps."""
     _validate_series(fund_daily_tr)
     _validate_series(proxy_daily_tr)
     common = pd.DataFrame({"fund": fund_daily_tr, "proxy": proxy_daily_tr}).dropna()
@@ -46,8 +74,7 @@ def evaluate_proxy_overlap(fund_daily_tr, proxy_daily_tr, end_date=None):
         cutoff = min(pd.Timestamp(end_date), cutoff)
     levels = common.loc[:cutoff].resample("ME").last() if not common.empty else common
     returns = levels.loc[:cutoff].pct_change(fill_method=None).dropna()
-    corr = None
-    te = None
+    corr = te = None
     if len(returns) >= 2:
         if returns.fund.nunique() > 1 and returns.proxy.nunique() > 1:
             corr = float(returns.fund.corr(returns.proxy))
@@ -67,7 +94,6 @@ def evaluate_proxy_overlap(fund_daily_tr, proxy_daily_tr, end_date=None):
 
 
 def splice_proxy_before_inception(fund_daily_tr, proxy_daily_tr):
-    """Anchor the last pre-inception level exactly to the first real level."""
     _validate_series(fund_daily_tr)
     _validate_series(proxy_daily_tr)
     prefix = proxy_daily_tr.loc[proxy_daily_tr.index < fund_daily_tr.index[0]]
@@ -81,7 +107,6 @@ def splice_proxy_before_inception(fund_daily_tr, proxy_daily_tr):
 
 
 def _etf_nav_total_return(proxy_code):
-    # Reuse the same corporate-action reconciliation as the real fund leg.
     from core.data import _get_fund_nav
 
     nav = _get_fund_nav(proxy_code.split(".")[0], "ETF")
@@ -91,66 +116,68 @@ def _etf_nav_total_return(proxy_code):
 
 
 def _fund_nav_overlap(fund, proxy, end_date):
-    """Stricter heuristic for online peers. Reserve six months outside the ranking year."""
     cutoff = min(
         fund.index[-1],
         proxy.index[-1],
         pd.Timestamp(end_date) if end_date else fund.index[-1],
     )
     close = pd.offsets.MonthEnd().rollback(cutoff)
-    levels = pd.DataFrame({"fund": fund, "proxy": proxy}).dropna().loc[:cutoff]
-    monthly = levels.resample("ME").last().loc[:close]
-    returns = monthly.pct_change(fill_method=None).tail(20)
+    returns = (
+        pd.DataFrame({"fund": fund, "proxy": proxy})
+        .dropna()
+        .loc[:cutoff]
+        .resample("ME")
+        .last()
+        .loc[:close]
+        .pct_change(fill_method=None)
+        .tail(20)
+    )
     if len(returns) < 20 or returns.isna().any().any():
         return False
-    # The oldest block is disjoint from the last 12 months even for a slightly stale ranking.
-    for block in (returns.iloc[:6], returns.iloc[-6:], returns.iloc[-12:-6]):
-        if block.fund.nunique() < 2 or block.proxy.nunique() < 2:
+    for blk in (returns.iloc[:6], returns.iloc[-6:], returns.iloc[-12:-6]):
+        if blk.fund.nunique() < 2 or blk.proxy.nunique() < 2:
             return False
-        error = block.proxy - block.fund
-        volatility = block.fund.std()
+        err, vol = blk.proxy - blk.fund, blk.fund.std()
         if not (
-            block.fund.corr(block.proxy) >= 0.90
-            and (error**2).mean() ** 0.5 <= 0.5 * volatility
-            and error[block.fund.idxmin()] <= volatility
+            blk.fund.corr(blk.proxy) >= 0.90
+            and (err**2).mean() ** 0.5 <= 0.5 * vol
+            and err[blk.fund.idxmin()] <= vol
         ):
             return False
     return True
 
 
 def resolve_history_proxy_series(fund_code, fund_daily_tr, spec, *, end_date=None):
-    """Return the extended series and auditable channel attempts, or the original and rejection."""
-    code = spec["proxy_code"].strip().upper()
-    requested = spec.get("source", "auto")
+    code, requested = spec["proxy_code"].strip().upper(), spec.get("source", "auto")
     matches = [] if requested == "fund_nav" else search_offline_etfs(code)
     name = next(
-        (
-            item["name"]
-            for item in matches
-            if code in (item["etf_code"], item["base_code"])
+        (i["name"] for i in matches if code in (i["etf_code"], i["base_code"])), code
+    )
+    report = {
+        **dict.fromkeys(
+            (
+                "selected_source",
+                "proxy_start_date",
+                "overlap_start",
+                "overlap_end",
+                "monthly_correlation",
+                "monthly_tracking_error",
+                "reason",
+                "recommended_alternative_source",
+            )
         ),
-        code,
-    )
-    report = dict(
-        fund_code=fund_code,
-        proxy_code=code,
-        proxy_name=name,
-        status="unavailable",
-        requested_source=requested,
-        selected_source=None,
-        proxy_start_date=None,
-        fund_real_start_date=_iso(fund_daily_tr.index[0]),
-        overlap_months=0,
-        overlap_start=None,
-        overlap_end=None,
-        monthly_correlation=None,
-        monthly_tracking_error=None,
-        reason=None,
-        recommended_alternative_source=None,
-        attempts=[],
-    )
-    sources = ("offline_etf_price", "etf_nav") if requested == "auto" else (requested,)
-    for source in sources:
+        "fund_code": fund_code,
+        "proxy_code": code,
+        "proxy_name": name,
+        "status": "unavailable",
+        "requested_source": requested,
+        "fund_real_start_date": _iso(fund_daily_tr.index[0]),
+        "overlap_months": 0,
+        "attempts": [],
+    }
+    for source in (
+        ("offline_etf_price", "etf_nav") if requested == "auto" else (requested,)
+    ):
         attempt = dict(source=source, status="unavailable", reason=None)
         try:
             if source == "offline_etf_price":
@@ -176,15 +203,16 @@ def resolve_history_proxy_series(fund_code, fund_daily_tr, spec, *, end_date=Non
             metrics = evaluate_proxy_overlap(fund_daily_tr, proxy, end_date)
             passed = metrics.pop("passed")
             if source == "fund_nav" and passed:
-                months = (
-                    proxy.loc[: fund_daily_tr.index[0]].index.to_period("M").unique()
-                )
                 expected = pd.period_range(
                     proxy.index[0], fund_daily_tr.index[0], freq="M"
                 )[:-1]
                 passed = (
                     len(expected) > 0
-                    and expected.isin(months).all()
+                    and expected.isin(
+                        proxy.loc[: fund_daily_tr.index[0]]
+                        .index.to_period("M")
+                        .unique()
+                    ).all()
                     and _fund_nav_overlap(fund_daily_tr, proxy, end_date)
                 )
             attempt.update(metrics)
@@ -198,11 +226,8 @@ def resolve_history_proxy_series(fund_code, fund_daily_tr, spec, *, end_date=Non
         except Exception as exc:
             attempt["reason"] = str(exc)
         report["attempts"].append(attempt)
-        # If both channels fail, retain the measurable rejection as the headline.
         if report["status"] != "rejected_quality" or attempt["status"] != "unavailable":
-            report.update(
-                {key: value for key, value in attempt.items() if key != "source"}
-            )
+            report.update({k: v for k, v in attempt.items() if k != "source"})
         if attempt["status"] == "applied":
             report["selected_source"] = source
             return extended, report
@@ -216,10 +241,7 @@ def resolve_history_proxy_series(fund_code, fund_daily_tr, spec, *, end_date=Non
 def apply_history_proxies_to_loaded_data(
     daily_nav, daily_tr, history_proxies, end_date
 ):
-    """Build research panels separately from the real quotes used for market snapshots."""
-    prices = dict(daily_nav)
-    returns = dict(daily_tr)
-    splices = []
+    prices, returns, splices = dict(daily_nav), dict(daily_tr), []
     for code, spec in (history_proxies or {}).items():
         if code not in daily_tr:
             raise ValueError(f"history_proxies contains unknown fund code: {code}")
@@ -228,203 +250,299 @@ def apply_history_proxies_to_loaded_data(
         )
         splices.append(report)
         if report["status"] == "applied":
-            returns[code] = extended
-            # Execution uses unit NAV, which can have a different scale from the TR index.
-            prices[code] = splice_proxy_before_inception(daily_nav[code], extended)
-    real_starts = {code: _iso(s.index[0]) for code, s in daily_tr.items()}
-    effective_starts = {code: _iso(s.index[0]) for code, s in returns.items()}
+            returns[code], prices[code] = (
+                extended,
+                splice_proxy_before_inception(daily_nav[code], extended),
+            )
     raw = dict(
-        real_starts=real_starts,
-        effective_starts=effective_starts,
+        real_starts={c: _iso(s.index[0]) for c, s in daily_tr.items()},
+        effective_starts={c: _iso(s.index[0]) for c, s in returns.items()},
         proxy_splices=splices,
     )
     price_frame = pd.DataFrame(prices).sort_index()
-    monthly = (
-        price_frame.resample("ME").last()
-        if not price_frame.empty
-        else price_frame.copy()
+    return (
+        (
+            price_frame.resample("ME").last()
+            if not price_frame.empty
+            else price_frame.copy()
+        ),
+        price_frame,
+        pd.DataFrame(returns).sort_index(),
+        raw,
     )
-    return monthly, price_frame, pd.DataFrame(returns).sort_index(), raw
 
 
-def history_window_raw(raw, observed_tr, first_month_end):
-    # Alignment can start on a weekend or on a day when only some funds quoted.
-    # Use each fund's observed close in that month, never a later quote.
-    month = observed_tr.loc[first_month_end.to_period("M").start_time : first_month_end]
-    opening = {} if month.empty else month.ffill().iloc[-1].dropna().to_dict()
-    return {**raw, "opening_total_returns": opening}
-
-
-def align_research_opening_month(frame):
-    opening = frame.attrs.get("history_window_raw", {}).get("opening_total_returns")
-    monthly = frame.attrs.get("monthly_total_return")
-    if opening and monthly is not None:
-        seed = pd.DataFrame([opening], index=frame.index[:1])
-        frame.attrs["monthly_total_return"] = monthly.combine_first(seed).reindex(
-            columns=frame.columns
-        )
-
-
-def _month_diff(later, earlier):
-    return later.to_period("M").ordinal - earlier.to_period("M").ordinal
-
-
-def _sample_level(months):
-    if months < SHORT_SAMPLE_CRITICAL_MONTHS:
-        return "critical"
-    if months < SHORT_SAMPLE_WARNING_MONTHS:
-        return "warning"
-    if months < SHORT_SAMPLE_CAUTION_MONTHS:
-        return "caution"
-    return "adequate"
-
-
-def build_history_window_summary(
-    fund_df,
-    fund_names,
-    start_date,
-    end_date,
-    active_codes,
-    asset_categories=None,
-    account_codes=None,
-):
-    """Explain lost month-end observations relative to the requested research universe."""
-    first, last = fund_df.index.min(), fund_df.index.max()
-    requested = pd.Timestamp(start_date) if start_date is not None else first
-    first_requested_month = requested + pd.offsets.MonthEnd(0)
-    raw = fund_df.attrs.get("history_window_raw", {})
-    real = raw.get("real_starts", {})
-    active_list = [
-        code for code in active_codes if code != "RiskFree" and code in fund_df
-    ]
-    starts = {
-        code: pd.Timestamp(
-            raw.get("effective_starts", {}).get(code, fund_df[code].first_valid_index())
-        )
-        + pd.offsets.MonthEnd(0)
-        for code in active_list
-    }
-    splices = raw.get("proxy_splices", [])
-    lost = max(0, _month_diff(first, first_requested_month))
-    months = len(fund_df)
-    level = _sample_level(months)
-    baseline_month = (
-        first_requested_month
-        if start_date is not None
-        else min(starts.values(), default=first_requested_month)
+@lru_cache(maxsize=24)
+def _summary(kind, category, day):
+    frame = (
+        ak.fund_open_fund_rank_em(symbol=category)
+        if kind == "ranks"
+        else ak.fund_scale_open_sina(symbol=category + "基金")
     )
-    limiting = []
-    for code, effective in sorted(
-        starts.items(), key=lambda item: (-item[1].to_period("M").ordinal, item[0])
+    return frame.drop_duplicates("基金代码").set_index("基金代码")
+
+
+@lru_cache(maxsize=512)
+def _profile(code, week):
+    frame = ak.fund_individual_basic_info_xq(symbol=code)
+    info = dict(zip(frame["item"], frame["value"]))
+    return re.sub(r"\s+", "", str(info.get("业绩比较基准") or "")).replace(
+        "×", "*"
+    ), pd.to_datetime(str(info.get("成立时间", "")), errors="coerce")
+
+
+def _read_cached(loader, key, unavailable, default):
+    try:
+        return loader()
+    except Exception:
+        unavailable.add(key)
+        return default
+
+
+def _distances(frame, code, end):
+    if (
+        code not in frame.index
+        or pd.isna(stamp := pd.Timestamp(frame.at[code, "日期"]))
+        or not 0 <= (end - stamp).days <= 7
     ):
-        if effective <= baseline_month:
-            continue
-        inception = pd.Timestamp(real.get(code, effective))
-        recover = max(
-            [baseline_month] + [date for other, date in starts.items() if other != code]
+        return {}
+    growth = (
+        1
+        + frame.loc[frame["日期"] == frame.at[code, "日期"], HORIZONS].apply(
+            pd.to_numeric, errors="coerce"
         )
-        name = fund_names.get(code, code)
-        limiting.append(
-            dict(
-                code=code,
-                name=name,
-                earliest_daily_date=_iso(inception),
-                earliest_month_end=_iso(inception + pd.offsets.MonthEnd(0)),
-                own_months=max(0, _month_diff(last, inception) + 1),
-                recovered_start_date_if_resolved=_iso(recover),
-                recovered_months_if_resolved=max(0, _month_diff(first, recover)),
-                active_proxy=next((s for s in splices if s["fund_code"] == code), None),
-                suggested_proxies=suggest_etf_proxies_for_fund(
-                    code, name, inception, (asset_categories or {}).get(code)
+        / 100
+    )
+    intervals = growth.where(np.isfinite(growth) & (growth > 0))
+    intervals = intervals / intervals.shift(1, axis=1, fill_value=1) - 1
+    delta = (intervals - intervals.loc[code]).abs() / (
+        intervals - intervals.median()
+    ).abs().median().clip(lower=1e-6)
+    return delta.loc[delta.count(axis=1) >= 3].mean(axis=1).dropna().to_dict()
+
+
+def _family(name):
+    return re.sub(r"[A-Z](类)?$", "", re.sub(r"[\s（）()]", "", name.upper()))
+
+
+def _flags(name):
+    return tuple(
+        t in name.upper()
+        for t in ("美元", "港币", "对冲", "增强", "可转债", "杠杆", "反向")
+    )
+
+
+def _bigram_jaccard(left, right):
+    a, b = set(zip(left, left[1:])), set(zip(right, right[1:]))
+    return len(a & b) / max(1, len(a | b))
+
+
+def shortlist(code, effective, requested, end, unavailable):
+    from core import data
+
+    catalog = data._get_fund_list()
+    name, kind = str(catalog.at[code, "基金简称"]), str(catalog.at[code, "基金类型"])
+    group = next(
+        (
+            s
+            for s in ("QDII", "债券型", "混合型", "股票型", "指数型")
+            if s in kind or s in name
+        ),
+        None,
+    )
+    if not group or "货币" in kind:
+        unavailable.add("category")
+        return [], 0
+    day = int(time.time() // 86400)
+    ranks = _read_cached(
+        lambda: _summary("ranks", group, day), "ranks", unavailable, pd.DataFrame()
+    )
+    dates = _read_cached(
+        lambda: (
+            _summary("dates", "股票型" if group == "指数型" else group, day)
+            .get("成立日期", pd.Series(dtype=object))
+            .to_dict()
+        ),
+        "dates",
+        unavailable,
+        {},
+    )
+    peers = catalog.loc[catalog["基金类型"] == kind, "基金简称"].dropna()
+    distances = _read_cached(
+        lambda: _distances(ranks.loc[ranks.index.isin(peers.index)], code, end),
+        "ranks",
+        unavailable,
+        {},
+    )
+    _, exp = _exposure(name)
+    families = {}
+    for other, other_name in peers.items():
+        if (
+            other == code
+            or not re.fullmatch(r"[0-9]{6}", other)
+            or _flags(name) != _flags(other_name)
+        ):
+            continue
+        start = pd.to_datetime(dates.get(other), errors="coerce")
+        if pd.notna(start) and start.to_period("M") >= effective:
+            continue
+        fam = _family(other_name)
+        same, (_, o_exp) = fam == _family(name), _exposure(other_name)
+        sim = _bigram_jaccard(exp, o_exp)
+        if not same and sim < 0.25 and not (group == "债券型" and other in distances):
+            continue
+        score = (
+            not same,
+            exp != o_exp,
+            not (pd.notna(start) and start.to_period("M") <= requested),
+            distances.get(other, float("inf")),
+            -sim,
+            other,
+        )
+        if fam not in families or score < families[fam][0]:
+            families[fam] = (score, other, other_name, same)
+
+    def get_prof(sym):
+        return _read_cached(
+            lambda: _profile(sym, day // 7), "profiles", unavailable, ("", pd.NaT)
+        )
+
+    initial = sorted(families.values())[:MAX_PROFILES]
+    ref = get_prof(code)[0] if initial else ""
+    choices = []
+    for score, other, other_name, same in initial:
+        comp, inc = get_prof(other)
+        if pd.notna(inc) and inc.to_period("M") >= effective:
+            continue
+        matched = len(ref) >= 6 and comp == ref
+        if (
+            not same
+            and not matched
+            and (
+                "指数" in kind
+                or "ETF" in name.upper()
+                or "QDII" in name.upper()
+                or other not in distances
+            )
+        ):
+            continue
+        choices.append(
+            (
+                (not same, not matched, score),
+                dict(
+                    proxy_code=other,
+                    proxy_name=other_name,
+                    source="fund_nav",
+                    reason="share" if same else ("benchmark" if matched else "peer"),
+                    benchmark=comp or None,
                 ),
             )
         )
-    account_set = set(active_list if account_codes is None else account_codes)
-    fund_real_starts = {
-        code: date for code, date in real.items() if code != "RiskFree" and date
-    }
-    return dict(
-        requested_start_date=_iso(start_date),
-        requested_end_date=_iso(end_date),
-        actual_start_date=_iso(first),
-        actual_end_date=_iso(last),
-        common_months=months,
-        truncated_months=lost,
-        is_truncated=lost > 0,
-        short_sample_level=level,
-        needs_attention=lost > 0 or months < SHORT_SAMPLE_WARNING_MONTHS,
-        limiting_funds=limiting,
-        fund_real_starts=fund_real_starts,
-        replay_start_date=_iso(first),
-        replay_end_date=_iso(last),
-        replay_months=months,
-        replay_truncated=False,
-        replay_limiting_funds=[],
-        proxy_splices=splices,
-        has_proxied_history=any(
-            s["fund_code"] in account_set
-            and s["status"] == "applied"
-            and pd.Timestamp(s["fund_real_start_date"]) > first
-            for s in splices
-        ),
-        offline_etf_catalog=get_offline_etf_metadata(),
+    return [item for _, item in sorted(choices)], len(families)
+
+
+def search_proxies(code, start_date, end_date, effective_start):
+    from core import data
+
+    requested, effective, end = (
+        pd.Period(start_date, "M"),
+        pd.Period(effective_start, "M"),
+        pd.Timestamp(end_date),
     )
+    unavailable: set[str] = set()
+    result: dict = dict(
+        candidates=[], screened=0, checked=0, unavailable=[], rejected=[]
+    )
+    if requested >= effective:
+        return result
+    try:
+        catalog = data._get_fund_list()
+        name = catalog.at[code, "基金简称"]
+        if "货币" in catalog.at[code, "基金类型"]:
+            return {**result, "unavailable": ["category"]}
+        real = _etf_nav_total_return(code)
+    except Exception:
+        return {**result, "unavailable": ["target"]}
 
+    def check(cand):
+        result["checked"] += 1
+        extended, report = resolve_history_proxy_series(code, real, cand, end_date=end)
 
-def apply_replay_window_to_summary(
-    window,
-    replay_frame,
-    executable_substitutes,
-    fund_names,
-    account_codes=None,
-):
-    """Add actual account replay dates/months without overwriting the strategic window."""
-    if replay_frame.empty:
-        return window
-    replay_first, replay_last = replay_frame.index.min(), replay_frame.index.max()
-    replay_months = len(replay_frame)
-    replay_truncated = replay_months < int(window["common_months"])
-    if not replay_truncated:
-        return window
-    raw = replay_frame.attrs.get("history_window_raw", {})
-    real = raw.get("real_starts", {})
-    research_first = pd.Timestamp(window["actual_start_date"])
-    replay_limiting = []
-    for code in sorted(executable_substitutes):
-        if code not in replay_frame:
-            continue
-        inception = pd.Timestamp(real.get(code, replay_frame[code].first_valid_index()))
-        if inception + pd.offsets.MonthEnd(0) <= research_first:
-            continue
-        replay_limiting.append(
-            dict(
-                code=code,
-                name=fund_names.get(code, code),
-                earliest_daily_date=_iso(inception),
-                earliest_month_end=_iso(inception + pd.offsets.MonthEnd(0)),
-                own_months=max(0, _month_diff(replay_last, inception) + 1),
+        def reject(reason):
+            result["rejected"].append(dict(code=cand["proxy_code"], reason=reason))
+            return False
+
+        if (start := report.get("proxy_start_date")) and pd.Period(
+            start, "M"
+        ) >= effective:
+            return reject("late")
+        if report["status"] == "unavailable":
+            unavailable.add("nav")
+            return reject("nav")
+        if report["status"] != "applied":
+            return reject(
+                "short"
+                if report["overlap_months"]
+                < (20 if cand["source"] == "fund_nav" else 6)
+                else "quality"
             )
+        first = max(requested, extended.index[0].to_period("M"))
+        if first >= effective:
+            return reject("late")
+        if (
+            not pd.period_range(first, real.index[0], freq="M")
+            .isin(extended.index.to_period("M"))
+            .all()
+        ):
+            return reject("gap")
+        result["candidates"].append(
+            {
+                **cand,
+                "proxy_start_date": report["proxy_start_date"],
+                "extension_months": effective.ordinal - first.ordinal,
+                "overlap_months": report["overlap_months"],
+                "correlation": report["monthly_correlation"],
+                "tracking_error": report["monthly_tracking_error"],
+            }
         )
-    account_set = set(
-        [c for c in replay_frame.columns if c != "RiskFree"]
-        if account_codes is None
-        else account_codes
-    )
-    has_proxied = any(
-        s["fund_code"] in account_set
-        and s["status"] == "applied"
-        and pd.Timestamp(s["fund_real_start_date"]) > replay_first
-        for s in window.get("proxy_splices", [])
-    )
-    worst_months = min(int(window["common_months"]), replay_months)
-    return {
-        **window,
-        "replay_start_date": _iso(replay_first),
-        "replay_end_date": _iso(replay_last),
-        "replay_months": replay_months,
-        "replay_truncated": True,
-        "replay_limiting_funds": replay_limiting,
-        "short_sample_level": _sample_level(worst_months),
-        "needs_attention": True,
-        "has_proxied_history": has_proxied,
-    }
+        return first == requested
+
+    try:
+        offline = suggest_etf_proxies_for_fund(code, name, effective_start)
+    except Exception:
+        offline = []
+        unavailable.add("offline")
+    covered, online = False, []
+    for etf in offline:
+        if pd.Period(etf["first_price_date"], "M") >= effective:
+            continue
+        result["screened"] += 1
+        item = dict(
+            proxy_code=etf["etf_code"],
+            proxy_name=etf["name"],
+            reason="etf",
+            source=etf["recommended_source"],
+        )
+        if item["source"] == "etf_nav":
+            online.append(item)
+        elif check(item):
+            covered = True
+            break
+
+    if not covered:
+        try:
+            peers, count = shortlist(code, effective, requested, end, unavailable)
+            result["screened"] += count
+            online.extend(peers)
+        except Exception:
+            unavailable.add("catalog")
+        seen: set[str] = set()
+        for cand in online:
+            sym = cand["proxy_code"].split(".")[0]
+            if sym in seen or sym == code:
+                continue
+            seen.add(sym)
+            if check(cand) or len(seen) >= ONLINE_BUDGET:
+                break
+    result["unavailable"] = sorted(unavailable)
+    return result

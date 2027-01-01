@@ -1,17 +1,49 @@
+"""Constrained-tracking and proportional-gap buy allocator with limit re-exports."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Literal, Mapping, Sequence
+from typing import Literal
 
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 
+from core.domain import finite_number, non_negative_number, validate_finite_mapping
 from core.frontier import CovarianceMethod, estimate_covariance
-from core.limits import get_monthly_investment_limits
-from core.validation import finite_number, non_negative_number, validate_finite_mapping
+from core.limits import (
+    _ceil_to_step,
+    _norm_limit,
+    decompose_legal_daily_orders,
+    effective_period_gross_limit,
+    executable_single_order,
+    get_monthly_investment_limits,
+    max_executable_period_buy,
+    monthly_investment_limit,
+)
 
+__all__ = [
+    "ALLOCATION_METHODS",
+    "AllocationMethod",
+    "BuyAllocationDiagnostics",
+    "BuyAllocationResult",
+    "OPTIMIZER_EPSILON",
+    "_ceil_to_step",
+    "allocate_buy_amounts",
+    "build_execution_covariance",
+    "decompose_legal_daily_orders",
+    "effective_period_gross_limit",
+    "executable_single_order",
+    "get_monthly_investment_limits",
+    "max_executable_period_buy",
+    "monthly_investment_limit",
+    "normalize_substitute_for",
+    "strategic_fund_codes",
+    "validate_execution_metadata",
+]
 
 AllocationMethod = Literal["proportional_gap", "constrained_tracking"]
-
 ALLOCATION_METHODS = frozenset({"proportional_gap", "constrained_tracking"})
 OPTIMIZER_EPSILON = 1e-9
 
@@ -41,61 +73,35 @@ class BuyAllocationResult:
     diagnostics: BuyAllocationDiagnostics
 
 
-@dataclass(frozen=True)
-class FeasibleExecutionEnvelope:
-    safe_gross_allocations: Mapping[str, float]
-    upper_gross_allocations: Mapping[str, float]
-    aggregate_net_gap: float
-    max_gross_cash_out: float
-    group_net_caps: Mapping[str, float]
-    group_members: Mapping[str, tuple[str, ...]]
-    monthly_gross_limits: Mapping[str, float]
-    net_gaps: Mapping[str, float]
-
-
-@dataclass(frozen=True)
-class ConstraintValidationResult:
-    feasible: bool
-    residuals: Mapping[str, float]
-
-
 def normalize_substitute_for(
-    fund_codes: Sequence[str],
-    substitute_for: Mapping[str, str] | None,
+    fund_codes: Sequence[str], substitute_for: Mapping[str, str] | None
 ) -> dict[str, str]:
-    codes = list(dict.fromkeys(fund_codes))
-    code_set = set(codes)
+    code_set = set(dict.fromkeys(fund_codes))
     supplied = {
-        str(substitute).strip(): str(primary).strip()
-        for substitute, primary in (substitute_for or {}).items()
-        if str(primary or "").strip()
+        str(s).strip(): str(p).strip()
+        for s, p in (substitute_for or {}).items()
+        if str(p or "").strip()
     }
-    unknown_substitutes = sorted(set(supplied) - code_set)
-    if unknown_substitutes:
-        raise ValueError(
-            "substitute_for contains substitutes outside the current analysis universe: "
-            + ", ".join(unknown_substitutes)
-        )
-    unknown_primaries = sorted(set(supplied.values()) - code_set)
-    if unknown_primaries:
-        raise ValueError(
-            "substitute_for references primary funds outside the current analysis universe: "
-            + ", ".join(unknown_primaries)
-        )
-    self_references = sorted(
-        substitute for substitute, primary in supplied.items() if substitute == primary
-    )
-    if self_references:
-        raise ValueError(
-            "a substitute fund cannot reference itself as primary: "
-            + ", ".join(self_references)
-        )
-    chained_primaries = sorted(set(supplied.values()) & set(supplied))
-    if chained_primaries:
-        raise ValueError(
-            "substitute relationships must reference strategic primary funds, not other "
-            "substitutes: " + ", ".join(chained_primaries)
-        )
+    for bad, msg in (
+        (
+            sorted(set(supplied) - code_set),
+            "substitute_for contains substitutes outside the current analysis universe: ",
+        ),
+        (
+            sorted(set(supplied.values()) - code_set),
+            "substitute_for references primary funds outside the current analysis universe: ",
+        ),
+        (
+            sorted(s for s, p in supplied.items() if s == p),
+            "a substitute fund cannot reference itself as primary: ",
+        ),
+        (
+            sorted(set(supplied.values()) & set(supplied)),
+            "substitute relationships must reference strategic primary funds, not other substitutes: ",
+        ),
+    ):
+        if bad:
+            raise ValueError(msg + ", ".join(bad))
     return supplied
 
 
@@ -110,25 +116,21 @@ def validate_execution_metadata(
         raise ValueError(
             f"execution_allocation_method must be one of {sorted(ALLOCATION_METHODS)}"
         )
-    relationships = normalize_substitute_for(fund_codes, substitute_for)
-    invalid_substitute_targets = sorted(
-        code
-        for code in relationships
-        if float(target_weights.get(code, 0.0) or 0.0) > 1e-12
-    )
-    if invalid_substitute_targets:
+    rels = normalize_substitute_for(fund_codes, substitute_for)
+    if bad := sorted(
+        c for c in rels if float(target_weights.get(c, 0.0) or 0.0) > 1e-12
+    ):
         raise ValueError(
-            "substitute funds must have zero strategic target weight: "
-            + ", ".join(invalid_substitute_targets)
+            "substitute funds must have zero strategic target weight: " + ", ".join(bad)
         )
-    return relationships
+    return rels
 
 
 def strategic_fund_codes(
     fund_codes: Sequence[str], substitute_for: Mapping[str, str] | None
 ) -> list[str]:
-    relationships = normalize_substitute_for(fund_codes, substitute_for)
-    return [code for code in fund_codes if code not in relationships]
+    rels = normalize_substitute_for(fund_codes, substitute_for)
+    return [c for c in fund_codes if c not in rels]
 
 
 def build_execution_covariance(
@@ -139,13 +141,10 @@ def build_execution_covariance(
     covariance_method: CovarianceMethod = "fixed_20",
 ) -> pd.DataFrame | None:
     codes = list(dict.fromkeys(fund_codes))
-    if not codes:
-        return None
-    available = [code for code in codes if code in nav_history.columns]
-    if len(available) != len(codes):
+    if not codes or any(c not in nav_history.columns for c in codes):
         return None
     returns = (
-        nav_history[available]
+        nav_history[codes]
         .astype(float)
         .pct_change()
         .replace([np.inf, -np.inf], np.nan)
@@ -154,396 +153,94 @@ def build_execution_covariance(
     )
     if len(returns) < 3:
         return None
-    covariance, _ = estimate_covariance(returns, covariance_method)
-    return covariance.reindex(index=codes, columns=codes).fillna(0.0)
-
-
-def _tracking_error(
-    holdings: np.ndarray,
-    targets: np.ndarray,
-    covariance: np.ndarray,
-    wealth_scale: float,
-) -> float:
-    deviation = (holdings - targets) / wealth_scale
-    value = float(deviation @ covariance @ deviation)
-    return float(np.sqrt(max(value, 0.0)))
-
-
-def _limit_config_dict(config) -> dict:
-    if config is None:
-        return {}
-    if hasattr(config, "model_dump"):
-        return config.model_dump()
-    if hasattr(config, "dict"):
-        return config.dict()
-    return dict(config)
-
-
-def _gross_limits(
-    fund_codes,
-    investment_limits,
-    buy_fees,
-    timestamp,
-    planned_purchase_days,
-) -> dict[str, float]:
-    nominal_limits = get_monthly_investment_limits(
-        fund_codes,
-        investment_limits,
-        timestamp,
-        planned_purchase_days=planned_purchase_days,
+    return (
+        estimate_covariance(returns, covariance_method)[0]
+        .reindex(index=codes, columns=codes)
+        .fillna(0.0)
     )
-    result = {}
-    for code in fund_codes:
-        config = _limit_config_dict((investment_limits or {}).get(code))
-        basis = config.get("limit_basis", "gross_cash_out")
-        if basis not in {"gross_cash_out", "net_asset_add"}:
-            raise ValueError(
-                f"investment limit basis for {code} must be gross_cash_out or net_asset_add"
-            )
-        nominal = float(nominal_limits.get(code, np.inf))
-        if np.isnan(nominal) or nominal < 0:
-            raise ValueError(f"limit {code} must be a non-negative number")
-        result[code] = (
-            nominal * (1.0 + buy_fees[code]) if basis == "net_asset_add" else nominal
-        )
-    return result
 
 
 def _water_fill(
-    *,
-    codes: Sequence[str],
-    remaining_net_gaps: Mapping[str, float],
-    net_capacities: Mapping[str, float],
-    fees: Mapping[str, float],
-    max_gross_cash: float,
-    aggregate_net_cap: float,
+    codes, net_gaps, net_caps, fees, max_gross, agg_net_cap
 ) -> dict[str, float]:
-    """Deterministically allocate gross cash while all hard caps remain explicit."""
-
-    allocations = {code: 0.0 for code in codes}
-    net_allocated = {code: 0.0 for code in codes}
-    remaining_cash = max(0.0, float(max_gross_cash))
-    remaining_aggregate = max(0.0, float(aggregate_net_cap))
+    alloc, net_alloc = dict.fromkeys(codes, 0.0), dict.fromkeys(codes, 0.0)
+    rem_cash, rem_agg = max(0.0, float(max_gross)), max(0.0, float(agg_net_cap))
     active = {
-        code
-        for code in codes
-        if remaining_net_gaps.get(code, 0.0) > OPTIMIZER_EPSILON
-        and net_capacities.get(code, 0.0) > OPTIMIZER_EPSILON
+        c
+        for c in codes
+        if net_gaps.get(c, 0.0) > OPTIMIZER_EPSILON
+        and net_caps.get(c, 0.0) > OPTIMIZER_EPSILON
     }
-
-    while (
-        active
-        and remaining_cash > OPTIMIZER_EPSILON
-        and remaining_aggregate > OPTIMIZER_EPSILON
-    ):
-        net_demands = {
-            code: min(
-                max(0.0, remaining_net_gaps.get(code, 0.0) - net_allocated[code]),
-                max(0.0, net_capacities.get(code, 0.0) - net_allocated[code]),
+    while active and rem_cash > OPTIMIZER_EPSILON and rem_agg > OPTIMIZER_EPSILON:
+        demands = {
+            c: min(
+                max(0.0, net_gaps[c] - net_alloc[c]),
+                max(0.0, net_caps[c] - net_alloc[c]),
             )
-            for code in active
+            for c in active
         }
-        active = {code for code in active if net_demands[code] > OPTIMIZER_EPSILON}
+        active = {c for c in active if demands[c] > OPTIMIZER_EPSILON}
         if not active:
             break
-        weighting_gaps = {
-            code: max(0.0, remaining_net_gaps.get(code, 0.0) - net_allocated[code])
-            for code in active
-        }
-        total_weighting_gap = sum(weighting_gaps.values())
-        desired_net_total = min(total_weighting_gap, remaining_aggregate)
-        desired_net = {
-            code: desired_net_total * weighting_gaps[code] / total_weighting_gap
-            for code in active
-        }
-        desired_gross = sum(desired_net[code] * (1.0 + fees[code]) for code in active)
-        cash_scale = (
-            min(1.0, remaining_cash / desired_gross) if desired_gross > 0 else 0.0
-        )
-        spent = 0.0
-        added_net = 0.0
-        saturated = set()
-        for code in sorted(active):
-            add_net = min(net_demands[code], desired_net[code] * cash_scale)
-            if add_net <= OPTIMIZER_EPSILON:
+        w_gaps = {c: max(0.0, net_gaps[c] - net_alloc[c]) for c in active}
+        total_w = sum(w_gaps.values())
+        desired = {c: min(total_w, rem_agg) * w_gaps[c] / total_w for c in active}
+        desired_gross = sum(desired[c] * (1.0 + fees[c]) for c in active)
+        scale = min(1.0, rem_cash / desired_gross) if desired_gross > 0 else 0.0
+        spent = added = 0.0
+        for c in sorted(active):
+            if (add_net := min(demands[c], desired[c] * scale)) <= OPTIMIZER_EPSILON:
                 continue
-            add_gross = add_net * (1.0 + fees[code])
-            allocations[code] += add_gross
-            net_allocated[code] += add_net
+            add_gross = add_net * (1.0 + fees[c])
+            alloc[c] += add_gross
+            net_alloc[c] += add_net
             spent += add_gross
-            added_net += add_net
-            if net_demands[code] - add_net <= OPTIMIZER_EPSILON:
-                saturated.add(code)
-        remaining_cash = max(0.0, remaining_cash - spent)
-        remaining_aggregate = max(0.0, remaining_aggregate - added_net)
-        active -= saturated
+            added += add_net
+            if demands[c] - add_net <= OPTIMIZER_EPSILON:
+                active.discard(c)
+        rem_cash, rem_agg = max(0.0, rem_cash - spent), max(0.0, rem_agg - added)
         if spent <= OPTIMIZER_EPSILON:
             break
-    return allocations
+    return alloc
 
 
-def build_feasible_execution_envelope(
-    *,
-    fund_codes: Sequence[str],
-    post_sell_holdings: Mapping[str, float],
-    target_holdings: Mapping[str, float],
-    target_weights: Mapping[str, float],
-    buy_fees: Mapping[str, float] | None,
-    max_cash_to_spend: float,
-    investment_limits: Mapping[str, object] | None,
-    timestamp,
-    substitute_for: Mapping[str, str] | None = None,
-    planned_purchase_days: int | None = None,
-    independent_gaps: bool = False,
-) -> FeasibleExecutionEnvelope:
-    codes = list(dict.fromkeys(fund_codes))
-    relationships = normalize_substitute_for(codes, substitute_for)
-    current = validate_finite_mapping(
-        {code: post_sell_holdings.get(code, 0.0) for code in codes},
-        "post-sell holding",
-        non_negative=True,
-    )
-    targets = validate_finite_mapping(
-        {code: target_holdings.get(code, 0.0) for code in codes},
-        "target holding",
-        non_negative=True,
-    )
-    weights = validate_finite_mapping(
-        {code: target_weights.get(code, 0.0) for code in codes},
-        "target weight",
-        non_negative=True,
-    )
-    fees = validate_finite_mapping(
-        {code: (buy_fees or {}).get(code, 0.0) for code in codes},
-        "buy fee",
-        non_negative=True,
-    )
-    for code, fee in fees.items():
-        if fee >= 1.0:
-            raise ValueError(f"buy fee {code} must be less than 1")
-    max_cash = non_negative_number(max_cash_to_spend, "max_cash_to_spend")
-    gross_limits = _gross_limits(
-        codes,
-        investment_limits,
-        fees,
-        timestamp,
-        planned_purchase_days,
-    )
-    strategic = [code for code in codes if code not in relationships]
-    substitutes_by_primary: dict[str, list[str]] = {}
-    for substitute, primary in relationships.items():
-        substitutes_by_primary.setdefault(primary, []).append(substitute)
-
-    primary_gaps = {
-        code: max(
-            0.0,
-            targets[code]
-            - (
-                current[code]
-                + sum(current[sub] for sub in substitutes_by_primary.get(code, ()))
-            ),
-        )
-        if weights[code] > OPTIMIZER_EPSILON
-        else 0.0
-        for code in strategic
-    }
-    aggregate_net_gap = (
-        sum(primary_gaps.values())
-        if independent_gaps
-        else max(0.0, sum(targets.values()) - sum(current.values()))
-    )
-    primary_net_capacities = {
-        code: min(primary_gaps[code], gross_limits[code] / (1.0 + fees[code]))
-        for code in strategic
-    }
-    safe_primary = _water_fill(
-        codes=strategic,
-        remaining_net_gaps=primary_gaps,
-        net_capacities=primary_net_capacities,
-        fees=fees,
-        max_gross_cash=max_cash,
-        aggregate_net_cap=aggregate_net_gap,
-    )
-    safe = {code: safe_primary.get(code, 0.0) for code in codes}
-
-    group_members: dict[str, tuple[str, ...]] = {}
-    group_caps: dict[str, float] = {}
-    for primary in sorted(substitutes_by_primary):
-        substitutes = tuple(sorted(substitutes_by_primary[primary]))
-        group_members[primary] = substitutes
-        group_gap = primary_gaps.get(primary, 0.0)
-        main_limit_capacity = min(
-            group_gap,
-            gross_limits[primary] / (1.0 + fees[primary]),
-        )
-        blocked_by_main_limit = max(0.0, group_gap - main_limit_capacity)
-        # Bound substitutes by the primary's limit-blocked group gap and global
-        # aggregate_net_gap (not static remaining_aggregate after strategic water-fill,
-        # so the QP may reallocate budget from uncapped strategic funds to substitutes).
-        group_caps[primary] = min(blocked_by_main_limit, aggregate_net_gap)
-
-    upper = {code: 0.0 for code in codes}
-    for code in strategic:
-        upper[code] = min(
-            gross_limits[code],
-            primary_gaps[code] * (1.0 + fees[code]),
-            max_cash,
-        )
-    for primary, substitutes in group_members.items():
-        for code in substitutes:
-            upper[code] = min(
-                gross_limits[code],
-                group_caps[primary] * (1.0 + fees[code]),
-                max_cash,
-            )
-
-    envelope = FeasibleExecutionEnvelope(
-        safe_gross_allocations=safe,
-        upper_gross_allocations=upper,
-        aggregate_net_gap=aggregate_net_gap,
-        max_gross_cash_out=max_cash,
-        group_net_caps=group_caps,
-        group_members=group_members,
-        monthly_gross_limits=gross_limits,
-        net_gaps={code: max(0.0, targets[code] - current[code]) for code in codes},
-    )
-    validation = validate_execution_constraints(
-        gross_allocations=safe,
-        buy_fees=fees,
-        envelope=envelope,
-    )
-    if not validation.feasible:
-        raise RuntimeError(
-            "safe execution envelope produced an infeasible baseline: "
-            + str(validation.residuals)
-        )
-    return envelope
-
-
-def validate_execution_constraints(
-    *,
-    gross_allocations: Mapping[str, float],
-    buy_fees: Mapping[str, float],
-    envelope: FeasibleExecutionEnvelope,
-    tolerance: float = 1e-6,
-) -> ConstraintValidationResult:
-    allocations = {
-        code: finite_number(gross_allocations.get(code, 0.0), f"allocation {code}")
-        for code in envelope.upper_gross_allocations
-    }
-    fees = {
-        code: finite_number(buy_fees.get(code, 0.0), f"buy fee {code}")
-        for code in allocations
-    }
-    residuals: dict[str, float] = {}
-    residuals["non_negative"] = max(
-        [max(0.0, -amount) for amount in allocations.values()] or [0.0]
-    )
-    residuals["gross_budget"] = max(
-        0.0, sum(allocations.values()) - envelope.max_gross_cash_out
-    )
-    net_total = sum(allocations[code] / (1.0 + fees[code]) for code in allocations)
-    residuals["aggregate_net_gap"] = max(0.0, net_total - envelope.aggregate_net_gap)
-    residuals["per_fund_upper"] = max(
-        [
-            max(0.0, allocations[code] - envelope.upper_gross_allocations[code])
-            for code in allocations
-        ]
-        or [0.0]
-    )
-    residuals["monthly_limit"] = max(
-        [
-            max(0.0, allocations[code] - envelope.monthly_gross_limits[code])
-            for code in allocations
-        ]
-        or [0.0]
-    )
-    group_violation = 0.0
-    for primary, members in envelope.group_members.items():
-        group_net = sum(allocations[code] / (1.0 + fees[code]) for code in members)
-        group_violation = max(
-            group_violation,
-            max(0.0, group_net - envelope.group_net_caps.get(primary, 0.0)),
-        )
-    residuals["substitution_group"] = group_violation
-    return ConstraintValidationResult(
-        feasible=all(value <= tolerance for value in residuals.values()),
-        residuals=residuals,
-    )
-
-
-def _fallback_result(
-    *,
-    fund_codes,
-    envelope,
-    buy_fees,
-    method,
-    status,
-    message,
-) -> BuyAllocationResult:
-    allocations = dict(envelope.safe_gross_allocations)
-    unspent = max(0.0, envelope.max_gross_cash_out - sum(allocations.values()))
-    relationships = {
-        substitute: primary
-        for primary, substitutes in envelope.group_members.items()
-        for substitute in substitutes
-    }
-    substitute_purchases = {
-        code: allocations[code]
-        for code in relationships
-        if allocations.get(code, 0.0) > OPTIMIZER_EPSILON
-    }
-    if unspent <= OPTIMIZER_EPSILON:
-        unspent_reason = None
-    elif envelope.aggregate_net_gap <= OPTIMIZER_EPSILON:
-        unspent_reason = "aggregate_target_reached"
-    elif any(
-        np.isfinite(limit) and allocations.get(code, 0.0) + OPTIMIZER_EPSILON >= limit
-        for code, limit in envelope.monthly_gross_limits.items()
-    ):
-        unspent_reason = "investment_limits_blocked"
-    else:
-        unspent_reason = "no_positive_target_capacity"
-    unspent_reasons = {}
-    for code, gap in envelope.net_gaps.items():
-        allocated_net = allocations.get(code, 0.0) / (1.0 + buy_fees[code])
-        if gap <= OPTIMIZER_EPSILON or allocated_net + OPTIMIZER_EPSILON >= gap:
-            continue
-        limit = envelope.monthly_gross_limits[code]
-        if limit <= OPTIMIZER_EPSILON:
-            unspent_reasons[code] = "monthly_limit_zero"
-        elif (
-            np.isfinite(limit)
-            and allocations.get(code, 0.0) + OPTIMIZER_EPSILON >= limit
-        ):
-            unspent_reasons[code] = "monthly_limit_reached"
-        elif unspent <= OPTIMIZER_EPSILON:
-            unspent_reasons[code] = "monthly_budget_exhausted"
-        else:
-            unspent_reasons[code] = "allocation_fallback"
-    return BuyAllocationResult(
-        gross_allocations=allocations,
-        diagnostics=BuyAllocationDiagnostics(
-            method=method,
-            status=status,
-            fallback_used=method != "proportional_gap",
-            message=message,
-            tracking_error_before=None,
-            tracking_error_after=None,
-            binding_limits=tuple(
-                code
-                for code, limit in envelope.monthly_gross_limits.items()
-                if np.isfinite(limit)
-                and allocations.get(code, 0.0) > OPTIMIZER_EPSILON
-                and abs(allocations[code] - limit) <= 1e-6
-            ),
-            substitute_purchases=substitute_purchases,
-            eligible_substitutes=tuple(sorted(relationships)),
-            unspent_budget=unspent,
-            unspent_reason=unspent_reason,
-            unspent_reasons=unspent_reasons,
+def _check_feasible(
+    alloc_in,
+    fees,
+    upper,
+    gross_limits,
+    group_members,
+    group_caps,
+    max_cash,
+    agg_gap,
+    tol=1e-6,
+) -> dict[str, float] | None:
+    alloc = {c: finite_number(alloc_in.get(c, 0.0), f"allocation {c}") for c in upper}
+    res = {
+        "non_negative": max((max(0.0, -v) for v in alloc.values()), default=0.0),
+        "gross_budget": max(0.0, sum(alloc.values()) - max_cash),
+        "aggregate_net_gap": max(
+            0.0, sum(alloc[c] / (1.0 + fees[c]) for c in alloc) - agg_gap
         ),
-    )
+        "per_fund_upper": max(
+            (max(0.0, alloc[c] - upper[c]) for c in alloc), default=0.0
+        ),
+        "monthly_limit": max(
+            (max(0.0, alloc[c] - gross_limits[c]) for c in alloc), default=0.0
+        ),
+        "substitution_group": max(
+            (
+                max(
+                    0.0,
+                    sum(alloc[c] / (1.0 + fees[c]) for c in members)
+                    - group_caps.get(p, 0.0),
+                )
+                for p, members in group_members.items()
+            ),
+            default=0.0,
+        ),
+    }
+    return None if all(v <= tol for v in res.values()) else res
 
 
 def allocate_buy_amounts(
@@ -555,7 +252,7 @@ def allocate_buy_amounts(
     buy_fees: Mapping[str, float] | None,
     max_cash_to_spend: float,
     investment_limits: Mapping[str, object] | None,
-    timestamp,
+    timestamp=None,
     allocation_method: AllocationMethod = "proportional_gap",
     covariance: pd.DataFrame | None = None,
     substitute_for: Mapping[str, str] | None = None,
@@ -563,223 +260,295 @@ def allocate_buy_amounts(
     independent_gaps: bool = False,
 ) -> BuyAllocationResult:
     codes = list(dict.fromkeys(fund_codes))
-    relationships = validate_execution_metadata(
+    rels = validate_execution_metadata(
         fund_codes=codes,
         target_weights=target_weights,
         substitute_for=substitute_for,
         allocation_method=allocation_method,
     )
-    fees = validate_finite_mapping(
-        {code: (buy_fees or {}).get(code, 0.0) for code in codes},
-        "buy fee",
+    current = validate_finite_mapping(
+        {c: post_sell_holdings.get(c, 0.0) for c in codes},
+        "post-sell holding",
         non_negative=True,
     )
-    envelope = build_feasible_execution_envelope(
-        independent_gaps=independent_gaps,
-        fund_codes=codes,
-        post_sell_holdings=post_sell_holdings,
-        target_holdings=target_holdings,
-        target_weights=target_weights,
-        buy_fees=fees,
-        max_cash_to_spend=max_cash_to_spend,
-        investment_limits=investment_limits,
-        timestamp=timestamp,
-        substitute_for=relationships,
-        planned_purchase_days=planned_purchase_days,
+    targets = validate_finite_mapping(
+        {c: target_holdings.get(c, 0.0) for c in codes},
+        "target holding",
+        non_negative=True,
     )
+    weights = validate_finite_mapping(
+        {c: target_weights.get(c, 0.0) for c in codes},
+        "target weight",
+        non_negative=True,
+    )
+    fees = validate_finite_mapping(
+        {c: (buy_fees or {}).get(c, 0.0) for c in codes}, "buy fee", non_negative=True
+    )
+    for c, f in fees.items():
+        if f >= 1.0:
+            raise ValueError(f"buy fee {c} must be less than 1")
+    max_cash = non_negative_number(max_cash_to_spend, "max_cash_to_spend")
 
-    def _fallback(status: str, message: str | None) -> BuyAllocationResult:
-        return _fallback_result(
-            fund_codes=codes,
-            envelope=envelope,
-            buy_fees=fees,
-            method=allocation_method,
-            status=status,
-            message=message,
+    nominal = get_monthly_investment_limits(
+        codes, investment_limits, timestamp, planned_purchase_days=planned_purchase_days
+    )
+    gross_limits = {}
+    for c in codes:
+        basis = (_norm_limit((investment_limits or {}).get(c)) or {}).get(
+            "limit_basis", "gross_cash_out"
+        )
+        if basis not in {"gross_cash_out", "net_asset_add"}:
+            raise ValueError(
+                f"investment limit basis for {c} must be gross_cash_out or net_asset_add"
+            )
+        val = float(nominal.get(c, np.inf))
+        if np.isnan(val) or val < 0:
+            raise ValueError(f"limit {c} must be a non-negative number")
+        gross_limits[c] = val * (1.0 + fees[c]) if basis == "net_asset_add" else val
+
+    strategic = [c for c in codes if c not in rels]
+    subs_by_p: dict[str, list[str]] = {}
+    for s, p in rels.items():
+        subs_by_p.setdefault(p, []).append(s)
+    p_gaps = {
+        c: (
+            max(
+                0.0,
+                targets[c]
+                - (current[c] + sum(current[s] for s in subs_by_p.get(c, ()))),
+            )
+            if weights[c] > OPTIMIZER_EPSILON
+            else 0.0
+        )
+        for c in strategic
+    }
+    agg_gap = (
+        sum(p_gaps.values())
+        if independent_gaps
+        else max(0.0, sum(targets.values()) - sum(current.values()))
+    )
+    safe_p = _water_fill(
+        strategic,
+        p_gaps,
+        {c: min(p_gaps[c], gross_limits[c] / (1.0 + fees[c])) for c in strategic},
+        fees,
+        max_cash,
+        agg_gap,
+    )
+    safe = {c: safe_p.get(c, 0.0) for c in codes}
+    group_members = {p: tuple(sorted(subs)) for p, subs in sorted(subs_by_p.items())}
+    group_caps = {
+        p: min(
+            max(
+                0.0,
+                p_gaps.get(p, 0.0)
+                - min(p_gaps.get(p, 0.0), gross_limits[p] / (1.0 + fees[p])),
+            ),
+            agg_gap,
+        )
+        for p in group_members
+    }
+    upper = {
+        c: min(gross_limits[c], p_gaps[c] * (1.0 + fees[c]), max_cash)
+        if c in p_gaps
+        else 0.0
+        for c in codes
+    }
+    for p, subs in group_members.items():
+        for s in subs:
+            upper[s] = min(gross_limits[s], group_caps[p] * (1.0 + fees[s]), max_cash)
+    if bad := _check_feasible(
+        safe, fees, upper, gross_limits, group_members, group_caps, max_cash, agg_gap
+    ):
+        raise RuntimeError(
+            f"safe execution envelope produced an infeasible baseline: {bad}"
+        )
+    net_gaps = {c: max(0.0, targets[c] - current[c]) for c in codes}
+
+    def build_result(
+        alloc, status, fallback_used, message, te_b=None, te_a=None, opt_ok=False
+    ) -> BuyAllocationResult:
+        unspent = max(0.0, max_cash - sum(alloc.values()))
+        unspent_reason = (
+            None
+            if unspent <= OPTIMIZER_EPSILON
+            else "optimizer_preferred_cash"
+            if opt_ok
+            else "aggregate_target_reached"
+            if agg_gap <= OPTIMIZER_EPSILON
+            else "investment_limits_blocked"
+            if any(
+                np.isfinite(lim) and alloc.get(c, 0.0) + OPTIMIZER_EPSILON >= lim
+                for c, lim in gross_limits.items()
+            )
+            else "no_positive_target_capacity"
+        )
+        unspent_reasons = {}
+        if not opt_ok:
+            for c, gap in net_gaps.items():
+                if (
+                    gap <= OPTIMIZER_EPSILON
+                    or alloc.get(c, 0.0) / (1.0 + fees[c]) + OPTIMIZER_EPSILON >= gap
+                ):
+                    continue
+                lim = gross_limits[c]
+                unspent_reasons[c] = (
+                    "monthly_limit_zero"
+                    if lim <= OPTIMIZER_EPSILON
+                    else "monthly_limit_reached"
+                    if np.isfinite(lim) and alloc.get(c, 0.0) + OPTIMIZER_EPSILON >= lim
+                    else "monthly_budget_exhausted"
+                    if unspent <= OPTIMIZER_EPSILON
+                    else "allocation_fallback"
+                )
+        return BuyAllocationResult(
+            gross_allocations=alloc,
+            diagnostics=BuyAllocationDiagnostics(
+                method=allocation_method,
+                status=status,
+                fallback_used=fallback_used,
+                message=message,
+                tracking_error_before=te_b,
+                tracking_error_after=te_a,
+                binding_limits=tuple(
+                    c
+                    for c, lim in gross_limits.items()
+                    if np.isfinite(lim)
+                    and alloc.get(c, 0.0) > OPTIMIZER_EPSILON
+                    and abs(alloc[c] - lim) <= 1e-6
+                ),
+                substitute_purchases={
+                    c: alloc[c] for c in rels if alloc.get(c, 0.0) > OPTIMIZER_EPSILON
+                },
+                eligible_substitutes=tuple(sorted(rels)),
+                unspent_budget=unspent,
+                unspent_reason=unspent_reason,
+                unspent_reasons=unspent_reasons,
+            ),
+        )
+
+    def fallback(status: str, message: str | None) -> BuyAllocationResult:
+        return build_result(
+            dict(safe), status, allocation_method != "proportional_gap", message
         )
 
     if allocation_method == "proportional_gap":
-        return _fallback("ok", None)
+        return fallback("ok", None)
     if covariance is None:
-        return _fallback(
+        return fallback(
             "fallback_missing_covariance",
             "insufficient overlapping history for constrained tracking",
         )
-    missing_cov_codes = [
-        code
-        for code in codes
-        if code not in covariance.index or code not in covariance.columns
+    missing = [
+        c for c in codes if c not in covariance.index or c not in covariance.columns
     ]
-    if missing_cov_codes:
-        inert_missing = all(
-            float(post_sell_holdings.get(code, 0.0)) <= OPTIMIZER_EPSILON
-            and float(target_holdings.get(code, 0.0)) <= OPTIMIZER_EPSILON
-            and float(envelope.upper_gross_allocations.get(code, 0.0))
-            <= OPTIMIZER_EPSILON
-            for code in missing_cov_codes
+    present = [c for c in codes if c not in set(missing)]
+    present_cov = (
+        covariance.reindex(index=present, columns=present)
+        if present
+        else pd.DataFrame()
+    )
+    if (
+        (
+            missing
+            and not all(
+                current[c] <= OPTIMIZER_EPSILON
+                and targets[c] <= OPTIMIZER_EPSILON
+                and upper[c] <= OPTIMIZER_EPSILON
+                for c in missing
+            )
         )
-        if not inert_missing:
-            return _fallback(
-                "fallback_invalid_covariance",
-                "execution covariance does not cover the complete execution universe",
-            )
-        present_codes = [code for code in codes if code not in set(missing_cov_codes)]
-        present_cov = covariance.reindex(index=present_codes, columns=present_codes)
-        if (
-            not present_codes
-            or present_cov.isna().any().any()
-            or not np.isfinite(present_cov.to_numpy()).all()
-        ):
-            return _fallback(
-                "fallback_invalid_covariance",
-                "execution covariance does not cover the complete execution universe",
-            )
-        covariance = covariance.reindex(index=codes, columns=codes).fillna(0.0)
-    else:
-        covariance = covariance.reindex(index=codes, columns=codes)
-        if (
-            covariance.isna().any().any()
-            or not np.isfinite(covariance.to_numpy()).all()
-        ):
-            return _fallback(
-                "fallback_invalid_covariance",
-                "execution covariance does not cover the complete execution universe",
-            )
+        or not present
+        or present_cov.isna().any().any()
+        or not np.isfinite(present_cov.to_numpy()).all()
+    ):
+        return fallback(
+            "fallback_invalid_covariance",
+            "execution covariance does not cover the complete execution universe",
+        )
+    cov_df = covariance.reindex(index=codes, columns=codes).fillna(0.0)
 
-    current = np.array(
-        [
-            non_negative_number(post_sell_holdings.get(code, 0.0), f"holding {code}")
-            for code in codes
-        ]
+    cur_v, tgt_v = (
+        np.array([current[c] for c in codes]),
+        np.array([targets[c] for c in codes]),
     )
-    targets = np.array(
-        [
-            non_negative_number(target_holdings.get(code, 0.0), f"target {code}")
-            for code in codes
-        ]
-    )
-    fee_factors = np.array([1.0 + fees[code] for code in codes])
-    covariance_values = covariance.to_numpy(dtype=float)
-    covariance_values = (covariance_values + covariance_values.T) / 2.0
-    eigenvalues, eigenvectors = np.linalg.eigh(covariance_values)
-    covariance_values = (
-        eigenvectors @ np.diag(np.maximum(eigenvalues, 0.0)) @ eigenvectors.T
-    )
-    covariance_scale = max(float(np.max(np.diag(covariance_values))), 1e-12)
-    optimization_covariance = covariance_values / covariance_scale
-    wealth_scale = max(float(targets.sum()), float(current.sum()), 1.0)
-    inv_fee_factors = 1.0 / fee_factors
-    base_deviation = (current - targets) / wealth_scale
-    ones = np.ones(len(codes), dtype=float)
-
-    def objective(scaled_buys: np.ndarray) -> float:
-        deviation = base_deviation + scaled_buys * inv_fee_factors
-        return float(deviation @ optimization_covariance @ deviation)
-
-    def objective_jac(scaled_buys: np.ndarray) -> np.ndarray:
-        deviation = base_deviation + scaled_buys * inv_fee_factors
-        return 2.0 * (optimization_covariance @ deviation) * inv_fee_factors
-
-    initial = np.array(
-        [envelope.safe_gross_allocations.get(code, 0.0) for code in codes], dtype=float
-    )
-    bounds = [
-        (0.0, envelope.upper_gross_allocations[code] / wealth_scale) for code in codes
-    ]
-    max_gross_scaled = envelope.max_gross_cash_out / wealth_scale
-    agg_net_scaled = envelope.aggregate_net_gap / wealth_scale
+    inv_fees = 1.0 / np.array([1.0 + fees[c] for c in codes])
+    cov_v = cov_df.to_numpy(dtype=float)
+    evals, evecs = np.linalg.eigh((cov_v + cov_v.T) / 2.0)
+    cov_v = evecs @ np.diag(np.maximum(evals, 0.0)) @ evecs.T
+    opt_cov = cov_v / max(float(np.max(np.diag(cov_v))), 1e-12)
+    scale = max(float(tgt_v.sum()), float(cur_v.sum()), 1.0)
+    base_dev, ones = (cur_v - tgt_v) / scale, np.ones(len(codes), dtype=float)
+    initial = np.array([safe[c] for c in codes], dtype=float)
     constraints = [
         {
             "type": "ineq",
-            "fun": lambda buys: float(max_gross_scaled - np.sum(buys)),
+            "fun": lambda b: float(max_cash / scale - np.sum(b)),
             "jac": lambda _: -ones,
         },
         {
             "type": "ineq",
-            "fun": lambda buys: float(agg_net_scaled - float(buys @ inv_fee_factors)),
-            "jac": lambda _: -inv_fee_factors,
+            "fun": lambda b: float(agg_gap / scale - float(b @ inv_fees)),
+            "jac": lambda _: -inv_fees,
         },
     ]
-    safe_total = float(np.sum(initial))
-    if safe_total > OPTIMIZER_EPSILON:
-        safe_total_scaled = safe_total / wealth_scale
+    if float(np.sum(initial)) > OPTIMIZER_EPSILON:
+        safe_s = float(np.sum(initial)) / scale
         constraints.append(
             {
                 "type": "ineq",
-                "fun": lambda buys: float(np.sum(buys) - safe_total_scaled),
+                "fun": lambda b: float(np.sum(b) - safe_s),
                 "jac": lambda _: ones,
             }
         )
-    for primary, members in envelope.group_members.items():
-        group_weights = np.zeros(len(codes), dtype=float)
-        for code in members:
-            idx = codes.index(code)
-            group_weights[idx] += inv_fee_factors[idx]
-        cap_scaled = envelope.group_net_caps.get(primary, 0.0) / wealth_scale
+    for prim, members in group_members.items():
+        gw = np.zeros(len(codes), dtype=float)
+        for c in members:
+            gw[codes.index(c)] += inv_fees[codes.index(c)]
+        cap_s = group_caps.get(prim, 0.0) / scale
         constraints.append(
             {
                 "type": "ineq",
-                "fun": lambda buys, weights=group_weights, group_cap=cap_scaled: float(
-                    group_cap - float(buys @ weights)
-                ),
-                "jac": lambda _, weights=group_weights: -weights,
+                "fun": lambda b, w=gw, cap=cap_s: float(cap - float(b @ w)),
+                "jac": lambda _, w=gw: -w,
             }
         )
-    result = minimize(
-        objective,
-        initial / wealth_scale,
-        jac=objective_jac,
+
+    res = minimize(
+        lambda b: float((d := base_dev + b * inv_fees) @ opt_cov @ d),
+        initial / scale,
+        jac=lambda b: 2.0 * (opt_cov @ (base_dev + b * inv_fees)) * inv_fees,
         method="SLSQP",
-        bounds=bounds,
+        bounds=[(0.0, upper[c] / scale) for c in codes],
         constraints=constraints,
         options={"ftol": 1e-14, "maxiter": 500},
     )
-    if not result.success or not np.all(np.isfinite(result.x)):
-        return _fallback("fallback_solver_failure", str(result.message))
-    gross_solution = result.x * wealth_scale
-    optimized = {
-        code: max(0.0, float(gross_solution[idx])) for idx, code in enumerate(codes)
-    }
-    validation = validate_execution_constraints(
-        gross_allocations=optimized,
-        buy_fees=fees,
-        envelope=envelope,
-    )
-    if not validation.feasible:
-        return _fallback("fallback_constraint_residual", str(validation.residuals))
-    post = current + gross_solution * inv_fee_factors
-    unspent = max(0.0, envelope.max_gross_cash_out - sum(optimized.values()))
-    substitute_purchases = {
-        code: optimized[code]
-        for code in relationships
-        if optimized[code] > OPTIMIZER_EPSILON
-    }
-    return BuyAllocationResult(
-        gross_allocations=optimized,
-        diagnostics=BuyAllocationDiagnostics(
-            method=allocation_method,
-            status="ok",
-            fallback_used=False,
-            message=None,
-            tracking_error_before=_tracking_error(
-                current, targets, covariance_values, wealth_scale
-            ),
-            tracking_error_after=_tracking_error(
-                post, targets, covariance_values, wealth_scale
-            ),
-            binding_limits=tuple(
-                code
-                for code in codes
-                if np.isfinite(envelope.monthly_gross_limits[code])
-                and optimized[code] > OPTIMIZER_EPSILON
-                and abs(optimized[code] - envelope.monthly_gross_limits[code]) <= 1e-6
-            ),
-            substitute_purchases=substitute_purchases,
-            eligible_substitutes=tuple(sorted(relationships)),
-            unspent_budget=unspent,
-            unspent_reason=(
-                None if unspent <= OPTIMIZER_EPSILON else "optimizer_preferred_cash"
-            ),
-            unspent_reasons={},
-        ),
+    if not res.success or not np.all(np.isfinite(res.x)):
+        return fallback("fallback_solver_failure", str(res.message))
+    gross_sol = res.x * scale
+    optimized = {c: max(0.0, float(gross_sol[i])) for i, c in enumerate(codes)}
+    if bad := _check_feasible(
+        optimized,
+        fees,
+        upper,
+        gross_limits,
+        group_members,
+        group_caps,
+        max_cash,
+        agg_gap,
+    ):
+        return fallback("fallback_constraint_residual", str(bad))
+
+    def te(h):
+        d = (h - tgt_v) / scale
+        return float(np.sqrt(max(float(d @ cov_v @ d), 0.0)))
+
+    return build_result(
+        optimized,
+        "ok",
+        False,
+        None,
+        te(cur_v),
+        te(cur_v + gross_sol * inv_fees),
+        opt_ok=True,
     )

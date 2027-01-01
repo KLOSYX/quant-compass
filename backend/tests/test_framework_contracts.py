@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from api.models import CurrentRecommendationRequest
-from core.audit_store import AuditStore, SCHEMA_VERSION
+from core.audit import AuditStore, SCHEMA_VERSION
 from core.backtest import backtest_fixed_target
 from core.decision import (
     DecisionInput,
@@ -25,8 +25,8 @@ from core.domain import (
 )
 from core.execution import execute_monthly_plan
 from core.ledger import AccountUnitLedger
-from core.market_data import build_market_snapshot, reconstruct_total_return_index
-from core.reference import build_reference_basket
+from core.nav_reconcile import build_market_snapshot, reconstruct_total_return_index
+from core.risk import build_reference_basket
 
 
 def _aggregate_gap_inputs():

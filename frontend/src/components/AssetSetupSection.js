@@ -1,24 +1,14 @@
 import React, { useState } from 'react';
 import { ArrowRight, Calendar, ChevronDown, FolderPlus, Plus, SlidersHorizontal, X } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
+import { useWorkbench } from '../hooks/useWorkbenchState';
 import { ASSET_CATEGORY_OPTIONS, getISODate } from '../portfolioViewUtils';
 import HistoryReview from './HistoryReview';
 import HistoryProxyBatchCard from './HistoryProxyBatchCard';
 
-const PRESETS = [
-    [1, 'last_1_year'],
-    [3, 'last_3_years'],
-    [5, 'last_5_years']
-];
-const FEE_FIELDS = [
-    ['header_buy', '0.15'],
-    ['header_sell', '0.5'],
-    ['header_manage', '0.6']
-];
-const LIMIT_FIELDS = [
-    ['header_daily_limit', 'daily_limit'],
-    ['header_monthly_limit', 'monthly_limit']
-];
+const PRESETS = [[1, 'last_1_year'], [3, 'last_3_years'], [5, 'last_5_years']];
+const FEE_FIELDS = [['header_buy', '0.15'], ['header_sell', '0.5'], ['header_manage', '0.6']];
+const LIMIT_FIELDS = [['header_daily_limit', 'daily_limit'], ['header_monthly_limit', 'monthly_limit']];
 
 function dateRange(years) {
     const end = new Date();
@@ -27,13 +17,21 @@ function dateRange(years) {
     return [getISODate(start), getISODate(end)];
 }
 
-function FundCard({
-    code, fundCodes, fundNames, lookingUp, category, substitutes, fees, feeHandlers, limits,
-    onCategoryChange, onSubstituteChange, onLimitChange, onRemove, historyProxy, onRemoveHistoryProxy
-}) {
-    const { t } = useLanguage();
+function FundCard({ code, wb, t }) {
     const [expanded, setExpanded] = useState(false);
+    const {
+        fundCodes, fundNames, loading, fundAssetCategories, fundSubstituteFor: substitutes,
+        fundInvestmentLimits, fundHistoryProxies, fundBuyFees, fundSellFees, fundFees,
+        handleBuyFeeChange, handleSellFeeChange, handleFeeChange, handleAssetCategoryChange,
+        handleSubstituteForChange, handleInvestmentLimitChange, handleRemoveAsset, onRemoveHistoryProxy
+    } = wb;
     const fundName = fundNames[code];
+    const lookingUp = loading.names?.includes(code);
+    const category = ASSET_CATEGORY_OPTIONS.includes(fundAssetCategories[code]) ? fundAssetCategories[code] : 'other';
+    const limits = fundInvestmentLimits[code];
+    const historyProxy = fundHistoryProxies[code];
+    const fees = [fundBuyFees[code], fundSellFees[code], fundFees[code]];
+    const feeHandlers = [handleBuyFeeChange, handleSellFeeChange, handleFeeChange];
     const primaryLocked = Object.values(substitutes).includes(code);
     const hasFee = fees.some(value => value !== undefined && value !== '');
     const hasLimit = Boolean(limits?.daily_limit !== '' && limits?.daily_limit !== undefined)
@@ -61,12 +59,7 @@ function FundCard({
                         {historyProxy && (
                             <span className="history-badge">
                                 {t('history_proxy')} · {historyProxy.proxy_code}
-                                <button
-                                    type="button"
-                                    className="icon-btn"
-                                    aria-label={`${t('history_remove')} · ${code}`}
-                                    onClick={() => onRemoveHistoryProxy(code)}
-                                >
+                                <button type="button" className="icon-btn" aria-label={`${t('history_remove')} · ${code}`} onClick={() => onRemoveHistoryProxy(code)}>
                                     <X size={13} />
                                 </button>
                             </span>
@@ -79,27 +72,15 @@ function FundCard({
                         className="form-input fund-category-select"
                         aria-label={`${t('header_asset_category')} ${fundName || code}`}
                         value={category}
-                        onChange={event => onCategoryChange(code, event.target.value)}
+                        onChange={e => handleAssetCategoryChange(code, e.target.value)}
                     >
-                        {ASSET_CATEGORY_OPTIONS.map(option => (
-                            <option key={option} value={option}>{t(`asset_category_${option}`)}</option>
-                        ))}
+                        {ASSET_CATEGORY_OPTIONS.map(option => <option key={option} value={option}>{t(`asset_category_${option}`)}</option>)}
                     </select>
-                    <button
-                        type="button"
-                        className="text-link-btn fund-settings-btn"
-                        aria-expanded={expanded}
-                        onClick={() => setExpanded(prev => !prev)}
-                    >
+                    <button type="button" className="text-link-btn fund-settings-btn" aria-expanded={expanded} onClick={() => setExpanded(prev => !prev)}>
                         <SlidersHorizontal size={14} aria-hidden="true" />
-                        <span>{expanded ? t('goal_fund_settings_close') : t('goal_fund_settings_toggle')}</span>
+                        <span>{t(expanded ? 'goal_fund_settings_close' : 'goal_fund_settings_toggle')}</span>
                     </button>
-                    <button
-                        type="button"
-                        className="icon-btn"
-                        onClick={() => onRemove(code)}
-                        aria-label={t('workbench_remove_fund').replace('{fund}', fundName || code)}
-                    >
+                    <button type="button" className="icon-btn" onClick={() => handleRemoveAsset(code)} aria-label={t('workbench_remove_fund').replace('{fund}', fundName || code)}>
                         <X size={16} />
                     </button>
                 </div>
@@ -113,41 +94,24 @@ function FundCard({
                             <select
                                 className="form-input"
                                 value={substitutes[code] || ''}
-                                onChange={event => onSubstituteChange(code, event.target.value)}
+                                onChange={e => handleSubstituteForChange(code, e.target.value)}
                                 disabled={primaryLocked}
                                 title={t(primaryLocked ? 'substitute_primary_locked' : 'substitute_for_help')}
                             >
                                 <option value="">{t('substitute_none')}</option>
-                                {fundCodes.filter(primary => primary !== code && !substitutes[primary]).map(primary => (
-                                    <option key={primary} value={primary}>{fundNames[primary] || primary}</option>
-                                ))}
+                                {fundCodes.filter(p => p !== code && !substitutes[p]).map(p => <option key={p} value={p}>{fundNames[p] || p}</option>)}
                             </select>
                         </label>
-                        {FEE_FIELDS.map(([label, placeholder], index) => (
+                        {FEE_FIELDS.map(([label, placeholder], idx) => (
                             <label className="form-group" key={label}>
                                 <span className="form-label">{t(label)}</span>
-                                <input
-                                    type="number"
-                                    step="0.01"
-                                    className="form-input"
-                                    value={fees[index] ?? ''}
-                                    onChange={event => feeHandlers[index](code, event.target.value)}
-                                    placeholder={placeholder}
-                                />
+                                <input type="number" step="0.01" className="form-input" value={fees[idx] ?? ''} onChange={e => feeHandlers[idx](code, e.target.value)} placeholder={placeholder} />
                             </label>
                         ))}
                         {LIMIT_FIELDS.map(([label, field]) => (
                             <label className="form-group" key={field}>
                                 <span className="form-label">{t(label)}</span>
-                                <input
-                                    type="number"
-                                    step="1"
-                                    min="0"
-                                    className="form-input"
-                                    value={limits?.[field] ?? ''}
-                                    onChange={event => onLimitChange(code, field, event.target.value)}
-                                    placeholder={t('limit_unlimited')}
-                                />
+                                <input type="number" step="1" min="0" className="form-input" value={limits?.[field] ?? ''} onChange={e => handleInvestmentLimitChange(code, field, e.target.value)} placeholder={t('limit_unlimited')} />
                             </label>
                         ))}
                     </div>
@@ -158,30 +122,26 @@ function FundCard({
     );
 }
 
-export default function AssetSetupSection({
-    fundCodes, fundNames, pendingNames, fundAssetCategories, fundSubstituteFor, fundInvestmentLimits,
-    fundFees, fundBuyFees, fundSellFees, startDate, endDate, onDateChange, onAdd, onRemove,
-    onCategoryChange, onSubstituteChange, onBuyFeeChange, onSellFeeChange, onFeeChange,
-    onLimitChange, onSubmit, onGoToStep2, loading, fundHistoryProxies = {}, onRemoveHistoryProxy,
-    pendingHistoryCheck, onApplyHistoryProxiesBatch, onSkipHistoryProxyPrecheck
-}) {
+export default function AssetSetupSection({ canOpenStep2 }) {
     const { t } = useLanguage();
+    const wb = useWorkbench();
+    const {
+        fundCodes, fundNames, fundSubstituteFor, startDate, endDate, updateBacktestDate,
+        handleAddFundCode, handleAnalysisSubmit, setGoalStep, pendingHistoryCheck,
+        onApplyHistoryProxiesBatch, onSkipHistoryProxyPrecheck, loading
+    } = wb;
     const [currentInput, setCurrentInput] = useState('');
     const [searchingCheck, setSearchingCheck] = useState(null);
-    const addFund = () => {
-        if (onAdd(currentInput.trim())) setCurrentInput('');
-    };
+    const addFund = () => { if (handleAddFundCode(currentInput.trim())) setCurrentInput(''); };
 
     return (
         <section id="step-assets" className="workspace-section" aria-labelledby="assets-heading" tabIndex={-1}>
-            <form onSubmit={onSubmit} className="main-form">
-                <fieldset disabled={loading} className="asset-config-fields">
+            <form onSubmit={handleAnalysisSubmit} className="main-form">
+                <fieldset disabled={loading.analysis} className="asset-config-fields">
                     <div className="dashboard-card wizard-card">
                         <div className="card-header">
                             <div>
-                                <h3 id="assets-heading" className="card-title">
-                                    {t('goal_fund_count').replace('{count}', fundCodes.length)}
-                                </h3>
+                                <h3 id="assets-heading" className="card-title">{t('goal_fund_count').replace('{count}', fundCodes.length)}</h3>
                                 <p className="panel-copy">{t('goal_step1_intro')}</p>
                             </div>
                         </div>
@@ -194,8 +154,8 @@ export default function AssetSetupSection({
                                     id="fundCodeInput"
                                     className="form-input"
                                     value={currentInput}
-                                    onChange={event => setCurrentInput(event.target.value)}
-                                    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addFund(); } }}
+                                    onChange={e => setCurrentInput(e.target.value)}
+                                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addFund(); } }}
                                     placeholder={t('input_placeholder')}
                                 />
                                 <button type="button" className="btn btn-secondary" onClick={addFund}>
@@ -207,26 +167,7 @@ export default function AssetSetupSection({
 
                         {fundCodes.length ? (
                             <div className="fund-card-list">
-                                {fundCodes.map(code => (
-                                    <FundCard
-                                        key={code}
-                                        code={code}
-                                        fundCodes={fundCodes}
-                                        fundNames={fundNames}
-                                        lookingUp={pendingNames?.includes(code)}
-                                        category={ASSET_CATEGORY_OPTIONS.includes(fundAssetCategories[code]) ? fundAssetCategories[code] : 'other'}
-                                        substitutes={fundSubstituteFor}
-                                        limits={fundInvestmentLimits[code]}
-                                        historyProxy={fundHistoryProxies[code]}
-                                        onRemoveHistoryProxy={onRemoveHistoryProxy}
-                                        fees={[fundBuyFees[code], fundSellFees[code], fundFees[code]]}
-                                        feeHandlers={[onBuyFeeChange, onSellFeeChange, onFeeChange]}
-                                        onCategoryChange={onCategoryChange}
-                                        onSubstituteChange={onSubstituteChange}
-                                        onLimitChange={onLimitChange}
-                                        onRemove={onRemove}
-                                    />
-                                ))}
+                                {fundCodes.map(code => <FundCard key={code} code={code} wb={wb} t={t} />)}
                             </div>
                         ) : (
                             <div className="asset-empty-state">
@@ -252,11 +193,11 @@ export default function AssetSetupSection({
                                 <div className="date-fields">
                                     <label className="form-label">
                                         {t('start_date')}
-                                        <input type="date" className="form-input" value={startDate} onChange={event => onDateChange('startDate', event.target.value)} />
+                                        <input type="date" className="form-input" value={startDate} onChange={e => updateBacktestDate('startDate', e.target.value)} />
                                     </label>
                                     <label className="form-label">
                                         {t('end_date')}
-                                        <input type="date" className="form-input" value={endDate} onChange={event => onDateChange('endDate', event.target.value)} />
+                                        <input type="date" className="form-input" value={endDate} onChange={e => updateBacktestDate('endDate', e.target.value)} />
                                     </label>
                                 </div>
                                 <div className="inline-actions date-presets">
@@ -268,7 +209,7 @@ export default function AssetSetupSection({
                                                 type="button"
                                                 className="btn btn-secondary"
                                                 aria-pressed={startDate === start && endDate === end}
-                                                onClick={() => { onDateChange('startDate', start); onDateChange('endDate', end); }}
+                                                onClick={() => { updateBacktestDate('startDate', start); updateBacktestDate('endDate', end); }}
                                             >
                                                 {t(label)}
                                             </button>
@@ -278,29 +219,42 @@ export default function AssetSetupSection({
                             </div>
                         </details>
 
-                        {pendingHistoryCheck && <HistoryReview check={pendingHistoryCheck}
-                            startDate={startDate} endDate={endDate} fundNames={fundNames}
-                            substitutes={fundSubstituteFor} onApply={entries => onApplyHistoryProxiesBatch(entries, true)}
-                            onSearchChange={setSearchingCheck} onContinue={searchingCheck === pendingHistoryCheck ? null : onSkipHistoryProxyPrecheck} />}
+                        {pendingHistoryCheck && (
+                            <HistoryReview
+                                check={pendingHistoryCheck}
+                                startDate={startDate}
+                                endDate={endDate}
+                                fundNames={fundNames}
+                                substitutes={fundSubstituteFor}
+                                onApply={entries => onApplyHistoryProxiesBatch(entries, true)}
+                                onSearchChange={setSearchingCheck}
+                                onContinue={searchingCheck === pendingHistoryCheck ? null : onSkipHistoryProxyPrecheck}
+                            />
+                        )}
                         {pendingHistoryCheck?.funds?.length > 0 && searchingCheck !== pendingHistoryCheck && (
                             <HistoryProxyBatchCard
                                 funds={pendingHistoryCheck.funds}
                                 fundNames={fundNames}
                                 mode="precheck"
-                                busy={loading}
+                                busy={loading.analysis}
                                 onApplyBatch={onApplyHistoryProxiesBatch}
                                 onSkip={onSkipHistoryProxyPrecheck}
                             />
                         )}
 
                         <div className="wizard-footer-nav">
-                            {onGoToStep2 ? (
-                                <button type="button" className="text-link-btn" onClick={onGoToStep2}>
+                            {canOpenStep2 ? (
+                                <button type="button" className="text-link-btn" onClick={() => setGoalStep(2)}>
                                     {t('goal_next_existing_cta')}
                                 </button>
                             ) : <span />}
-                            <button type="submit" className={pendingHistoryCheck ? "text-link-btn" : "btn btn-primary btn-lg analyze-button"} aria-busy={loading} disabled={loading || fundCodes.length === 0}>
-                                {t(loading ? 'review_checking' : pendingHistoryCheck ? 'review_retry' : 'goal_next_analyze_cta')}
+                            <button
+                                type="submit"
+                                className={pendingHistoryCheck ? 'text-link-btn' : 'btn btn-primary btn-lg analyze-button'}
+                                aria-busy={loading.analysis}
+                                disabled={loading.analysis || fundCodes.length === 0}
+                            >
+                                {t(loading.analysis ? 'review_checking' : pendingHistoryCheck ? 'review_retry' : 'goal_next_analyze_cta')}
                                 <ArrowRight size={17} aria-hidden="true" />
                             </button>
                         </div>

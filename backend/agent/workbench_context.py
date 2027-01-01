@@ -1,9 +1,9 @@
-"""Strict snapshots of the local UI state used by deterministic tools."""
+"""Strict snapshots of the local UI state, context header, and bridge errors."""
 
+from collections import Counter
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
 
 Stage = Literal["assets", "frontier", "holdings_budget", "recommendation", "backtest"]
 SignalCode = Literal[
@@ -27,6 +27,16 @@ Money = Annotated[float, Field(ge=0)]
 DecisionHash = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
 
 
+class BridgeError(RuntimeError):
+    def __init__(self, code: str, message: str, *, retryable=False):
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+
+    def details(self) -> dict:
+        return {"code": self.code, "message": str(self), "retryable": self.retryable}
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid", strict=True, frozen=True, allow_inf_nan=False
@@ -45,15 +55,13 @@ class AssetSnapshot(StrictModel):
 
     @model_validator(mode="after")
     def validate_assets(self):
-        codes = {asset.code for asset in self.assets}
+        codes = {a.code for a in self.assets}
         if len(codes) != len(self.assets) or codes & {"Cash", "PendingCash"}:
             raise ValueError("Asset codes must be distinct eligible assets")
         if any(
-            asset.substitute_for is not None
-            and (
-                asset.substitute_for not in codes or asset.substitute_for == asset.code
-            )
-            for asset in self.assets
+            a.substitute_for is not None
+            and (a.substitute_for not in codes or a.substitute_for == a.code)
+            for a in self.assets
         ):
             raise ValueError("Invalid substitute relationship")
         return self
@@ -137,8 +145,26 @@ class WorkbenchContext(AssetSnapshot):
     def validate_target_universe(self):
         if self.confirmed_target_weights is not None and not set(
             self.confirmed_target_weights
-        ) <= {asset.code for asset in self.assets}:
+        ) <= {a.code for a in self.assets}:
             raise ValueError(
                 "Confirmed target includes an asset outside the current pool"
             )
         return self
+
+
+def format_context_header(context: WorkbenchContext) -> str:
+    """Summarize non-sensitive workbench state without leaking raw holdings or amounts."""
+    cats = Counter(a.category or "other" for a in context.assets)
+    cat_s = ", ".join(f"{cat}:{n}" for cat, n in sorted(cats.items()))
+    pool = f"{len(context.assets)} assets" + (f" ({cat_s})" if cat_s else "")
+    lines = [
+        f"Workbench language: {context.language}; stage: {context.stage}; plan: {context.plan.status}.",
+        f"Pool: {pool}; confirmed_target: {'yes' if context.confirmed_target_weights is not None else 'no'}; "
+        f"frontier_candidates: {context.analysis.candidate_count if context.analysis else 0}; "
+        f"backtest: {context.backtest.status if context.backtest else 'none'}.",
+    ]
+    if context.status_signals:
+        lines.append(
+            f"Active workbench signals: {', '.join(context.status_signals)}. Use local tools for exact numbers."
+        )
+    return "\n".join(lines)

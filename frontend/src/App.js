@@ -1,6 +1,9 @@
 import React, { useCallback, useState } from 'react';
 import { BarChart3, Compass, Globe } from 'lucide-react';
-import './App.css';
+import './styles/workbench.css';
+import './styles/motion.css';
+import './styles/wizard.css';
+import './styles/import.css';
 import PortfolioOptimizer from './PortfolioOptimizer';
 import { useLanguage } from './LanguageContext';
 import { navigateWithViewTransition } from './utils/viewTransition';

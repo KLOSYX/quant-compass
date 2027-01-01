@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from scipy.stats import t as student_t
 
-from core.allocation_path import (
+from core.target_candidates import (
     KKT_TOLERANCE,
     build_allocation_path,
     newey_west_mean_ci,

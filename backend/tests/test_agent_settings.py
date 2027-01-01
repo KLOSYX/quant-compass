@@ -1,68 +1,54 @@
 import json
 
-
-from agent.config import AgentConfig, provider_status
-from agent.settings_store import load_settings, mask_api_key, update_settings
+from agent.holdings_import_ai import AgentConfig
 
 
-def test_settings_store_persists_masks_and_clears_keys(tmp_path, monkeypatch):
+def test_holdings_import_ai_config_reads_env_and_local_settings_fallback(
+    tmp_path, monkeypatch
+):
     settings_file = tmp_path / "nested" / "agent_settings.json"
     monkeypatch.setenv("QUANT_COMPASS_AGENT_SETTINGS_PATH", str(settings_file))
     for var in (
         "GEMINI_API_KEY",
         "QUANT_COMPASS_GEMINI_MODEL",
+        "QUANT_COMPASS_GEMINI_BASE_URL",
         "OPENAI_API_KEY",
         "QUANT_COMPASS_AGENT_MODEL",
-        "QUANT_COMPASS_AGENT_DEFAULT_PROVIDER",
+        "QUANT_COMPASS_OPENAI_BASE_URL",
     ):
         monkeypatch.delenv(var, raising=False)
 
-    initial = provider_status()
-    assert initial["default_provider"] is None
-    assert initial["providers"]["gemini"]["default_model"] == "gemini-2.5-flash"
-    assert initial["providers"]["gemini"]["key_source"] == "none"
+    empty = AgentConfig.from_environment("gemini")
+    assert empty.configured is False
+    assert empty.model == "gemini-2.5-flash"
 
-    saved = update_settings(
-        {
-            "default_provider": "gemini",
-            "providers": {
-                "gemini": {
-                    "api_key": "AIzaSy-very-secret-test-key-9876",
-                    "model": "gemini-2.5-pro",
-                    "base_url": "https://proxy.example.com/",
-                    "use_system_proxy": True,
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "gemini": {
+                        "api_key": "AIzaSy-local-file-key-9876",
+                        "model": "gemini-2.5-pro",
+                        "base_url": "https://proxy.example.com/",
+                        "use_system_proxy": True,
+                    }
                 }
-            },
-        }
-    )
-    assert saved["providers"]["gemini"]["base_url"] == "https://proxy.example.com"
-    assert settings_file.is_file()
-
-    # Subsequent update omitting api_key preserves existing local key.
-    update_settings(
-        {
-            "providers": {
-                "gemini": {"model": "gemini-2.5-flash", "use_system_proxy": False}
             }
-        }
+        ),
+        encoding="utf-8",
     )
-    assert (
-        load_settings()["providers"]["gemini"]["api_key"]
-        == "AIzaSy-very-secret-test-key-9876"
-    )
+    from_file = AgentConfig.from_environment("gemini")
+    assert from_file.configured is True
+    assert from_file.api_key == "AIzaSy-local-file-key-9876"
+    assert from_file.model == "gemini-2.5-pro"
+    assert from_file.base_url == "https://proxy.example.com"
+    assert from_file.use_system_proxy is True
+    assert "AIzaSy-local-file-key-9876" not in repr(from_file)
 
-    cfg = AgentConfig.from_environment("gemini")
-    assert cfg.configured is True
-    assert cfg.model == "gemini-2.5-flash"
-    assert cfg.base_url == "https://proxy.example.com"
-    assert cfg.use_system_proxy is False
-    assert cfg.key_source == "local"
-    assert cfg.api_key_masked == mask_api_key("AIzaSy-very-secret-test-key-9876")
-
-    status = provider_status()
-    assert status["default_provider"] == "gemini"
-    assert status["providers"]["gemini"]["api_key_masked"] == "AIza••••9876"
-    assert "very-secret" not in json.dumps(status)
-
-    update_settings({"providers": {"gemini": {"clear_api_key": True}}})
-    assert AgentConfig.from_environment("gemini").configured is False
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSy-env-override-1234")
+    monkeypatch.setenv("QUANT_COMPASS_GEMINI_MODEL", "gemini-2.5-flash")
+    from_env = AgentConfig.from_environment("gemini")
+    assert from_env.configured is True
+    assert from_env.api_key == "AIzaSy-env-override-1234"
+    assert from_env.model == "gemini-2.5-flash"

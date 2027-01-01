@@ -3,8 +3,6 @@ const ledgerLabels = {
     brand_home_aria: ['返回首页总览', 'Return to home overview'],
     nav_back_home: ['返回首页', 'Home'],
     nav_research_hub: ['历史回测与研究', 'Backtest & Research'],
-    nav_monthly: ['本月定投', 'Monthly Plan'],
-    nav_goal: ['长期目标', 'Long-Term Goal'],
 
     // Home ledger (configured)
     home_kicker: ['家庭定投账本', 'Family Investing Ledger'],
@@ -45,7 +43,6 @@ const ledgerLabels = {
     monthly_next_holdings: ['下一步：核对持仓', 'Next: Check holdings'],
     monthly_prev_step: ['上一步', 'Back'],
     monthly_generate_cta: ['生成本月操作清单', 'Generate action checklist'],
-    monthly_recalculate_cta: ['重新计算操作清单', 'Recalculate checklist'],
     monthly_step1_intro: ['请分别填写你手头的闲置现金、本月准备新投入的钱，以及不能动用的应急底线。', 'Enter your idle cash, new contribution for this month, and your emergency cash floor separately.'],
     monthly_cash_label: ['现有闲置现金（不含基金持仓）', 'Existing idle cash (excluding fund holdings)'],
     monthly_cash_help: ['留在卡里或账户余额里、尚未买入任何基金的现金，不计收益。', 'Uninvested cash sitting in your account (earns zero return).'],
@@ -78,7 +75,6 @@ const ledgerLabels = {
 
     // Monthly step 2 holdings
     monthly_step2_intro: ['已自动带出你上次填写的金额。请打开你的理财或证券 App，把最新持仓金额更新一下即可。', 'Pre-filled from your last entry. Open your brokerage or fund app and update current values.'],
-    monthly_holdings_active_title: ['正在持有或目标池内的基金', 'Active holdings & target funds'],
     monthly_holdings_other_toggle: ['展开其他未持有且目标为 0% 的基金（{count} 只）', 'Show other zero-holding, 0%-target funds ({count})'],
     monthly_holdings_target_tag: ['长期目标 {pct}%', 'Target {pct}%'],
     monthly_holdings_empty_hint: ['如果你刚起步还没有任何持仓，保持为 0 直接点击「生成本月操作清单」即可。', 'Just starting out with no holdings yet? Leave them at 0 and generate your checklist.'],
@@ -98,7 +94,6 @@ const ledgerLabels = {
     monthly_group_buy: ['2. 再买入以下基金', '2. Buy next'],
     monthly_group_buy_hint: ['请核对每笔申购金额；遇到日限购的基金可按提示分天买入。', 'Enter each buy amount; for daily-limited funds, split across days as noted.'],
     monthly_group_cash_pending: ['3. 资金暂存与待到账说明', '3. Cash kept & pending settlement'],
-    monthly_group_hold: ['无需操作的基金', 'No action needed'],
     monthly_card_done: ['已完成', 'Done'],
     monthly_card_mark_done: ['标记完成', 'Mark done'],
     monthly_card_fee_note: ['含预估费用 {fee}', 'Est. fee {fee}'],
@@ -112,10 +107,8 @@ const ledgerLabels = {
     monthly_drawer_category_toggle: ['查看大类占比变化（当前 → 执行后 → 长期目标）', 'View category mix shift (Current → Projected → Target)'],
     monthly_drawer_reconciliation_toggle: ['查看完整对账单与逐项明细（可导出 HTML 报告）', 'View full reconciliation table & export HTML report'],
     monthly_drawer_risk_toggle: ['查看风险提示与口径说明', 'View risk estimates & methodology notes'],
-    monthly_alert_shortfall_title: ['应急现金底线提示', 'Emergency cash floor notice'],
     monthly_alert_limit_title: ['部分基金触发申购限额', 'Purchase limits applied'],
     monthly_alert_pending_title: ['包含在途待到账资金', 'Pending sale proceeds included'],
-    monthly_alert_risk_title: ['组合风险估算提示', 'Estimated risk notice'],
     monthly_stale_banner: ['你刚才修改了资金、持仓或设置，上次生成的操作清单已过期，请重新计算。', 'You edited your cash, holdings, or rules. The previous checklist is outdated—recalculate below.'],
     monthly_stale_cta: ['立即重新计算', 'Recalculate now'],
 
@@ -165,7 +158,6 @@ const ledgerLabels = {
     goal_date_range_note: ['用于估算各基金历史波动和相关性，一般保持默认近 3 年即可。', 'Used to estimate historical volatility and correlation. The default 3-year window fits most cases.'],
     goal_proxy_banner_title: ['发现 {count} 只基金历史较短，测算前先决定是否补齐', '{count} fund(s) have short history — choose backfills before analyzing'],
     goal_proxy_banner_desc: ['一次性勾选希望用同类老基金补齐参考历史的标的；选完后只需测算一次，不会反复重算。', 'Select which newer funds to backfill with a similar ETF in one pass so analysis runs only once.'],
-    goal_proxy_apply_btn: ['一键补齐历史代理', 'Apply recommended proxy'],
     goal_proxy_batch_apply: ['应用已选代理（{count} 只）并重新核对', 'Apply {count} selected proxy(ies) & check again'],
     goal_proxy_batch_apply_rerun: ['应用已选代理（{count} 只）并重新测算', 'Apply {count} selected proxy(ies) & re-analyze'],
     goal_proxy_batch_skip: ['暂不补齐，直接按现有历史测算', 'Skip backfill and analyze as-is'],
@@ -179,11 +171,7 @@ const ledgerLabels = {
     goal_candidate_current_badge: ['当前使用中', 'Current target'],
     goal_candidate_select_cta: ['预览并选用此方案', 'Preview & select'],
     goal_candidate_selected_cta: ['当前正在使用', 'Currently active'],
-    goal_candidate_stress_label: ['极端行情压力估算（每 10 万元）', 'Stress estimate (per ¥100,000)'],
-    goal_candidate_stress_value: ['最坏情景约波动 -{amount}', 'Worst scenario est. -{amount}'],
-    goal_candidate_worst_month_label: ['历史最差单月', 'Worst historical month'],
     goal_candidate_concentration_note: ['提示：{category} 风险占比较集中', 'Note: risk is concentrated in {category}'],
-    goal_candidate_expand_weights: ['查看各基金具体比例', 'View per-fund weights'],
     goal_manual_toggle: ['我想自己手动微调每只基金的百分比', 'I want to fine-tune each fund’s percentage manually'],
     goal_pro_view_toggle: ['展开专业分析视图（有效前沿图表 / 风险审计 / 历史窗口说明）', 'Open professional view (efficient frontier / risk audit / history window)'],
     goal_pro_view_subtitle: ['面向希望深入了解协方差、有效前沿和风险分解的进阶用户。', 'For users who want to inspect the efficient frontier, risk audit tables, and window details.'],
@@ -299,7 +287,6 @@ const ledgerLabels = {
     research_go_goal_cta: ['去设置长期目标', 'Go to long-term goal'],
     research_backtest_desc: ['基于你当前的真实持仓、闲置现金、每月新投入和真实费率/限购，回顾历史上按此目标定投的模拟表现。', 'Simulates following your confirmed target from your actual holdings, cash, monthly budget, fees, and limits.'],
     research_load_diagnostics_cta: ['加载基金历史诊断与相关性', 'Load fund diagnostics & correlations'],
-    research_diagnostics_desc: ['查看各只基金的历史区间表现、波动率以及协方差收缩模型对比。', 'Inspect each fund’s historical metrics, volatility, and covariance model comparison.'],
     research_empty_backtest_hint: ['点击上方按钮即可开始历史模拟回测。历史模拟仅用于理解波动特征，不代表未来收益。', 'Click above to run the simulation. Past simulations illustrate volatility only and do not predict future returns.'],
 
     // Agent beginner quick prompts
