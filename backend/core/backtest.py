@@ -1,97 +1,298 @@
-from typing import Dict, Mapping
+"""Strategy parameter validation, shared simulation step, and fixed-target / baseline backtesting."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
 
 import numpy as np
 import pandas as pd
 
-from core.cash_carryover import SimulationCash, groups_for
-from core.rebalancing import completed_returns
-from core.classification import (
-    calculate_exposure_metrics,
-    normalize_asset_categories,
-)
-from core.constants import (
+from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
+from core.domain import (
     DEFAULT_CVAR_CONFIDENCE,
     DEFAULT_CVAR_LIMIT,
     DEFAULT_ESTIMATION_WINDOW,
     DEFAULT_MAX_DRAWDOWN_LIMIT,
     DEFAULT_RISK_HORIZON_DAYS,
     DEFAULT_STRATEGY_MODE,
+    InvalidInputError,
+    VALID_STRATEGY_MODES,
+    calculate_exposure_metrics,
+    non_negative_number,
+    normalize_asset_categories,
 )
-from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
-from core.ledger import AccountUnitLedger
 from core.execution_optimizer import build_execution_covariance
-from core.portfolio import (
+from core.ledger import (
+    AccountUnitLedger,
+    SimulationCash,
+    groups_for,
+    performance_summary,
+)
+from core.rebalancing import completed_returns
+from core.risk import (
+    calculate_max_drawdown,
     decompose_selected_weights,
     normalize_weights,
     validate_initial_holdings,
     validate_weight_universe,
 )
-from core.performance import performance_summary
-from core.risk import calculate_max_drawdown
-from core.strategy import (
-    validate_strategy_params,
+
+_EXEC_FUND_KEYS = (
+    "action",
+    "allocation_state",
+    "current_holding",
+    "target_holding",
+    "executable_holding",
+    "gross_buy",
+    "gross_sell",
+    "net_sell_proceeds",
+    "execution_role",
+    "buy_source",
 )
-from core.validation import non_negative_number
+
+
+def validate_strategy_params(
+    *,
+    strategy_mode: str,
+    estimation_window: int,
+    minimum_cash_reserve: float,
+    enable_cvar_constraint: bool,
+    cvar_confidence: float,
+    cvar_limit: float,
+    enable_drawdown_constraint: bool,
+    max_drawdown_limit: float,
+    risk_horizon_days: int = DEFAULT_RISK_HORIZON_DAYS,
+) -> None:
+    checks = (
+        (
+            strategy_mode in VALID_STRATEGY_MODES,
+            f"strategy_mode must be one of {sorted(VALID_STRATEGY_MODES)}",
+        ),
+        (estimation_window >= 6, "estimation_window must be >= 6"),
+        (minimum_cash_reserve >= 0, "minimum_cash_reserve must be >= 0"),
+        (
+            isinstance(enable_cvar_constraint, bool),
+            "enable_cvar_constraint must be a boolean",
+        ),
+        (
+            isinstance(enable_drawdown_constraint, bool),
+            "enable_drawdown_constraint must be a boolean",
+        ),
+        (0.5 < cvar_confidence < 0.999, "cvar_confidence must be in (0.5, 0.999)"),
+        (0 < cvar_limit < 1, "cvar_limit must be in (0, 1)"),
+        (0 < max_drawdown_limit < 1, "max_drawdown_limit must be in (0, 1)"),
+        (5 <= risk_horizon_days <= 63, "risk_horizon_days must be within [5, 63]"),
+    )
+    for ok, msg in checks:
+        if not ok:
+            raise InvalidInputError(msg)
+
+
+def _cagr(ratio: float, start, end) -> float:
+    years = (end - start).days / 365.25
+    return (
+        0.0 if years <= 0 else (float(ratio ** (1 / years) - 1) if ratio > 0 else -1.0)
+    )
+
+
+def _ym(mapping: Mapping) -> dict:
+    return {d.strftime("%Y-%m"): v for d, v in mapping.items()}
+
+
+def _unit_nav_backtest_summary(
+    df_nav, port_h, nav_h, attr_h, ext_flows, total_invested
+) -> dict:
+    port_s, nav_s = pd.Series(port_h), pd.Series(nav_h)
+    dd_nav = float(
+        calculate_max_drawdown(
+            pd.concat([pd.Series([1.0]), nav_s.reset_index(drop=True)])
+        )
+    )
+    dd_val = float(calculate_max_drawdown(port_s))
+    final_nav = float(nav_s.iloc[-1]) if not nav_s.empty else 1.0
+    final_val = list(port_h.values())[-1]
+    return {
+        "total_invested": total_invested,
+        "final_value": final_val,
+        "final_unit_nav": final_nav,
+        "annualized_return": _cagr(final_nav, df_nav.index[0], df_nav.index[-1]),
+        "max_drawdown": dd_nav,
+        "max_drawdown_value": dd_val,
+        "max_drawdown_nav": dd_nav,
+        "monthly_max_drawdown": dd_nav,
+        **performance_summary(nav_s, ext_flows, final_val),
+        "history": _ym(port_h),
+        "attribution": _ym(attr_h),
+    }
+
+
+def init_ledger_shares(
+    nav_row: pd.Series,
+    risky_cols: list[str],
+    init_h: Mapping[str, float],
+    *,
+    include_rf: bool,
+) -> dict[str, float]:
+    keys = [*risky_cols, *(["RiskFree"] if include_rf else [])]
+    return {
+        c: (
+            v / float(nav_row[c])
+            if (v := float(init_h.get(c, 0.0) or 0.0)) > 0
+            else 0.0
+        )
+        for c in keys
+    }
+
+
+def valuate_holdings(
+    ledger: AccountUnitLedger, nav_row: pd.Series, risky_codes: list[str]
+) -> tuple[dict[str, float], float]:
+    def _val(c: str) -> float:
+        s = ledger.shares.get(c, 0.0)
+        return s * float(nav_row[c]) if s > 1e-12 else 0.0
+
+    rf = _val("RiskFree") if "RiskFree" in nav_row.index else 0.0
+    return {c: _val(c) for c in risky_codes}, rf
+
+
+def ledger_wealth(
+    ledger: AccountUnitLedger, nav_row: pd.Series, risky_codes: list[str]
+) -> tuple[dict[str, float], float, float, float]:
+    h, rf = valuate_holdings(ledger, nav_row, risky_codes)
+    wealth = float(sum(h.values()) + rf + ledger.cash + ledger.total_receivables())
+    unit_nav = wealth / ledger.total_units if ledger.total_units > 0 else 1.0
+    return h, rf, wealth, unit_nav
+
+
+def init_simulation(
+    nav_row: pd.Series,
+    risky_codes: list[str],
+    init_h: Mapping[str, float],
+    initial_cash: float,
+    available_existing_cash: float,
+    minimum_cash_reserve: float,
+    simulation,
+    *,
+    include_rf: bool,
+) -> tuple[AccountUnitLedger, SimulationCash]:
+    ledger = AccountUnitLedger.initialize(
+        init_ledger_shares(nav_row, risky_codes, init_h, include_rf=include_rf),
+        float(initial_cash or 0.0),
+        nav_row.to_dict(),
+    )
+    book = SimulationCash(
+        ledger, available_existing_cash, minimum_cash_reserve, simulation
+    )
+    return ledger, book
+
+
+def make_sim_ctx(
+    *,
+    rebalance_band,
+    redemption_limits,
+    buy_fees,
+    sell_fees,
+    investment_limits,
+    minimum_cash_reserve,
+    exit_fund_codes,
+    substitute_for,
+    planning_period_days,
+    planned_purchase_days,
+    min_purchase_amount,
+    amount_step,
+    **extra,
+) -> dict:
+    exits = tuple(exit_fund_codes or ())
+    return dict(
+        rebalance_band=rebalance_band,
+        redemption_limits=redemption_limits or {},
+        buy_fees=buy_fees or {},
+        sell_fees=sell_fees or {},
+        investment_limits=investment_limits or {},
+        minimum_cash_reserve=minimum_cash_reserve,
+        allow_sales=bool(exits),
+        exit_fund_codes=exits,
+        substitution_groups=groups_for(substitute_for),
+        planning_period_days=planning_period_days,
+        planned_purchase_days=planned_purchase_days,
+        min_purchase_amount=min_purchase_amount,
+        amount_step=amount_step,
+        **extra,
+    )
+
+
+def run_simulation_month(
+    *,
+    columns,
+    ledger: AccountUnitLedger,
+    book: SimulationCash,
+    nav_row: pd.Series,
+    risky_codes: list[str],
+    policy_id: str,
+    weights: Mapping[str, float],
+    as_of,
+    contrib: float,
+    monthly_returns,
+    ctx_kwargs: dict,
+):
+    cash_before = ledger.cash
+    holdings_now, rf_now = valuate_holdings(ledger, nav_row, risky_codes)
+    if contrib > 0:
+        ledger.contribute(as_of, contrib, nav_row.to_dict())
+    exe = plan_month(
+        columns=columns,
+        state=PortfolioState(
+            holdings={**holdings_now, "RiskFree": rf_now}, cash=cash_before
+        ),
+        strategy=StrategySpec(policy_id, weights),
+        context=ExecutionContext(monthly_budget=contrib, **book.inputs(), **ctx_kwargs),
+        as_of=as_of,
+        monthly_returns=monthly_returns,
+        advisory=False,
+    )
+    ledger.apply_execution(exe, nav_row.to_dict())
+    book.close(exe)
+    return exe, holdings_now, rf_now
+
+
+def _simple_setup(df_nav, weights_dict, initial_holdings):
+    cols = list(df_nav.columns)
+    init_h = validate_initial_holdings(initial_holdings, cols)
+    validate_weight_universe(weights_dict, cols)
+    return cols, init_h, normalize_weights(weights_dict, cols)
 
 
 def backtest_lump_sum(
     df_nav, weights_dict, total_investment, initial_holdings=None, initial_cash=0.0
 ):
-    initial_holdings = validate_initial_holdings(initial_holdings, list(df_nav.columns))
-    validate_weight_universe(weights_dict, list(df_nav.columns))
-    weights = normalize_weights(weights_dict, list(df_nav.columns))
-    initial_nav = df_nav.iloc[0]
-
-    # Calculate initial shares from both new investment and existing holdings
-    initial_shares = pd.Series(0.0, index=df_nav.columns)
-    cash_balance = initial_cash
-
-    for code in df_nav.columns:
-        # Shares from initial holdings
-        if code in initial_holdings:
-            initial_shares[code] = initial_holdings[code] / initial_nav[code]
-        # plus shares from new lump sum cash
-        initial_shares[code] += (total_investment * weights[code]) / initial_nav[code]
-
-    # Total capital committed at start
-    initial_holdings_value = sum(initial_holdings.values())
-    total_committed = total_investment + initial_holdings_value + cash_balance
-
-    portfolio_history_values = df_nav.dot(initial_shares.T) + cash_balance
-    attribution_history = df_nav.multiply(initial_shares, axis="columns")
-
-    portfolio_series = pd.Series(portfolio_history_values)
-    max_drawdown_value = calculate_max_drawdown(portfolio_series)
-    max_drawdown_nav = calculate_max_drawdown(portfolio_series / total_committed)
-
-    # Calculate Annualized Return (CAGR)
-    days = (df_nav.index[-1] - df_nav.index[0]).days
-    years = days / 365.25 if days > 0 else 0
-    annualized_return = 0.0
-    if years > 0 and total_committed > 0:
-        final_value = portfolio_history_values.iloc[-1]
-        if final_value > 0:
-            annualized_return = (final_value / total_committed) ** (1 / years) - 1
-        else:
-            annualized_return = -1.0  # Lost everything
-
-    return {
-        "total_invested": total_committed,
-        "final_value": portfolio_history_values.iloc[-1],
-        "annualized_return": annualized_return,
-        "max_drawdown": float(max_drawdown_nav),
-        "max_drawdown_value": float(max_drawdown_value),
-        "max_drawdown_nav": float(max_drawdown_nav),
-        "history": {
-            date.strftime("%Y-%m"): value
-            for date, value in portfolio_history_values.to_dict().items()
+    cols, init_h, weights = _simple_setup(df_nav, weights_dict, initial_holdings)
+    nav0 = df_nav.iloc[0]
+    shares = pd.Series(
+        {
+            c: (init_h.get(c, 0.0) + total_investment * weights[c]) / nav0[c]
+            for c in cols
         },
+        dtype=float,
+    )
+    committed = total_investment + sum(init_h.values()) + initial_cash
+    vals = df_nav.dot(shares.T) + initial_cash
+    dd_val = float(calculate_max_drawdown(pd.Series(vals)))
+    dd_nav = float(calculate_max_drawdown(pd.Series(vals) / committed))
+    return {
+        "total_invested": committed,
+        "final_value": vals.iloc[-1],
+        "annualized_return": _cagr(
+            vals.iloc[-1] / committed, df_nav.index[0], df_nav.index[-1]
+        )
+        if committed > 0
+        else 0.0,
+        "max_drawdown": dd_nav,
+        "max_drawdown_value": dd_val,
+        "max_drawdown_nav": dd_nav,
+        "history": _ym(vals.to_dict()),
         "attribution": {
-            date.strftime("%Y-%m"): {
-                **row.to_dict(),
-                "Cash": cash_balance,
-            }
-            for date, row in attribution_history.iterrows()
+            d.strftime("%Y-%m"): {**r.to_dict(), "Cash": initial_cash}
+            for d, r in df_nav.multiply(shares, axis="columns").iterrows()
         },
     }
 
@@ -99,116 +300,32 @@ def backtest_lump_sum(
 def backtest_dca(
     df_nav, weights_dict, monthly_investment, initial_holdings=None, initial_cash=0.0
 ):
-    initial_holdings = validate_initial_holdings(initial_holdings, list(df_nav.columns))
-    validate_weight_universe(weights_dict, list(df_nav.columns))
-    weights = normalize_weights(weights_dict, list(df_nav.columns))
-    initial_nav = df_nav.iloc[0]
-
-    total_shares = pd.Series(0.0, index=df_nav.columns)
-    # Initialize from existing holdings
-    for code in df_nav.columns:
-        if code in initial_holdings and initial_holdings[code] > 0:
-            total_shares[code] = initial_holdings[code] / initial_nav[code]
-
-    cash_balance = initial_cash
-    initial_asset_value = sum(initial_holdings.values())
-    total_invested = initial_asset_value + cash_balance
-
-    portfolio_history = {}
-    attribution_history = {}
-    invested_history = {}
-
-    # Initialize "Strategy Unit" accounting
-    # We treat the strategy as a fund where new investments buy "units" of the strategy
-    # This allows correctly calculating Drawdown based on Unit Value, not (Value/Invested)
-    total_units = 0.0
-    if total_invested > 0:
-        total_units = total_invested  # Initial units at price 1.0
-
-    unit_nav_history = {}
-    external_contributions = []
-    if total_invested > 0:
-        external_contributions.append((df_nav.index[0], total_invested))
-
-    for idx, (timestamp, nav_row) in enumerate(df_nav.iterrows()):
-        # 1. Calculate Portfolio Value BEFORE new investment (market impact on existing assets)
-        current_val_pre = (total_shares * nav_row).sum() + cash_balance
-
-        # 2. Derive Unit NAV
-        if total_units > 0:
-            unit_nav = current_val_pre / total_units
-        else:
-            unit_nav = 1.0
-
-        # 3. Add New Investment (Buying Strategy Units)
+    cols, init_h, weights = _simple_setup(df_nav, weights_dict, initial_holdings)
+    shares = pd.Series(
+        {c: init_h.get(c, 0.0) / df_nav.iloc[0][c] for c in cols}, dtype=float
+    )
+    total_invested = total_units = float(sum(init_h.values()) + initial_cash)
+    port_h, attr_h, nav_h = {}, {}, {}
+    ext_flows = [(df_nav.index[0], total_invested)] if total_invested > 0 else []
+    for ts, nav_row in df_nav.iterrows():
+        unit_nav = (
+            ((shares * nav_row).sum() + initial_cash) / total_units
+            if total_units > 0
+            else 1.0
+        )
         total_invested += monthly_investment
         if monthly_investment > 0:
-            external_contributions.append((timestamp, monthly_investment))
+            ext_flows.append((ts, monthly_investment))
         if unit_nav > 0:
-            new_units = monthly_investment / unit_nav
-            total_units += new_units
-
-        # 4. Execute Investment Logic (Buying Underlying Assets)
-        shares_bought = (monthly_investment * weights) / nav_row
-        total_shares += shares_bought
-
-        # 5. Record State
-        current_asset_values = total_shares * nav_row
-        attr = current_asset_values.to_dict()
-        attr["Cash"] = cash_balance
-        attribution_history[timestamp] = attr
-        portfolio_history[timestamp] = current_asset_values.sum() + cash_balance
-        unit_nav_history[timestamp] = (
-            portfolio_history[timestamp] / total_units if total_units > 0 else 1.0
-        )
-        invested_history[timestamp] = total_invested
-
-    portfolio_series = pd.Series(portfolio_history)
-    unit_nav_series = pd.Series(unit_nav_history)
-    # invested_series = pd.Series(invested_history) # No longer used for DD
-
-    # Calculate Max Drawdown based on Unit NAV Series (True performance)
-    anchored_unit_nav = pd.concat(
-        [pd.Series([1.0]), unit_nav_series.reset_index(drop=True)]
+            total_units += monthly_investment / unit_nav
+        shares += (monthly_investment * weights) / nav_row
+        vals = shares * nav_row
+        attr_h[ts] = {**vals.to_dict(), "Cash": initial_cash}
+        port_h[ts] = vals.sum() + initial_cash
+        nav_h[ts] = port_h[ts] / total_units if total_units > 0 else 1.0
+    return _unit_nav_backtest_summary(
+        df_nav, port_h, nav_h, attr_h, ext_flows, total_invested
     )
-    max_drawdown_nav = calculate_max_drawdown(anchored_unit_nav)
-    max_drawdown_value = calculate_max_drawdown(portfolio_series)
-
-    # Calculate Annualized Return (CAGR based on Strategy Unit NAV)
-    days = (df_nav.index[-1] - df_nav.index[0]).days
-    years = days / 365.25 if days > 0 else 0
-    annualized_return = 0.0
-
-    final_unit_nav = (
-        float(unit_nav_series.iloc[-1]) if not unit_nav_series.empty else 1.0
-    )
-
-    if years > 0:
-        if final_unit_nav > 0:
-            annualized_return = (final_unit_nav) ** (1 / years) - 1
-        else:
-            annualized_return = -1.0
-
-    performance = performance_summary(
-        unit_nav_series, external_contributions, list(portfolio_history.values())[-1]
-    )
-    return {
-        "total_invested": total_invested,
-        "final_value": list(portfolio_history.values())[-1],
-        "final_unit_nav": final_unit_nav,
-        "annualized_return": annualized_return,
-        "max_drawdown": float(max_drawdown_nav),
-        "max_drawdown_value": float(max_drawdown_value),
-        "max_drawdown_nav": float(max_drawdown_nav),
-        "monthly_max_drawdown": float(max_drawdown_nav),
-        **performance,
-        "history": {
-            date.strftime("%Y-%m"): value for date, value in portfolio_history.items()
-        },
-        "attribution": {
-            date.strftime("%Y-%m"): value for date, value in attribution_history.items()
-        },
-    }
 
 
 def backtest_fixed_target(
@@ -216,8 +333,8 @@ def backtest_fixed_target(
     weights_dict,
     monthly_investment,
     initial_holdings=None,
-    buy_fee: Dict[str, float] = None,
-    sell_fee: Dict[str, float] = None,
+    buy_fee: dict[str, float] | None = None,
+    sell_fee: dict[str, float] | None = None,
     risk_free_rate: float = 0.0,
     strategy_mode: str = DEFAULT_STRATEGY_MODE,
     estimation_window: int = DEFAULT_ESTIMATION_WINDOW,
@@ -228,18 +345,18 @@ def backtest_fixed_target(
     enable_drawdown_constraint: bool = True,
     max_drawdown_limit: float = DEFAULT_MAX_DRAWDOWN_LIMIT,
     initial_cash: float = 0.0,
-    fund_investment_limits: Dict[str, object] = None,
+    fund_investment_limits: dict[str, object] | None = None,
     exit_fund_codes=None,
     reuse_settled_sale_proceeds: bool = False,
-    asset_categories: Dict[str, str] = None,
-    daily_nav: pd.DataFrame = None,
+    asset_categories: dict[str, str] | None = None,
+    daily_nav: pd.DataFrame | None = None,
     risk_horizon_days: int = DEFAULT_RISK_HORIZON_DAYS,
-    substitute_for: Dict[str, str] = None,
+    substitute_for: dict[str, str] | None = None,
     execution_allocation_method: str = "proportional_gap",
     planning_period_days: int = 30,
-    planned_purchase_days: int = None,
-    estimation_nav: pd.DataFrame = None,
-    daily_estimation_nav: pd.DataFrame = None,
+    planned_purchase_days: int | None = None,
+    estimation_nav: pd.DataFrame | None = None,
+    daily_estimation_nav: pd.DataFrame | None = None,
     corporate_actions=(),
     account_distribution_policy="cash",
     contributions=None,
@@ -253,7 +370,6 @@ def backtest_fixed_target(
     amount_step=0.01,
     rebalance_trim_mode="to_band",
 ):
-    """Fixed-target allocation with the same execution rules as recommendations."""
     validate_strategy_params(
         strategy_mode=strategy_mode,
         estimation_window=estimation_window,
@@ -265,315 +381,162 @@ def backtest_fixed_target(
         max_drawdown_limit=max_drawdown_limit,
         risk_horizon_days=risk_horizon_days,
     )
-
-    raw_holdings = initial_holdings or {}
-    if not isinstance(raw_holdings, Mapping):
+    raw_h = initial_holdings or {}
+    if not isinstance(raw_h, Mapping):
         raise ValueError("initial_holdings must be a mapping of asset code to amount")
-    risk_free_initial = (
-        non_negative_number(raw_holdings["RiskFree"], "initial_holdings.RiskFree")
-        if "RiskFree" in raw_holdings
-        else 0.0
-    )
-    if "RiskFree" not in df_nav.columns and risk_free_initial > 0:
+    if (
+        "RiskFree" not in df_nav.columns
+        and "RiskFree" in raw_h
+        and non_negative_number(raw_h["RiskFree"], "initial_holdings.RiskFree") > 0
+    ):
         df_nav = df_nav.copy()
         df_nav["RiskFree"] = 1.0
-    initial_holdings = validate_initial_holdings(raw_holdings, list(df_nav.columns))
-
-    selected = decompose_selected_weights(weights_dict, list(df_nav.columns))
-    normalized_asset_categories = normalize_asset_categories(
-        list(df_nav.columns), asset_categories
+    cols = list(df_nav.columns)
+    init_h = validate_initial_holdings(raw_h, cols)
+    selected = decompose_selected_weights(weights_dict, cols)
+    norm_cats = normalize_asset_categories(cols, asset_categories)
+    risky_w = selected["risky_weights"]
+    risky_cols = list(risky_w.index)
+    can_rf = "RiskFree" in df_nav.columns and (
+        float(selected["base_risk_free_ratio"]) > 0 or init_h.get("RiskFree", 0.0) > 0
     )
-    risky_weights = selected["risky_weights"]
-    base_risk_free_ratio = float(selected["base_risk_free_ratio"])
-    risky_columns = list(risky_weights.index)
-
-    can_use_risk_free_asset = "RiskFree" in df_nav.columns and (
-        base_risk_free_ratio > 0 or initial_holdings.get("RiskFree", 0.0) > 0
-    )
-
-    initial_nav = df_nav.iloc[0]
-    total_shares = pd.Series(0.0, index=risky_columns, dtype=float)
-    risk_free_shares = 0.0
-
-    # Convert initial holdings (in currency) to shares.
-    for code in risky_columns:
-        if code in initial_holdings and initial_holdings[code] > 0:
-            total_shares[code] = initial_holdings[code] / initial_nav[code]
-
-    if can_use_risk_free_asset and initial_holdings.get("RiskFree", 0.0) > 0:
-        risk_free_shares = initial_holdings["RiskFree"] / initial_nav["RiskFree"]
-
-    cash_balance = initial_cash
-    pending_sale_proceeds = 0.0
-
-    initial_value = sum(initial_holdings.values()) + cash_balance
-    accumulated_investment = initial_value  # Total external money put in (principal)
-
-    portfolio_history = {}
-    attribution_history = {}
-    execution_history = {}
-    category_attribution_history = {}
-    invested_history = {}
 
     signal_nav = estimation_nav if estimation_nav is not None else df_nav
-    ledger = AccountUnitLedger.initialize(
-        {
-            **total_shares.to_dict(),
-            **({"RiskFree": risk_free_shares} if can_use_risk_free_asset else {}),
-        },
-        cash_balance,
-        initial_nav.to_dict(),
+    ledger, book = init_simulation(
+        df_nav.iloc[0],
+        risky_cols,
+        init_h,
+        initial_cash,
+        available_existing_cash,
+        minimum_cash_reserve,
+        simulation,
+        include_rf=can_rf,
     )
-    regular_contribution = monthly_investment
-    book = SimulationCash(
-        ledger, available_existing_cash, minimum_cash_reserve, simulation
-    )
-    accumulated_investment += book.pending
+    total_invested = sum(init_h.values()) + initial_cash + book.pending
+    ext_flows = [(df_nav.index[0], total_invested)] if total_invested > 0 else []
     history = completed_returns(signal_nav, df_nav.index[-1])
-    unit_nav_history = {}
-    external_contributions = []
-    if accumulated_investment > 0:
-        external_contributions.append((df_nav.index[0], accumulated_investment))
-    market_signal_current = "neutral"
-    allocation_signal_current = "neutral"
-    optimizer_info_current = None
+    exit_set = {str(c) for c in (exit_fund_codes or ())}
+    base_ctx = make_sim_ctx(
+        rebalance_band=rebalance_band,
+        redemption_limits=redemption_limits,
+        buy_fees=buy_fee,
+        sell_fees=sell_fee,
+        investment_limits=fund_investment_limits,
+        minimum_cash_reserve=minimum_cash_reserve,
+        exit_fund_codes=exit_fund_codes,
+        substitute_for=substitute_for,
+        planning_period_days=planning_period_days,
+        planned_purchase_days=planned_purchase_days,
+        min_purchase_amount=min_purchase_amount,
+        amount_step=amount_step,
+        rebalance_enabled=rebalance_enabled,
+        rebalance_trim_mode=group_rebalance_trim_mode or rebalance_trim_mode,
+        reuse_settled_sale_proceeds=reuse_settled_sale_proceeds,
+        allocation_method=execution_allocation_method,
+    )
+    port_h, attr_h, exec_h, cat_h, nav_h = {}, {}, {}, {}, {}
 
-    exit_set = {str(code) for code in (exit_fund_codes or ())}
-    for idx, (timestamp, nav_row) in enumerate(df_nav.iterrows()):
-        monthly_investment = (
-            regular_contribution
+    for idx, (ts, nav_row) in enumerate(df_nav.iterrows()):
+        contrib = (
+            monthly_investment
             if contributions is None
-            else float(contributions.get(timestamp, 0.0))
+            else float(contributions.get(ts, 0.0))
         )
         book.open()
         if idx > 0:
             ledger.process_actions(
                 corporate_actions,
                 df_nav.index[idx - 1],
-                timestamp,
+                ts,
                 daily_nav if daily_nav is not None else df_nav,
                 account_distribution_policy,
             )
-        total_shares = pd.Series(
-            {code: ledger.shares.get(code, 0.0) for code in risky_columns}, dtype=float
-        )
-        risk_free_shares = ledger.shares.get("RiskFree", 0.0)
-        cash_balance = ledger.cash
-        current_risk_free_value = (
-            risk_free_shares * float(nav_row["RiskFree"])
-            if risk_free_shares > 1e-12
-            else 0.0
-        )
-        ledger.contribute(timestamp, monthly_investment, nav_row.to_dict())
-        accumulated_investment += monthly_investment
-        if monthly_investment > 0:
-            external_contributions.append((timestamp, monthly_investment))
-
-        market_signal_current = allocation_signal_current = "neutral"
-        optimizer_info_current = {"policy": "fixed_weight"}
-
-        holdings_now = {
-            code: (
-                float(total_shares[code]) * float(nav_row[code])
-                if float(total_shares[code]) > 1e-12
-                else 0.0
-            )
-            for code in risky_columns
-        }
-        active_cov_columns = [
-            code
-            for code in risky_columns
+        cur_h, _ = valuate_holdings(ledger, nav_row, risky_cols)
+        active_cov = [
+            c
+            for c in risky_cols
             if not (
-                code in exit_set
-                and holdings_now[code] <= 1e-12
-                and float(risky_weights.get(code, 0.0)) <= 1e-12
+                c in exit_set
+                and cur_h[c] <= 1e-12
+                and float(risky_w.get(c, 0.0)) <= 1e-12
             )
         ]
-
-        execution = plan_month(
-            columns=list(df_nav.columns),
-            state=PortfolioState(
-                holdings={
-                    **holdings_now,
-                    "RiskFree": current_risk_free_value,
-                },
-                cash=cash_balance,
-            ),
-            strategy=StrategySpec("fixed-weight", weights_dict),
-            context=ExecutionContext(
-                monthly_budget=monthly_investment,
-                rebalance_enabled=rebalance_enabled,
-                rebalance_band=rebalance_band,
-                rebalance_trim_mode=group_rebalance_trim_mode or rebalance_trim_mode,
-                **book.inputs(),
-                redemption_limits=redemption_limits or {},
-                buy_fees=buy_fee or {},
-                sell_fees=sell_fee or {},
-                investment_limits=fund_investment_limits or {},
-                minimum_cash_reserve=minimum_cash_reserve,
-                allow_sales=bool(exit_fund_codes),
-                exit_fund_codes=tuple(exit_fund_codes or ()),
-                reuse_settled_sale_proceeds=reuse_settled_sale_proceeds,
-                allocation_method=execution_allocation_method,
-                execution_covariance=build_execution_covariance(
-                    signal_nav.loc[signal_nav.index < timestamp],
-                    active_cov_columns,
+        total_invested += contrib
+        if contrib > 0:
+            ext_flows.append((ts, contrib))
+        exe, _, _ = run_simulation_month(
+            columns=cols,
+            ledger=ledger,
+            book=book,
+            nav_row=nav_row,
+            risky_codes=risky_cols,
+            policy_id="fixed-weight",
+            weights=weights_dict,
+            as_of=ts,
+            contrib=contrib,
+            monthly_returns=history,
+            ctx_kwargs={
+                **base_ctx,
+                "execution_covariance": build_execution_covariance(
+                    signal_nav.loc[signal_nav.index < ts],
+                    active_cov,
                     estimation_window=estimation_window,
                 ),
-                substitution_groups=groups_for(substitute_for),
-                planning_period_days=planning_period_days,
-                planned_purchase_days=planned_purchase_days,
-                min_purchase_amount=min_purchase_amount,
-                amount_step=amount_step,
-            ),
-            as_of=timestamp,
-            monthly_returns=history,
-            advisory=False,
+            },
         )
-
-        ledger.apply_execution(execution, nav_row.to_dict())
-        book.close(execution)
-        total_shares = pd.Series(
-            {code: ledger.shares.get(code, 0.0) for code in risky_columns}, dtype=float
-        )
-        risk_free_shares = ledger.shares.get("RiskFree", 0.0)
-        cash_balance = ledger.cash
-        pending_sale_proceeds = ledger.pending_sale_proceeds()
-        total_receivables = ledger.total_receivables()
-        pending_distribution_receivables = ledger.pending_distribution_receivables()
-        execution_history[timestamp] = {
-            "total_gross_buy": execution.total_gross_buy,
-            "total_gross_sell": execution.total_gross_sell,
-            "total_net_sell_proceeds": execution.total_net_sell_proceeds,
-            "reused_sale_proceeds": execution.reused_sale_proceeds,
-            "cash_after": execution.cash_after,
+        after_h, after_rf = valuate_holdings(ledger, nav_row, risky_cols)
+        total_recv = ledger.total_receivables()
+        exec_h[ts] = {
+            **{
+                k: getattr(exe, k)
+                for k in (
+                    "total_gross_buy",
+                    "total_gross_sell",
+                    "total_net_sell_proceeds",
+                    "reused_sale_proceeds",
+                    "cash_after",
+                    "risk_free_after",
+                    "accounting_error",
+                )
+            },
             "reusable_cash_after": book.cash,
             "carry_cash": book.carry,
             "authorize_settled_next_period": book.authorize,
-            "pending_sale_proceeds": pending_sale_proceeds,
-            "pending_distribution_receivables": pending_distribution_receivables,
-            "total_receivables": total_receivables,
-            "risk_free_after": execution.risk_free_after,
-            "accounting_error": execution.accounting_error,
-            "allocation_diagnostics": dict(execution.allocation_diagnostics),
+            "pending_sale_proceeds": ledger.pending_sale_proceeds(),
+            "pending_distribution_receivables": ledger.pending_distribution_receivables(),
+            "total_receivables": total_recv,
+            "allocation_diagnostics": dict(exe.allocation_diagnostics),
             "funds": {
-                code: {
-                    "action": item.action,
-                    "allocation_state": item.allocation_state,
-                    "current_holding": item.current_holding,
-                    "target_holding": item.target_holding,
-                    "executable_holding": item.executable_holding,
-                    "gross_buy": item.gross_buy,
-                    "gross_sell": item.gross_sell,
-                    "net_sell_proceeds": item.net_sell_proceeds,
-                    "execution_role": item.execution_role,
-                    "buy_source": item.buy_source,
-                }
-                for code, item in execution.funds.items()
+                c: {k: getattr(f, k) for k in _EXEC_FUND_KEYS}
+                for c, f in exe.funds.items()
             },
         }
-
-        # 5. Record State
-        attribution_dict = {
-            code: (
-                float(total_shares[code]) * float(nav_row[code])
-                if float(total_shares[code]) > 1e-12
-                else 0.0
-            )
-            for code in risky_columns
-        }
-        if can_use_risk_free_asset:
-            attribution_dict["RiskFree"] = (
-                risk_free_shares * float(nav_row["RiskFree"])
-                if risk_free_shares > 1e-12
-                else 0.0
-            )
-        attribution_dict["Cash"] = cash_balance
-        attribution_dict["PendingCash"] = total_receivables
-        attribution_history[timestamp] = attribution_dict
-
-        total_portfolio_value = ledger.wealth(nav_row.to_dict())
-        category_metrics = calculate_exposure_metrics(
-            {
-                code: value
-                for code, value in attribution_dict.items()
-                if code not in {"Cash", "PendingCash"}
-            },
-            total_wealth=total_portfolio_value,
-            asset_categories=normalized_asset_categories,
-        )
-        category_attribution_history[timestamp] = {
-            **category_metrics,
-            "cash_value": cash_balance,
-            "cash_exposure": (
-                cash_balance / total_portfolio_value
-                if total_portfolio_value > 0
-                else 0.0
+        held = {**after_h, **({"RiskFree": after_rf} if can_rf else {})}
+        attr_h[ts] = {**held, "Cash": ledger.cash, "PendingCash": total_recv}
+        wealth = ledger.wealth(nav_row.to_dict())
+        cat_h[ts] = {
+            **calculate_exposure_metrics(
+                held, total_wealth=wealth, asset_categories=norm_cats
             ),
+            "cash_value": ledger.cash,
+            "cash_exposure": ledger.cash / wealth if wealth > 0 else 0.0,
         }
-        portfolio_history[timestamp] = total_portfolio_value
-        unit_nav_history[timestamp] = ledger.record(timestamp, nav_row.to_dict())
-        invested_history[timestamp] = accumulated_investment
+        port_h[ts] = wealth
+        nav_h[ts] = ledger.record(ts, nav_row.to_dict())
 
-    portfolio_series = pd.Series(portfolio_history)
-    unit_nav_series = pd.Series(unit_nav_history)
-
-    anchored_unit_nav = pd.concat(
-        [pd.Series([1.0]), unit_nav_series.reset_index(drop=True)]
-    )
-    max_drawdown_nav = calculate_max_drawdown(anchored_unit_nav)
-    max_drawdown_value = calculate_max_drawdown(portfolio_series)
-
-    # Calculate Annualized Return (CAGR based on Strategy Unit NAV)
-    days = (df_nav.index[-1] - df_nav.index[0]).days
-    years = days / 365.25 if days > 0 else 0
-    annualized_return = 0.0
-
-    final_unit_nav = (
-        float(unit_nav_series.iloc[-1]) if not unit_nav_series.empty else 1.0
-    )
-
-    if years > 0:
-        if final_unit_nav > 0:
-            annualized_return = (final_unit_nav) ** (1 / years) - 1
-        else:
-            annualized_return = -1.0
-
-    performance = performance_summary(
-        unit_nav_series, external_contributions, list(portfolio_history.values())[-1]
-    )
     return {
-        "total_invested": accumulated_investment,
-        "final_value": list(portfolio_history.values())[-1],
-        "final_unit_nav": final_unit_nav,
-        "annualized_return": annualized_return,
-        "max_drawdown": float(max_drawdown_nav),
-        "max_drawdown_value": float(max_drawdown_value),
-        "max_drawdown_nav": float(max_drawdown_nav),
-        "monthly_max_drawdown": float(max_drawdown_nav),
-        **performance,
-        "market_signal": market_signal_current,
-        "allocation_signal": allocation_signal_current,
+        **_unit_nav_backtest_summary(
+            df_nav, port_h, nav_h, attr_h, ext_flows, total_invested
+        ),
+        "market_signal": "neutral",
+        "allocation_signal": "neutral",
         "strategy_mode": strategy_mode,
-        "optimizer_info": optimizer_info_current,
-        "effective_risky_weights": risky_weights.to_dict(),
-        "asset_categories": normalized_asset_categories,
-        "history": {
-            date.strftime("%Y-%m"): value for date, value in portfolio_history.items()
-        },
-        "unit_nav_history": {
-            date.strftime("%Y-%m"): value for date, value in unit_nav_history.items()
-        },
-        "attribution": {
-            date.strftime("%Y-%m"): value for date, value in attribution_history.items()
-        },
-        "execution": {
-            date.strftime("%Y-%m"): value for date, value in execution_history.items()
-        },
-        "category_attribution": {
-            date.strftime("%Y-%m"): value
-            for date, value in category_attribution_history.items()
-        },
+        "optimizer_info": {"policy": "fixed_weight"},
+        "effective_risky_weights": risky_w.to_dict(),
+        "asset_categories": norm_cats,
+        "unit_nav_history": _ym(nav_h),
+        "execution": _ym(exec_h),
+        "category_attribution": _ym(cat_h),
     }
 
 
@@ -584,101 +547,43 @@ def simulate_strategy_frontier(
     start_date,
     end_date,
     risk_free_rate,
+    *,
     buy_fee=None,
     sell_fee=None,
-    strategy_mode=DEFAULT_STRATEGY_MODE,
-    estimation_window=DEFAULT_ESTIMATION_WINDOW,
-    minimum_cash_reserve=0.0,
-    enable_cvar_constraint=True,
-    cvar_confidence=DEFAULT_CVAR_CONFIDENCE,
-    cvar_limit=DEFAULT_CVAR_LIMIT,
-    enable_drawdown_constraint=True,
-    max_drawdown_limit=DEFAULT_MAX_DRAWDOWN_LIMIT,
     initial_lump_sum=0.0,
     monthly_investment=1000.0,
-    fund_investment_limits=None,
-    asset_categories=None,
-    daily_nav=None,
-    risk_horizon_days=DEFAULT_RISK_HORIZON_DAYS,
-    substitute_for=None,
-    execution_allocation_method="proportional_gap",
-    planning_period_days=30,
-    planned_purchase_days=None,
-    rebalance_enabled=True,
-    rebalance_band=0.02,
-    rebalance_trim_mode="to_band",
+    **kwargs,
 ):
-    """Replay each selected fixed target through the shared executor."""
-    strategy_points = []
+    points = []
     for pt in frontier_points:
-        risk = pt["risk"]
-        weights = pt["weights"]
-
-        result = backtest_fixed_target(
+        w = pt["weights"]
+        res = backtest_fixed_target(
             nav_adjusted,
-            weights,
+            w,
             monthly_investment,
-            initial_holdings={
-                code: initial_lump_sum * w for code, w in weights.items() if w > 0
-            },
+            initial_holdings={c: initial_lump_sum * v for c, v in w.items() if v > 0},
             buy_fee=buy_fee or {},
             sell_fee=sell_fee or {},
             risk_free_rate=risk_free_rate or 0.0,
-            strategy_mode=strategy_mode,
-            estimation_window=estimation_window,
-            minimum_cash_reserve=minimum_cash_reserve,
-            enable_cvar_constraint=enable_cvar_constraint,
-            cvar_confidence=cvar_confidence,
-            cvar_limit=cvar_limit,
-            enable_drawdown_constraint=enable_drawdown_constraint,
-            max_drawdown_limit=max_drawdown_limit,
-            fund_investment_limits=fund_investment_limits,
-            asset_categories=asset_categories,
-            daily_nav=daily_nav,
-            risk_horizon_days=risk_horizon_days,
-            substitute_for=substitute_for,
-            execution_allocation_method=execution_allocation_method,
-            planning_period_days=planning_period_days,
-            planned_purchase_days=planned_purchase_days,
-            rebalance_enabled=rebalance_enabled,
-            rebalance_band=rebalance_band,
-            rebalance_trim_mode=rebalance_trim_mode,
+            **kwargs,
         )
-
-        strategy_return_annualized = float(result["annualized_return"])
-
-        # 2. Strategy Risk (Drawdown? or Volatility?)
-        # MV Frontier X-axis is Volatility.
-        # But Strategy users care about Drawdown.
-        # However, to plot on the SAME chart, X-axis must remain "Annualized Volatility"
-        # OR we plot a different chart.
-        # If we plot on same chart, we should calculate the Strategy's Volatility.
-        # Strategy volatility should use unit NAV returns (cashflow-neutral risk).
-        hist_source = result.get("unit_nav_history") or result.get("history", {})
-        hist_vals = pd.Series(hist_source, dtype=float)
-        if not hist_vals.empty:
-            hist_vals.index = pd.to_datetime(hist_vals.index)
-            hist_vals = hist_vals.sort_index()
-        strat_monthly_rets = hist_vals.pct_change().dropna()
-        if strat_monthly_rets.empty:
-            strategy_volatility = 0.0
-        else:
-            strategy_volatility = float(strat_monthly_rets.std(ddof=0) * np.sqrt(12))
-            if not np.isfinite(strategy_volatility):
-                strategy_volatility = 0.0
-
-        max_dd = result["max_drawdown_nav"]  # Negative float
-
-        strategy_points.append(
+        vals = pd.Series(
+            res.get("unit_nav_history") or res.get("history", {}), dtype=float
+        )
+        if not vals.empty:
+            vals.index = pd.to_datetime(vals.index)
+            vals = vals.sort_index()
+        rets = vals.pct_change().dropna()
+        vol = float(rets.std(ddof=0) * np.sqrt(12)) if not rets.empty else 0.0
+        points.append(
             {
-                "risk": strategy_volatility,
-                "return": strategy_return_annualized,
-                "max_drawdown": max_dd,
-                "original_risk": risk,  # Link back to original point
-                "weights": weights,
-                "effective_risky_weights": result.get("effective_risky_weights", {}),
+                "risk": vol if np.isfinite(vol) else 0.0,
+                "return": float(res["annualized_return"]),
+                "max_drawdown": res["max_drawdown_nav"],
+                "original_risk": pt["risk"],
+                "weights": w,
+                "effective_risky_weights": res.get("effective_risky_weights", {}),
                 "policy": "fixed_weight",
             }
         )
-
-    return strategy_points
+    return points

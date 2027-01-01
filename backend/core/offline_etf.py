@@ -1,15 +1,15 @@
 """Read and synchronize the purchased daily ETF archive for historical research."""
 
+from contextlib import closing
+from functools import lru_cache
 import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import re
 import sqlite3
 import zipfile
-from contextlib import closing
-from functools import lru_cache
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -44,12 +44,10 @@ def _location(explicit, env, relative):
     override = explicit if explicit is not None else os.environ.get(env)
     if override is not None:
         return Path(override).resolve()
-    local = ROOT / relative
-    git = ROOT / ".git"
+    local, git = ROOT / relative, ROOT / ".git"
     if local.exists() or not git.is_file():
         return local
-    gitdir = git.read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
-    admin = ROOT / gitdir
+    admin = ROOT / git.read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
     common = admin / "commondir"
     if common.is_file():
         shared = (admin / common.read_text().strip()).resolve().parent / relative
@@ -73,8 +71,8 @@ def _reader(path):
 
 
 def _stamp(path):
-    stat = path.stat()
-    return stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns
+    s = path.stat()
+    return s.st_mtime_ns, s.st_size, s.st_ctime_ns
 
 
 @lru_cache(maxsize=16)
@@ -106,7 +104,6 @@ def _metadata(path, stamp):
         if not db.execute(
             "select 1 from sqlite_master where type='table' and name='metadata'"
         ).fetchone():
-            # A rolled-back first import can leave a schema-less SQLite file.
             return None, {}
         row = db.execute("select payload from metadata limit 1").fetchone()
         meta = json.loads(row[0]) if row else {}
@@ -117,35 +114,32 @@ def _metadata(path, stamp):
 
 
 def get_offline_etf_metadata(db_path=None, zip_dir=None):
-    path = _db(db_path)
-    hashes = _sources(_zips(zip_dir))
+    path, hashes = _db(db_path), _sources(_zips(zip_dir))
     if not path.is_file():
         return {**EMPTY, "zip_updates_detected": bool(hashes)}
-    stats, previous = _metadata(path, _stamp(path))
+    stats, prev = _metadata(path, _stamp(path))
     if stats is None:
         return {**EMPTY, "zip_updates_detected": bool(hashes)}
     return dict(
-        available=True,
-        **stats,
-        zip_updates_detected=bool(hashes and hashes != previous),
+        available=True, **stats, zip_updates_detected=bool(hashes and hashes != prev)
     )
 
 
 def sync_offline_etf_zips_to_sqlite(zip_dir=None, db_path=None):
-    """Replace the three source tables together. A failed import rolls back the catalog."""
+    """Replace the three source tables together; failed imports roll back cleanly."""
     folder, path = _zips(zip_dir), _db(db_path)
     sources = _sources(folder)
     if missing := set(ARCHIVES) - sources.keys():
         raise ValueError(f"Missing ETF archives: {sorted(missing)}")
-    with zipfile.ZipFile(folder / ARCHIVES[-1]) as archive:
+    with zipfile.ZipFile(folder / ARCHIVES[-1]) as zf:
         books = sorted(
             n
-            for n in archive.namelist()
+            for n in zf.namelist()
             if n.lower().endswith(".xlsx") and not Path(n).name.startswith("~$")
         )
         if not books:
             raise ValueError("Missing ETF mapping workbook")
-        mapping = pd.read_excel(io.BytesIO(archive.read(books[-1])), dtype=str)[
+        mapping = pd.read_excel(io.BytesIO(zf.read(books[-1])), dtype=str)[
             MAPPING_FIELDS
         ]
         if (
@@ -158,11 +152,9 @@ def sync_offline_etf_zips_to_sqlite(zip_dir=None, db_path=None):
     seen = set()
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("begin immediate")
-        for table in ("prices", "mapping", "metadata"):
-            db.execute(f"drop table if exists {table}")
-        numeric = ", ".join(
-            f"{field} real" for field in list(PRICE_FIELDS.values())[2:]
-        )
+        for tbl in ("prices", "mapping", "metadata"):
+            db.execute(f"drop table if exists {tbl}")
+        numeric = ", ".join(f"{f} real" for f in list(PRICE_FIELDS.values())[2:])
         db.execute(
             f"create table prices(code text not null, date text not null, {numeric})"
         )
@@ -175,18 +167,18 @@ def sync_offline_etf_zips_to_sqlite(zip_dir=None, db_path=None):
             mapping.where(mapping.notna(), None).itertuples(index=False, name=None),
         )
         for archive_name in ARCHIVES[:2]:
-            with zipfile.ZipFile(folder / archive_name) as archive:
-                members = sorted(n for n in archive.namelist() if n.endswith(".csv.gz"))
+            with zipfile.ZipFile(folder / archive_name) as zf:
+                members = sorted(n for n in zf.namelist() if n.endswith(".csv.gz"))
                 if not members:
                     raise ValueError(f"No ETF prices in {archive_name}")
                 for name in members:
-                    data = archive.read(name)
-                    digest = hashlib.sha256(data).digest()
+                    raw = zf.read(name)
+                    digest = hashlib.sha256(raw).digest()
                     if digest in seen:
                         continue
                     seen.add(digest)
                     for chunk in pd.read_csv(
-                        io.BytesIO(data), compression="gzip", chunksize=50000
+                        io.BytesIO(raw), compression="gzip", chunksize=50000
                     ):
                         frame = chunk.rename(columns=PRICE_FIELDS)[
                             list(PRICE_FIELDS.values())
@@ -194,8 +186,8 @@ def sync_offline_etf_zips_to_sqlite(zip_dir=None, db_path=None):
                         frame["date"] = pd.to_datetime(
                             frame["date"].astype(str), errors="raise"
                         ).dt.strftime("%Y-%m-%d")
-                        values = frame.iloc[:, 2:].apply(pd.to_numeric, errors="raise")
-                        frame[values.columns] = values
+                        vals = frame.iloc[:, 2:].apply(pd.to_numeric, errors="raise")
+                        frame[vals.columns] = vals
                         db.executemany(
                             "insert or replace into prices values(?,?,?,?,?,?,?,?,?,?,?,?)",
                             frame.itertuples(index=False, name=None),
@@ -255,9 +247,9 @@ def _items(db_path):
 def search_offline_etfs(query="", limit=20, db_path=None):
     q = query.strip().upper()
     return [
-        item.copy()
-        for item in _items(db_path)
-        if q in item["etf_code"] or q in (item["name"] or "").upper()
+        i.copy()
+        for i in _items(db_path)
+        if q in i["etf_code"] or q in (i["name"] or "").upper()
     ][:limit]
 
 
@@ -271,21 +263,19 @@ def load_offline_etf_adjusted_series(etf_code, db_path=None):
     codes = [code] if "." in code else [code + ".SH", code + ".SZ"]
     with _reader(path) as db:
         rows = db.execute(
-            "select date, close, vendor_factor from prices where code in ("
-            + ",".join("?" for _ in codes)
-            + ") order by date",
+            f"select date, close, vendor_factor from prices where code in ({','.join('?' for _ in codes)}) order by date",
             codes,
         ).fetchall()
     if not rows:
         raise ValueError(f"No offline ETF prices for {code}")
     dates, closes, factors = zip(*rows)
-    values = np.array([closes, factors], dtype=float)
-    series = pd.Series(values.prod(axis=0), index=pd.to_datetime(dates), name=code)
+    vals = np.array([closes, factors], dtype=float)
+    series = pd.Series(vals.prod(axis=0), index=pd.to_datetime(dates), name=code)
     if (
         series.index.has_duplicates
         or series.index.hasnans
-        or not np.isfinite(values).all()
-        or (values <= 0).any()
+        or not np.isfinite(vals).all()
+        or (vals <= 0).any()
         or not np.isfinite(series).all()
         or (series <= 0).any()
     ):
@@ -297,11 +287,12 @@ def load_offline_etf_adjusted_series(etf_code, db_path=None):
 
 def _exposure(name):
     text = re.sub(r"[\s（）()\-]", "", name.upper())
-    match = MANAGER.match(text)
-    manager = match[1] if match else ""
-    text = MANAGER.sub("", text)
-    text = re.sub(r"ETF|联接|发起式|QDII|指数基金|人民币|[AC]$", "", text)
-    return manager, text
+    m = MANAGER.match(text)
+    mgr = m[1] if m else ""
+    text = re.sub(
+        r"ETF|联接|发起式|QDII|指数基金|人民币|[AC]$", "", MANAGER.sub("", text)
+    )
+    return mgr, text
 
 
 def suggest_etf_proxies_for_fund(
@@ -312,27 +303,25 @@ def suggest_etf_proxies_for_fund(
     db_path=None,
     max_candidates=3,
 ):
-    manager, index = _exposure(fund_name or "")
+    mgr, idx = _exposure(fund_name or "")
     start = pd.Timestamp(fund_earliest_date)
-    if len(index) < 2 or pd.isna(start):
+    if len(idx) < 2 or pd.isna(start):
         return []
     ranked = []
     for item in _items(db_path):
         if not item["first_price_date"] or item["base_code"] == fund_code:
             continue
-        other_manager, other_index = _exposure(item["name"] or "")
-        # Allow the full vendor/benchmark prefix in an ETF name (e.g. 富时亚太精选).
-        # A sector suffix such as 沪深300医药 changes the exposure.
-        if not other_index.endswith(index):
+        o_mgr, o_idx = _exposure(item["name"] or "")
+        if not o_idx.endswith(idx):
             continue
         days = (start - pd.Timestamp(item["first_price_date"])).days
-        same_manager = bool(manager and manager == other_manager)
+        same_mgr = bool(mgr and mgr == o_mgr)
         score = (
-            index == other_index and same_manager,
+            idx == o_idx and same_mgr,
             days >= 60,
-            same_manager,
-            index == other_index,
-            -abs(len(index) - len(other_index)),
+            same_mgr,
+            idx == o_idx,
+            -abs(len(idx) - len(o_idx)),
         )
         ranked.append(
             (
@@ -346,5 +335,179 @@ def suggest_etf_proxies_for_fund(
                 ),
             )
         )
-    ranked.sort(key=lambda entry: entry[0], reverse=True)
-    return [candidate for _, candidate in ranked[:max_candidates]]
+    ranked.sort(key=lambda e: e[0], reverse=True)
+    return [c for _, c in ranked[:max_candidates]]
+
+
+SHORT_SAMPLE_CRITICAL_MONTHS = 24
+SHORT_SAMPLE_WARNING_MONTHS = 36
+SHORT_SAMPLE_CAUTION_MONTHS = 60
+
+
+def _iso(value):
+    return None if pd.isna(value) else pd.Timestamp(value).date().isoformat()
+
+
+def _month_diff(later, earlier):
+    return later.to_period("M").ordinal - earlier.to_period("M").ordinal
+
+
+def _sample_level(months):
+    if months < SHORT_SAMPLE_CRITICAL_MONTHS:
+        return "critical"
+    if months < SHORT_SAMPLE_WARNING_MONTHS:
+        return "warning"
+    return "caution" if months < SHORT_SAMPLE_CAUTION_MONTHS else "adequate"
+
+
+def history_window_raw(raw, observed_tr, first_month_end):
+    month = observed_tr.loc[first_month_end.to_period("M").start_time : first_month_end]
+    return {
+        **raw,
+        "opening_total_returns": {}
+        if month.empty
+        else month.ffill().iloc[-1].dropna().to_dict(),
+    }
+
+
+def align_research_opening_month(frame):
+    opening = frame.attrs.get("history_window_raw", {}).get("opening_total_returns")
+    monthly = frame.attrs.get("monthly_total_return")
+    if opening and monthly is not None:
+        seed = pd.DataFrame([opening], index=frame.index[:1])
+        frame.attrs["monthly_total_return"] = monthly.combine_first(seed).reindex(
+            columns=frame.columns
+        )
+
+
+def _has_proxied(splices, account_set, first_dt):
+    return any(
+        s["fund_code"] in account_set
+        and s["status"] == "applied"
+        and pd.Timestamp(s["fund_real_start_date"]) > first_dt
+        for s in splices
+    )
+
+
+def _limiting_row(code, name, inc, last):
+    return dict(
+        code=code,
+        name=name,
+        earliest_daily_date=_iso(inc),
+        earliest_month_end=_iso(inc + pd.offsets.MonthEnd(0)),
+        own_months=max(0, _month_diff(last, inc) + 1),
+    )
+
+
+def build_history_window_summary(
+    fund_df,
+    fund_names,
+    start_date,
+    end_date,
+    active_codes,
+    asset_categories=None,
+    account_codes=None,
+):
+    first, last = fund_df.index.min(), fund_df.index.max()
+    first_req = (
+        pd.Timestamp(start_date) if start_date is not None else first
+    ) + pd.offsets.MonthEnd(0)
+    raw = fund_df.attrs.get("history_window_raw", {})
+    real, splices = raw.get("real_starts", {}), raw.get("proxy_splices", [])
+    active_list = [c for c in active_codes if c != "RiskFree" and c in fund_df]
+    starts = {
+        c: pd.Timestamp(
+            raw.get("effective_starts", {}).get(c, fund_df[c].first_valid_index())
+        )
+        + pd.offsets.MonthEnd(0)
+        for c in active_list
+    }
+    lost, months = max(0, _month_diff(first, first_req)), len(fund_df)
+    baseline = (
+        first_req if start_date is not None else min(starts.values(), default=first_req)
+    )
+    limiting = []
+    for code, eff in sorted(
+        starts.items(), key=lambda x: (-x[1].to_period("M").ordinal, x[0])
+    ):
+        if eff <= baseline:
+            continue
+        inc, name = pd.Timestamp(real.get(code, eff)), fund_names.get(code, code)
+        recover = max([baseline] + [d for other, d in starts.items() if other != code])
+        limiting.append(
+            {
+                **_limiting_row(code, name, inc, last),
+                "recovered_start_date_if_resolved": _iso(recover),
+                "recovered_months_if_resolved": max(0, _month_diff(first, recover)),
+                "active_proxy": next(
+                    (s for s in splices if s["fund_code"] == code), None
+                ),
+                "suggested_proxies": suggest_etf_proxies_for_fund(
+                    code, name, inc, (asset_categories or {}).get(code)
+                ),
+            }
+        )
+    account_set = set(active_list if account_codes is None else account_codes)
+    return dict(
+        requested_start_date=_iso(start_date),
+        requested_end_date=_iso(end_date),
+        actual_start_date=_iso(first),
+        actual_end_date=_iso(last),
+        common_months=months,
+        truncated_months=lost,
+        is_truncated=lost > 0,
+        short_sample_level=_sample_level(months),
+        needs_attention=lost > 0 or months < SHORT_SAMPLE_WARNING_MONTHS,
+        limiting_funds=limiting,
+        fund_real_starts={c: d for c, d in real.items() if c != "RiskFree" and d},
+        replay_start_date=_iso(first),
+        replay_end_date=_iso(last),
+        replay_months=months,
+        replay_truncated=False,
+        replay_limiting_funds=[],
+        proxy_splices=splices,
+        has_proxied_history=_has_proxied(splices, account_set, first),
+        offline_etf_catalog=get_offline_etf_metadata(),
+    )
+
+
+def apply_replay_window_to_summary(
+    window, replay_frame, executable_substitutes, fund_names, account_codes=None
+):
+    if replay_frame.empty or len(replay_frame) >= int(window["common_months"]):
+        return window
+    r_first, r_last, r_months = (
+        replay_frame.index.min(),
+        replay_frame.index.max(),
+        len(replay_frame),
+    )
+    real = replay_frame.attrs.get("history_window_raw", {}).get("real_starts", {})
+    research_first = pd.Timestamp(window["actual_start_date"])
+    replay_limiting = [
+        _limiting_row(c, fund_names.get(c, c), inc, r_last)
+        for c in sorted(executable_substitutes)
+        if c in replay_frame
+        and (inc := pd.Timestamp(real.get(c, replay_frame[c].first_valid_index())))
+        + pd.offsets.MonthEnd(0)
+        > research_first
+    ]
+    account_set = set(
+        [c for c in replay_frame.columns if c != "RiskFree"]
+        if account_codes is None
+        else account_codes
+    )
+    return {
+        **window,
+        "replay_start_date": _iso(r_first),
+        "replay_end_date": _iso(r_last),
+        "replay_months": r_months,
+        "replay_truncated": True,
+        "replay_limiting_funds": replay_limiting,
+        "short_sample_level": _sample_level(
+            min(int(window["common_months"]), r_months)
+        ),
+        "needs_attention": True,
+        "has_proxied_history": _has_proxied(
+            window.get("proxy_splices", []), account_set, r_first
+        ),
+    }

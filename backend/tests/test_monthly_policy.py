@@ -6,7 +6,7 @@ import pytest
 
 from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
 from core.execution import execute_monthly_plan
-from core.limits import monthly_investment_limit
+from core.execution_optimizer import monthly_investment_limit
 from core.data import _get_fund_nav
 
 

@@ -5,12 +5,12 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from agent.simulation import SIMULATION_TOOL, simulate_what_if
+from agent.analysis_tools import SIMULATION_TOOL, simulate_what_if
 from agent.tools import execute_bounded
 from tests import agent_fixtures
 from tests.agent_fixtures import audit_tables
 from api import routes
-from core.audit_store import AuditStore
+from core.audit import AuditStore
 from core.domain import ReturnQuality
 from main import app
 
@@ -174,7 +174,7 @@ def test_missing_stale_and_unconfirmed_plan_errors(
 def test_readonly_sections_legacy_reconciliation_and_history(
     common_recommendation, monkeypatch, tmp_path
 ):
-    from agent.read_tools import SNAPSHOT_TOOL, RECONCILIATION_TOOL, HISTORY_TOOL
+    from agent.tools import SNAPSHOT_TOOL, RECONCILIATION_TOOL, HISTORY_TOOL
 
     path, payload, result, context, _ = common_recommendation
     with TestClient(app) as client:
@@ -272,7 +272,7 @@ def test_readonly_sections_legacy_reconciliation_and_history(
 
 def test_asset_cutoff_and_optional_public_status(common_recommendation, monkeypatch):
     import numpy as np
-    from agent.asset_inspection import INSPECT_TOOL, ak
+    from agent.analysis_tools import INSPECT_TOOL, ak
 
     _, payload, _, context, get_data = common_recommendation
     provider = Mock(side_effect=TimeoutError)
@@ -362,7 +362,7 @@ def test_asset_cutoff_and_optional_public_status(common_recommendation, monkeypa
 def test_sell_fee_and_receivables_reconcile_at_saved_cutoff(
     common_recommendation, reuse
 ):
-    from agent.read_tools import RECONCILIATION_TOOL
+    from agent.tools import RECONCILIATION_TOOL
 
     _, payload, _, context, _ = common_recommendation
     changes = {

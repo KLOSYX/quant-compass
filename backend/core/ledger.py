@@ -1,15 +1,21 @@
-"""Event-driven account unit ledger used by portfolio simulations."""
+"""Event-driven account unit ledger, simulation cash carryover, and cash-flow performance."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Mapping
 
+import numpy as np
 import pandas as pd
 
-from core.domain import CorporateAction, DistributionPolicy, canonical_hash
-from core.validation import finite_number, non_negative_number
-
+from core.domain import (
+    CorporateAction,
+    DistributionPolicy,
+    SubstitutionGroup,
+    canonical_hash,
+    finite_number,
+    non_negative_number,
+)
 
 SALE_PROCEEDS_RECEIVABLE_KEY = "sale_proceeds"
 RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY = "reserve_repair_proceeds"
@@ -30,45 +36,32 @@ class AccountUnitLedger:
 
     @classmethod
     def initialize(
-        cls,
-        shares: Mapping[str, float],
-        cash: float,
-        prices: Mapping[str, float],
-    ) -> "AccountUnitLedger":
-        normalized_shares = {
-            str(code): non_negative_number(value, f"shares {code}")
-            for code, value in shares.items()
+        cls, shares: Mapping[str, float], cash: float, prices: Mapping[str, float]
+    ) -> AccountUnitLedger:
+        norm_shares = {
+            str(c): non_negative_number(v, f"shares {c}") for c, v in shares.items()
         }
-        normalized_cash = non_negative_number(cash, "cash")
+        norm_cash = non_negative_number(cash, "cash")
         wealth = (
             sum(
-                normalized_shares[code] * finite_number(prices[code], f"price {code}")
-                for code in normalized_shares
-                if normalized_shares[code] > 1e-12
+                s * finite_number(prices[c], f"price {c}")
+                for c, s in norm_shares.items()
+                if s > 1e-12
             )
-            + normalized_cash
+            + norm_cash
         )
-        return cls(
-            shares=normalized_shares,
-            cash=normalized_cash,
-            total_units=wealth,
-        )
+        return cls(shares=norm_shares, cash=norm_cash, total_units=wealth)
 
     def wealth(self, prices: Mapping[str, float]) -> float:
-        missing_prices = sorted(
-            code
-            for code, shares in self.shares.items()
-            if shares > 1e-12 and code not in prices
-        )
-        if missing_prices:
-            raise ValueError(
-                "prices do not cover held assets: " + ", ".join(missing_prices)
-            )
+        if missing := sorted(
+            c for c, s in self.shares.items() if s > 1e-12 and c not in prices
+        ):
+            raise ValueError("prices do not cover held assets: " + ", ".join(missing))
         return (
             sum(
-                shares * finite_number(prices[code], f"price {code}")
-                for code, shares in self.shares.items()
-                if shares > 1e-12
+                s * finite_number(prices[c], f"price {c}")
+                for c, s in self.shares.items()
+                if s > 1e-12
             )
             + self.cash
             + sum(self.receivables.values())
@@ -80,32 +73,29 @@ class AccountUnitLedger:
     def contribute(
         self, timestamp, amount: float, prices: Mapping[str, float]
     ) -> float:
-        contribution = non_negative_number(amount, "external contribution")
+        contrib = non_negative_number(amount, "external contribution")
         nav_before = self.unit_nav(prices)
-        if contribution > 0:
-            self.total_units += contribution / nav_before
-            self.cash += contribution
-            self.external_cash_flows.append((pd.Timestamp(timestamp), -contribution))
+        if contrib > 0:
+            self.total_units += contrib / nav_before
+            self.cash += contrib
+            self.external_cash_flows.append((pd.Timestamp(timestamp), -contrib))
         return nav_before
 
     def withdraw(self, timestamp, amount: float, prices: Mapping[str, float]) -> float:
-        withdrawal = non_negative_number(amount, "external withdrawal")
-        if withdrawal > self.cash + 1e-9:
+        w = non_negative_number(amount, "external withdrawal")
+        if w > self.cash + 1e-9:
             raise ValueError("external withdrawal exceeds available cash")
         nav_before = self.unit_nav(prices)
-        units_to_cancel = withdrawal / nav_before if nav_before > 0 else 0.0
-        if units_to_cancel > self.total_units + 1e-9:
+        units = w / nav_before if nav_before > 0 else 0.0
+        if units > self.total_units + 1e-9:
             raise ValueError("external withdrawal exceeds account units")
-        self.cash -= withdrawal
-        self.total_units -= units_to_cancel
-        self.external_cash_flows.append((pd.Timestamp(timestamp), withdrawal))
+        self.cash -= w
+        self.total_units -= units
+        self.external_cash_flows.append((pd.Timestamp(timestamp), w))
         return nav_before
 
     def accrue_distribution(
-        self,
-        action: CorporateAction,
-        *,
-        eligible_shares: float | None = None,
+        self, action: CorporateAction, *, eligible_shares: float | None = None
     ) -> float:
         if action.kind != "cash_distribution":
             raise ValueError("only cash distributions can create receivables")
@@ -125,7 +115,7 @@ class AccountUnitLedger:
         policy: DistributionPolicy,
         confirmation_price: float | None = None,
     ) -> float:
-        amount = self.receivables.get(canonical_hash(action), 0.0)
+        amount = self.receivables.pop(canonical_hash(action), 0.0)
         if policy == "cash":
             self.cash += amount
         elif policy == "reinvest":
@@ -137,7 +127,6 @@ class AccountUnitLedger:
             )
         else:
             raise ValueError("distribution policy must be cash or reinvest")
-        self.receivables.pop(canonical_hash(action), None)
         return amount
 
     def apply_split(self, action: CorporateAction) -> None:
@@ -169,55 +158,38 @@ class AccountUnitLedger:
 
     def pending_distribution_receivables(self) -> float:
         return float(
-            sum(
-                amount
-                for key, amount in self.receivables.items()
-                if key not in SALE_RECEIVABLE_KEYS
-            )
+            sum(v for k, v in self.receivables.items() if k not in SALE_RECEIVABLE_KEYS)
         )
 
     def apply_execution(self, execution, prices: Mapping[str, float]) -> None:
-        """Post validated trades once; receivables never become spendable cash."""
-        for code, item in execution.funds.items():
-            if item.executable_holding <= 1e-12:
+        targets = [(c, f.executable_holding) for c, f in execution.funds.items()]
+        if "RiskFree" in prices:
+            targets.append(("RiskFree", execution.risk_free_after))
+        for code, val in targets:
+            if val <= 1e-12:
                 self.shares[code] = 0.0
             else:
                 price = finite_number(prices[code], f"price {code}")
                 if price <= 0:
                     raise ValueError(f"price {code} must be positive")
-                self.shares[code] = item.executable_holding / price
-        if "RiskFree" in prices:
-            if execution.risk_free_after <= 1e-12:
-                self.shares["RiskFree"] = 0.0
-            else:
-                rf_price = finite_number(prices["RiskFree"], "price RiskFree")
-                if rf_price <= 0:
-                    raise ValueError("price RiskFree must be positive")
-                self.shares["RiskFree"] = execution.risk_free_after / rf_price
+                self.shares[code] = val / price
         self.cash = execution.cash_after
-        total_pending = max(0.0, float(execution.pending_sale_proceeds))
-        repair_pending = min(
-            total_pending,
+        total_p = max(0.0, float(execution.pending_sale_proceeds))
+        repair_p = min(
+            total_p,
             max(0.0, float(getattr(execution, "reserve_repair_pending_proceeds", 0.0))),
         )
-        reinvestable_pending = max(0.0, total_pending - repair_pending)
-        if reinvestable_pending > 1e-12:
-            self.receivables[SALE_PROCEEDS_RECEIVABLE_KEY] = reinvestable_pending
-        else:
-            self.receivables.pop(SALE_PROCEEDS_RECEIVABLE_KEY, None)
-        if repair_pending > 1e-12:
-            self.receivables[RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY] = repair_pending
-        else:
-            self.receivables.pop(RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY, None)
+        for key, amt in (
+            (SALE_PROCEEDS_RECEIVABLE_KEY, max(0.0, total_p - repair_p)),
+            (RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY, repair_p),
+        ):
+            if amt > 1e-12:
+                self.receivables[key] = amt
+            else:
+                self.receivables.pop(key, None)
 
     def process_actions(self, actions, start, end, prices, policy="cash") -> None:
-        """Process events between monthly trades using observed dealing prices.
-
-        Eligibility is recorded before a same-date month-end purchase. Events
-        before the opening snapshot belong to that snapshot, not this replay.
-        """
-        start_ts = pd.Timestamp(start)
-        end_ts = pd.Timestamp(end)
+        start_ts, end_ts = pd.Timestamp(start), pd.Timestamp(end)
         events = []
         for action in actions:
             key = canonical_hash(action)
@@ -226,60 +198,50 @@ class AccountUnitLedger:
                     raise ValueError("split ex_date is required")
                 events.append((action.ex_date, 1, key, action))
                 continue
-            record = action.record_date
-            settlement = (
+            rec = action.record_date
+            settle = (
                 action.payment_date
                 if policy == "cash"
-                else action.confirmation_date or action.payment_date
+                else (action.confirmation_date or action.payment_date)
             )
-            # Completed historical distributions whose ex-date and settlement
-            # are both on or before the opening snapshot already belong to that
-            # snapshot, even when historical record_date metadata is missing.
             if (
                 action.ex_date is not None
-                and settlement is not None
-                and max(action.ex_date, settlement) <= start_ts
-                and (record is None or record <= start_ts)
+                and settle is not None
+                and max(action.ex_date, settle) <= start_ts
+                and (rec is None or rec <= start_ts)
             ):
                 continue
-            # Post-window distributions whose record and ex-dates are both strictly
-            # after the replay end cannot affect eligibility, accrual, or settlement
-            # inside (start, end], even if payment_date is not yet published.
             if (
-                record is not None
+                rec is not None
                 and action.ex_date is not None
-                and min(record, action.ex_date) > end_ts
+                and min(rec, action.ex_date) > end_ts
                 and (action.payment_date is None or action.payment_date > end_ts)
-                and (settlement is None or settlement > end_ts)
+                and (settle is None or settle > end_ts)
             ):
                 continue
-            if record is None or action.ex_date is None or action.payment_date is None:
+            if rec is None or action.ex_date is None or action.payment_date is None:
                 raise ValueError("distribution record/ex/payment dates are required")
-            dates = (record, action.ex_date, settlement)
-            if max(dates) <= start_ts or min(dates) > end_ts:
+            if (
+                max(rec, action.ex_date, settle) <= start_ts
+                or min(rec, action.ex_date, settle) > end_ts
+            ):
                 continue
             if (
-                record > action.ex_date
+                rec > action.ex_date
                 or action.payment_date < action.ex_date
-                or settlement < action.ex_date
+                or settle < action.ex_date
             ):
                 raise ValueError("invalid distribution event order")
             events.extend(
                 [
-                    (record, 0, key, action),
+                    (rec, 0, key, action),
                     (action.ex_date, 2, key, action),
-                    (
-                        action.payment_date
-                        if policy == "cash"
-                        else action.confirmation_date or action.payment_date,
-                        3,
-                        key,
-                        action,
-                    ),
+                    (settle, 3, key, action),
                 ]
             )
-        for timestamp, kind, key, action in sorted(events, key=lambda event: event[:3]):
-            if not (pd.Timestamp(start) < timestamp <= pd.Timestamp(end)):
+
+        for ts, kind, key, action in sorted(events, key=lambda e: e[:3]):
+            if not (start_ts < ts <= end_ts):
                 continue
             if kind == 0:
                 self.distribution_entitlements[key] = self.shares.get(
@@ -296,16 +258,180 @@ class AccountUnitLedger:
                     action, eligible_shares=self.distribution_entitlements[key]
                 )
             elif key in self.receivables:
-                confirmation_price = None
+                conf_price = None
                 if policy == "reinvest":
                     if (
-                        timestamp not in prices.index
+                        ts not in prices.index
                         or action.asset_code not in prices.columns
                     ):
                         raise ValueError(
                             "exact reinvestment confirmation NAV is required"
                         )
-                    confirmation_price = float(prices.loc[timestamp, action.asset_code])
+                    conf_price = float(prices.loc[ts, action.asset_code])
                 self.settle_distribution(
-                    action, policy=policy, confirmation_price=confirmation_price
+                    action, policy=policy, confirmation_price=conf_price
                 )
+
+
+# --- Simulation cash carryover & settlement ---
+@dataclass(frozen=True)
+class SettledProceedsSummary:
+    settled_reserve_repair: float
+    settled_reinvestable: float
+    added_reusable_cash: float
+    reusable_cash_after: float
+
+
+def settle_opening_sale_proceeds(
+    ledger: AccountUnitLedger, *, reusable_cash: float, minimum_cash_reserve: float
+) -> SettledProceedsSummary:
+    settled_repair = float(
+        ledger.receivables.pop(RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY, 0.0)
+    )
+    settled_reinv = float(ledger.receivables.pop(SALE_PROCEEDS_RECEIVABLE_KEY, 0.0))
+    ledger.cash += settled_repair
+    shortfall_before = max(0.0, minimum_cash_reserve - ledger.cash)
+    ledger.cash += settled_reinv
+    added = max(0.0, settled_reinv - shortfall_before)
+    updated = min(
+        max(0.0, ledger.cash - minimum_cash_reserve), max(0.0, reusable_cash) + added
+    )
+    return SettledProceedsSummary(settled_repair, settled_reinv, added, updated)
+
+
+def update_reusable_cash_after_execution(
+    *,
+    reusable_cash_before: float,
+    cash_before_contribution: float,
+    monthly_investment: float,
+    minimum_cash_reserve: float,
+    execution,
+    ending_cash: float,
+) -> float:
+    new_auth = max(
+        0.0,
+        min(
+            monthly_investment,
+            cash_before_contribution + monthly_investment - minimum_cash_reserve,
+        ),
+    )
+    raw = (
+        max(0.0, reusable_cash_before)
+        + new_auth
+        + execution.reused_sale_proceeds
+        - execution.total_gross_buy
+        - execution.risk_free_gross_buy
+    )
+    return min(max(0.0, ending_cash - minimum_cash_reserve), max(0.0, raw))
+
+
+def groups_for(mapping):
+    grouped: dict[str, list[str]] = {}
+    for code, owner in (mapping or {}).items():
+        if owner:
+            grouped.setdefault(owner, []).append(code)
+    return tuple(
+        SubstitutionGroup(owner, owner, tuple(grouped[owner]))
+        for owner in sorted(grouped)
+    )
+
+
+class SimulationCash:
+    def __init__(
+        self, ledger: AccountUnitLedger, authorized: float, reserve: float, simulation
+    ):
+        self.settings = dict(simulation or {})
+        self.authorize = self.settings.pop("authorize_next", False)
+        self.reserve, self.cash, self.first, self.ledger = (
+            reserve,
+            authorized,
+            True,
+            ledger,
+        )
+        self.pending = self.settings.get("pending_sale_proceeds", 0.0)
+        self.carry = self.settings.pop("carry_cash", 0.0)
+        repair = self.settings.get("pending_reserve_proceeds", 0.0)
+        if self.pending:
+            ledger.receivables[SALE_PROCEEDS_RECEIVABLE_KEY] = self.pending - repair
+            ledger.receivables[RESERVE_REPAIR_PROCEEDS_RECEIVABLE_KEY] = repair
+            ledger.total_units += self.pending
+
+    def open(self) -> None:
+        if not self.first:
+            settled = settle_opening_sale_proceeds(
+                self.ledger, reusable_cash=self.cash, minimum_cash_reserve=self.reserve
+            )
+            self.cash = settled.reusable_cash_after
+            if not self.authorize:
+                self.cash = max(0.0, self.cash - settled.added_reusable_cash)
+                self.carry += settled.added_reusable_cash
+            self.carry = min(
+                self.carry, max(0.0, self.ledger.cash - self.reserve - self.cash)
+            )
+        self.first = False
+
+    def inputs(self) -> dict:
+        return dict(
+            self.settings, available_existing_cash=self.cash, carry_cash=self.carry
+        )
+
+    def close(self, execution) -> None:
+        self.cash = execution.allocation_diagnostics["account_unspent_budget"]
+        self.settings.pop("pending_sell_amounts", None)
+        if not self.settings.get("carry_confirmed"):
+            self.carry = 0.0
+        self.settings.pop("pending_sale_proceeds", None)
+        self.settings.pop("pending_reserve_proceeds", None)
+
+
+# --- Cash-flow performance (XIRR / TWR) ---
+def calculate_xirr(cash_flows: Iterable[tuple[object, float]]) -> float | None:
+    flows = [(pd.Timestamp(dt), float(amt)) for dt, amt in cash_flows]
+    if (
+        not flows
+        or not any(a < 0 for _, a in flows)
+        or not any(a > 0 for _, a in flows)
+    ):
+        return None
+    origin, latest = min(d for d, _ in flows), max(d for d, _ in flows)
+    if (latest - origin).days == 0:
+        return None
+
+    def npv(rate: float) -> float:
+        return sum(a / ((1.0 + rate) ** ((d - origin).days / 365.25)) for d, a in flows)
+
+    lo, hi = -0.999999, 10.0
+    lv, hv = npv(lo), npv(hi)
+    while lv * hv > 0 and hi < 1_000_000:
+        hi *= 10.0
+        hv = npv(hi)
+    if not np.isfinite(lv) or not np.isfinite(hv) or lv * hv > 0:
+        return None
+    for _ in range(160):
+        mid = (lo + hi) / 2.0
+        mv = npv(mid)
+        if abs(mv) < 1e-10:
+            return mid
+        if lv * mv <= 0:
+            hi, hv = mid, mv
+        else:
+            lo, lv = mid, mv
+    return (lo + hi) / 2.0
+
+
+def performance_summary(
+    unit_nav: pd.Series,
+    external_contributions: Iterable[tuple[object, float]],
+    final_value: float,
+) -> dict[str, float | None | str | int]:
+    series = unit_nav.astype(float).dropna()
+    flows = [(d, -abs(float(a))) for d, a in external_contributions]
+    if not series.empty:
+        flows.append((series.index[-1], float(final_value)))
+    return {
+        "fee_after_twr": float(series.iloc[-1] - 1.0) if not series.empty else 0.0,
+        "xirr": calculate_xirr(flows),
+        "return_frequency": "monthly",
+        "drawdown_metric": "monthly_max_drawdown",
+        "observations": int(len(series)),
+    }

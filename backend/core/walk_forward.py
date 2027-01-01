@@ -1,392 +1,312 @@
+"""Out-of-sample rolling executable walk-forward comparison and ablations."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
 
-from core.cash_carryover import SimulationCash, groups_for
-from core.rebalancing import completed_returns
-from core.classification import (
-    ASSET_CATEGORIES,
-    calculate_exposure_metrics,
-    normalize_asset_categories,
+from core.backtest import (
+    init_simulation,
+    ledger_wealth,
+    make_sim_ctx,
+    run_simulation_month,
 )
-from core.constants import (
+from core.domain import (
+    ASSET_CATEGORIES,
     DEFAULT_RISK_HORIZON_DAYS,
-    MIN_COVARIANCE_ABLATION_SEGMENT_MONTHS,
     MIN_CVAR_TAIL_OBSERVATIONS,
     MIN_SORTINO_DOWNSIDE_OBSERVATIONS,
     MIN_WALK_FORWARD_EVALUATION_MONTHS,
     MIN_WALK_FORWARD_TRAIN_MONTHS,
+    calculate_exposure_metrics,
+    normalize_asset_categories,
 )
-from core.decision import ExecutionContext, PortfolioState, StrategySpec, plan_month
-from core.ledger import AccountUnitLedger
-from core.execution_optimizer import (
-    build_execution_covariance,
-    strategic_fund_codes,
+from core.execution_optimizer import build_execution_covariance, strategic_fund_codes
+from core.frontier import (
+    WALK_FORWARD_METRIC_BASIS,
+    calculate_efficient_frontier,
+    compare_walk_forward_covariance,
 )
-from core.frontier import calculate_efficient_frontier
-from core.portfolio import decompose_selected_weights, validate_initial_holdings
+from core.ledger import AccountUnitLedger, SimulationCash
+from core.rebalancing import completed_returns
 from core.risk import (
-    calculate_cvar_loss,
-    calculate_drawdown_from_returns,
     cvar_tail_observation_count,
+    decompose_selected_weights,
+    summarize_monthly_returns,
+    validate_initial_holdings,
 )
 
-
-WALK_FORWARD_STRATEGIES = (
-    "equal_weight_dca",
-    "fixed_weight_dca",
-    "full_strategy",
-)
-
-
-def _summarize_ablation_slice(
-    returns: list[float],
-    weight_drifts: list[float],
-    risk_free_rate: float,
-    min_observations: int = MIN_COVARIANCE_ABLATION_SEGMENT_MONTHS,
-) -> dict:
-    series = pd.Series(returns, dtype=float)
-    if len(series) < min_observations:
-        return {
-            "status": "insufficient_data",
-            "observations": int(len(series)),
-            "minimum_observations": int(min_observations),
-        }
-    annualized_return = (
-        float((1 + series).prod() ** (12 / len(series)) - 1)
-        if (series > -1).all()
-        else -1.0
-    )
-    volatility = float(series.std(ddof=0) * np.sqrt(12))
-    average_drift = float(np.mean(weight_drifts)) if weight_drifts else 0.0
-    return {
-        "status": "ok",
-        "observations": int(len(series)),
-        "annualized_return": annualized_return,
-        "sharpe": (
-            (annualized_return - risk_free_rate) / volatility
-            if volatility > 1e-9
-            else 0.0
-        ),
-        "max_drawdown": float(calculate_drawdown_from_returns(series)),
-        "weight_stability": float(max(0.0, 1.0 - average_drift)),
-    }
-
-
-def _compare_complete_covariance_states(
-    fixed_state: "_StrategyState",
-    candidate_state: "_StrategyState",
-    risk_free_rate: float,
-) -> dict:
-    observations = min(len(fixed_state.returns), len(candidate_state.returns))
-    midpoint = observations // 2
-    slices = {
-        "full_sample": (0, observations),
-        "first_half": (0, midpoint),
-        "second_half": (midpoint, observations),
-    }
-    segments = {}
-    for name, (start, end) in slices.items():
-        fixed = _summarize_ablation_slice(
-            fixed_state.returns[start:end],
-            fixed_state.weight_drifts[start : max(start, end - 1)],
-            risk_free_rate,
-        )
-        candidate = _summarize_ablation_slice(
-            candidate_state.returns[start:end],
-            candidate_state.weight_drifts[start : max(start, end - 1)],
-            risk_free_rate,
-        )
-        segments[name] = {"fixed_20": fixed, "ledoit_wolf": candidate}
-
-    return {
-        "evaluation_scope": "complete_executable_strategy",
-        "default_method": "fixed_20",
-        "candidate_method": "ledoit_wolf",
-        "promotion_status": "descriptive_only",
-        "auto_switched": False,
-        "segments": segments,
-    }
+WALK_FORWARD_STRATEGIES = ("equal_weight_dca", "fixed_weight_dca", "full_strategy")
 
 
 @dataclass
-class _StrategyState:
+class _State:
     ledger: AccountUnitLedger
     initial_wealth: float
-    external_contributions: float = 0.0
-    returns: list[float] = field(default_factory=list)
-    unit_nav_history: dict = field(default_factory=dict)
-    wealth_history: dict = field(default_factory=dict)
-    audit: list[dict] = field(default_factory=list)
-    cash_exposures: list[float] = field(default_factory=list)
-    execution_deviations: list[float] = field(default_factory=list)
-    weight_drifts: list[float] = field(default_factory=list)
-    actual_weight_drifts: list[float] = field(default_factory=list)
-    frontier_change_transmissions: list[float] = field(default_factory=list)
-    category_exposures: list[dict[str, float]] = field(default_factory=list)
-    total_trade_value: float = 0.0
-    total_fee_cost: float = 0.0
-    total_unfilled_gap: float = 0.0
-    sell_count: int = 0
-    previous_weights: pd.Series | None = None
-    previous_actual_weights: pd.Series | None = None
-    purchase_lots: list[tuple[int, float]] = field(default_factory=list)
-    total_unspent_execution_budget: float = 0.0
-    total_substitute_purchases: float = 0.0
-    tracking_errors_before: list[float] = field(default_factory=list)
-    tracking_errors_after: list[float] = field(default_factory=list)
-    allocation_fallback_count: int = 0
     book: SimulationCash | None = None
-
-    @property
-    def shares(self):
-        return pd.Series(
-            {
-                code: amount
-                for code, amount in self.ledger.shares.items()
-                if code != "RiskFree"
-            },
-            dtype=float,
+    ext_contrib: float = 0.0
+    returns: list[float] = field(default_factory=list)
+    unit_nav_h: dict = field(default_factory=dict)
+    wealth_h: dict = field(default_factory=dict)
+    audit: list[dict] = field(default_factory=list)
+    cash_exp: list[float] = field(default_factory=list)
+    exec_dev: list[float] = field(default_factory=list)
+    w_drifts: list[float] = field(default_factory=list)
+    act_drifts: list[float] = field(default_factory=list)
+    transmissions: list[float] = field(default_factory=list)
+    cat_exp: list[dict[str, float]] = field(default_factory=list)
+    te_before: list[float] = field(default_factory=list)
+    te_after: list[float] = field(default_factory=list)
+    lots: list[tuple[int, float]] = field(default_factory=list)
+    totals: dict[str, float] = field(
+        default_factory=lambda: dict.fromkeys(
+            ("trade", "fee", "unfilled", "unspent", "sub", "sells", "fallbacks"), 0.0
         )
-
-    @property
-    def risk_free_shares(self):
-        return self.ledger.shares.get("RiskFree", 0.0)
-
-    @property
-    def cash(self):
-        return self.ledger.cash
-
-    @property
-    def units(self):
-        return self.ledger.total_units
-
-
-def _select_train_point(frontier: list[dict], risk_free_rate: float) -> dict:
-    """Use the same historical minimum-risk reference as candidate generation."""
-    return min(frontier, key=lambda point: float(point["risk"]))
-
-
-def _initialize_state(
-    df_nav: pd.DataFrame,
-    signal_position: int,
-    risky_codes: list[str],
-    initial_holdings: Mapping[str, float],
-    initial_cash: float,
-) -> _StrategyState:
-    signal_nav = df_nav.iloc[signal_position]
-    shares = pd.Series(0.0, index=risky_codes, dtype=float)
-    for code in risky_codes:
-        holding = float(initial_holdings.get(code, 0.0) or 0.0)
-        if holding > 0:
-            shares[code] = holding / float(signal_nav[code])
-    risk_free_holding = float(initial_holdings.get("RiskFree", 0.0) or 0.0)
-    risk_free_shares = (
-        risk_free_holding / float(signal_nav["RiskFree"])
-        if "RiskFree" in df_nav.columns and risk_free_holding > 0
-        else 0.0
     )
-    initial_wealth = float(
-        sum(float(value or 0.0) for value in initial_holdings.values())
-    ) + float(initial_cash or 0.0)
-    state = _StrategyState(
-        ledger=AccountUnitLedger.initialize(
-            {
-                **shares.to_dict(),
-                **(
-                    {"RiskFree": risk_free_shares}
-                    if "RiskFree" in df_nav.columns
-                    else {}
-                ),
-            },
-            float(initial_cash or 0.0),
-            signal_nav.to_dict(),
-        ),
-        initial_wealth=initial_wealth,
-    )
-    initial_invested = sum(
-        float(initial_holdings.get(code, 0.0) or 0.0)
-        for code in [*risky_codes, "RiskFree"]
-    )
-    if initial_invested > 0:
-        state.purchase_lots.append((0, initial_invested))
-    return state
+    prev_w: pd.Series | None = None
+    prev_act_w: pd.Series | None = None
 
 
-def _summarize_state(
-    state: _StrategyState, risk_free_rate: float, cvar_confidence: float
-) -> dict:
-    returns = pd.Series(state.returns, dtype=float)
-    observations = len(returns)
-    downside_observations = 0
-    cvar_tail_observations = 0
-    if observations:
-        annualized_return = (
-            float((1 + returns).prod() ** (12 / observations) - 1)
-            if (1 + returns).min() > 0
-            else -1.0
-        )
-        volatility = float(returns.std(ddof=0) * np.sqrt(12))
-        sharpe = (
-            float((annualized_return - risk_free_rate) / volatility)
-            if volatility > 1e-9
-            else 0.0
-        )
-        monthly_risk_free = (1 + risk_free_rate) ** (1 / 12) - 1
-        downside = np.minimum(returns - monthly_risk_free, 0.0)
-        downside_observations = int((returns < monthly_risk_free).sum())
-        downside_deviation = float(np.sqrt(np.mean(np.square(downside))) * np.sqrt(12))
-        sortino = (
-            float((annualized_return - risk_free_rate) / downside_deviation)
-            if downside_deviation > 1e-9
-            else None
-        )
-        worst_month = float(returns.min())
-        cvar_tail_observations = cvar_tail_observation_count(
-            observations, cvar_confidence
-        )
-        cvar_loss = float(calculate_cvar_loss(returns, cvar_confidence))
-        average_monthly_log_return = (
-            float(np.log1p(returns).mean()) if (returns > -1).all() else None
-        )
-        max_drawdown = float(calculate_drawdown_from_returns(returns))
-    else:
-        annualized_return = 0.0
-        volatility = 0.0
-        sharpe = 0.0
-        sortino = None
-        worst_month = 0.0
-        cvar_loss = 0.0
-        average_monthly_log_return = None
-        max_drawdown = 0.0
-    final_wealth = (
-        float(next(reversed(state.wealth_history.values())))
-        if state.wealth_history
-        else state.initial_wealth
-    )
-    average_wealth = (
-        float(np.mean(list(state.wealth_history.values())))
-        if state.wealth_history
-        else max(state.initial_wealth, 1.0)
-    )
-    average_category_exposures = {
-        category: float(
-            np.mean(
-                [exposures.get(category, 0.0) for exposures in state.category_exposures]
+def _mean0(xs) -> float:
+    return float(np.mean(xs)) if xs else 0.0
+
+
+def _summarize(st: _State, rf: float, cvar_conf: float) -> dict:
+    rets = pd.Series(st.returns, dtype=float)
+    obs = len(rets)
+    down_obs = tail_obs = 0
+    ann_ret = vol = sharpe = worst = cvar = max_dd = 0.0
+    sortino = avg_log = None
+    if obs:
+        base = summarize_monthly_returns(rets, cvar_confidence=cvar_conf)
+        ann_ret, vol, max_dd, cvar = (
+            float(base[k])
+            for k in (
+                "annualized_return",
+                "annualized_volatility",
+                "max_drawdown",
+                "cvar_loss",
             )
         )
-        for category in ASSET_CATEGORIES
-    }
-    target_change_months = len(state.weight_drifts)
-    transmitted_months = len(state.frontier_change_transmissions)
-    evidence_reasons = []
-    if observations < MIN_WALK_FORWARD_EVALUATION_MONTHS:
-        evidence_reasons.append("short_evaluation_window")
-    if cvar_tail_observations < MIN_CVAR_TAIL_OBSERVATIONS:
-        evidence_reasons.append("insufficient_cvar_tail")
-    if downside_observations < MIN_SORTINO_DOWNSIDE_OBSERVATIONS:
-        evidence_reasons.append("insufficient_sortino_downside_months")
+        sharpe = float((ann_ret - rf) / vol) if vol > 1e-9 else 0.0
+        m_rf = (1 + rf) ** (1 / 12) - 1
+        down_obs = int((rets < m_rf).sum())
+        down_dev = float(
+            np.sqrt(np.mean(np.square(np.minimum(rets - m_rf, 0.0)))) * np.sqrt(12)
+        )
+        sortino = float((ann_ret - rf) / down_dev) if down_dev > 1e-9 else None
+        worst, tail_obs = float(rets.min()), cvar_tail_observation_count(obs, cvar_conf)
+        avg_log = float(np.log1p(rets).mean()) if (rets > -1).all() else None
+
+    wealths = list(st.wealth_h.values())
+    final_w = float(wealths[-1]) if wealths else st.initial_wealth
+    avg_w = float(np.mean(wealths)) if wealths else max(st.initial_wealth, 1.0)
+    reasons = [
+        r
+        for cond, r in (
+            (obs < MIN_WALK_FORWARD_EVALUATION_MONTHS, "short_evaluation_window"),
+            (tail_obs < MIN_CVAR_TAIL_OBSERVATIONS, "insufficient_cvar_tail"),
+            (
+                down_obs < MIN_SORTINO_DOWNSIDE_OBSERVATIONS,
+                "insufficient_sortino_downside_months",
+            ),
+        )
+        if cond
+    ]
+    avg_drift, t = _mean0(st.w_drifts), st.totals
     return {
-        "observations": observations,
+        "observations": obs,
         "metric_basis": "unit_nav_after_external_cash_flows",
         "external_cash_flow_timing": "start_of_period_unit_issuance",
-        "annualized_return": annualized_return,
-        "average_monthly_log_return": average_monthly_log_return,
-        "annualized_volatility": volatility,
+        "annualized_return": ann_ret,
+        "average_monthly_log_return": avg_log,
+        "annualized_volatility": vol,
         "sharpe": sharpe,
         "sortino": sortino,
-        "sortino_downside_observations": downside_observations,
-        "sortino_confidence_status": (
-            "adequate"
-            if downside_observations >= MIN_SORTINO_DOWNSIDE_OBSERVATIONS
-            else "low"
-        ),
-        "worst_month": worst_month,
-        "cvar_loss": cvar_loss,
-        "cvar_confidence": cvar_confidence,
-        "cvar_tail_observations": cvar_tail_observations,
-        "cvar_confidence_status": (
-            "adequate"
-            if cvar_tail_observations >= MIN_CVAR_TAIL_OBSERVATIONS
-            else "low"
-        ),
+        "sortino_downside_observations": down_obs,
+        "sortino_confidence_status": "adequate"
+        if down_obs >= MIN_SORTINO_DOWNSIDE_OBSERVATIONS
+        else "low",
+        "worst_month": worst,
+        "cvar_loss": cvar,
+        "cvar_confidence": cvar_conf,
+        "cvar_tail_observations": tail_obs,
+        "cvar_confidence_status": "adequate"
+        if tail_obs >= MIN_CVAR_TAIL_OBSERVATIONS
+        else "low",
         "evidence_quality": {
-            "status": "low" if evidence_reasons else "adequate",
-            "evaluation_months": observations,
+            "status": "low" if reasons else "adequate",
+            "evaluation_months": obs,
             "minimum_evaluation_months": MIN_WALK_FORWARD_EVALUATION_MONTHS,
-            "reasons": evidence_reasons,
+            "reasons": reasons,
         },
-        "max_drawdown": max_drawdown,
-        "final_wealth": final_wealth,
-        "total_external_capital": state.initial_wealth + state.external_contributions,
-        "total_turnover": state.total_trade_value / max(average_wealth, 1.0),
-        "total_transaction_fees": state.total_fee_cost,
-        "average_cash_exposure": float(np.mean(state.cash_exposures))
-        if state.cash_exposures
-        else 0.0,
-        "max_cash_exposure": max(state.cash_exposures, default=0.0),
-        "total_unfilled_target_gap": state.total_unfilled_gap,
-        "average_execution_deviation": float(np.mean(state.execution_deviations))
-        if state.execution_deviations
-        else 0.0,
-        "max_execution_deviation": max(state.execution_deviations, default=0.0),
-        "average_weight_drift": float(np.mean(state.weight_drifts))
-        if state.weight_drifts
-        else 0.0,
-        "average_frontier_target_weight_change": (
-            float(np.mean(state.weight_drifts)) if state.weight_drifts else 0.0
-        ),
-        "average_actual_basket_weight_change": (
-            float(np.mean(state.actual_weight_drifts))
-            if state.actual_weight_drifts
-            else 0.0
-        ),
-        "average_frontier_change_transmission": (
-            float(np.mean(state.frontier_change_transmissions))
-            if state.frontier_change_transmissions
-            else 0.0
-        ),
-        "months_with_frontier_target_change": sum(
-            change > 1e-9 for change in state.weight_drifts
-        ),
-        "months_with_executed_frontier_change": sum(
-            change > 1e-9 for change in state.actual_weight_drifts
-        ),
-        "frontier_change_observations": target_change_months,
-        "frontier_transmission_observations": transmitted_months,
-        "average_asset_category_exposures": average_category_exposures,
-        "sell_count": state.sell_count,
-        "total_unspent_execution_budget": state.total_unspent_execution_budget,
-        "total_substitute_purchases": state.total_substitute_purchases,
-        "average_tracking_error_before": (
-            float(np.mean(state.tracking_errors_before))
-            if state.tracking_errors_before
-            else None
-        ),
-        "average_tracking_error_after": (
-            float(np.mean(state.tracking_errors_after))
-            if state.tracking_errors_after
-            else None
-        ),
-        "allocation_fallback_count": state.allocation_fallback_count,
+        "max_drawdown": max_dd,
+        "final_wealth": final_w,
+        "total_external_capital": st.initial_wealth + st.ext_contrib,
+        "total_turnover": t["trade"] / max(avg_w, 1.0),
+        "total_transaction_fees": t["fee"],
+        "average_cash_exposure": _mean0(st.cash_exp),
+        "max_cash_exposure": max(st.cash_exp, default=0.0),
+        "total_unfilled_target_gap": t["unfilled"],
+        "average_execution_deviation": _mean0(st.exec_dev),
+        "max_execution_deviation": max(st.exec_dev, default=0.0),
+        "average_weight_drift": avg_drift,
+        "average_frontier_target_weight_change": avg_drift,
+        "average_actual_basket_weight_change": _mean0(st.act_drifts),
+        "average_frontier_change_transmission": _mean0(st.transmissions),
+        "months_with_frontier_target_change": sum(c > 1e-9 for c in st.w_drifts),
+        "months_with_executed_frontier_change": sum(c > 1e-9 for c in st.act_drifts),
+        "frontier_change_observations": len(st.w_drifts),
+        "frontier_transmission_observations": len(st.transmissions),
+        "average_asset_category_exposures": {
+            cat: float(np.mean([e.get(cat, 0.0) for e in st.cat_exp]))
+            for cat in ASSET_CATEGORIES
+        },
+        "sell_count": int(t["sells"]),
+        "total_unspent_execution_budget": t["unspent"],
+        "total_substitute_purchases": t["sub"],
+        "average_tracking_error_before": float(np.mean(st.te_before))
+        if st.te_before
+        else None,
+        "average_tracking_error_after": float(np.mean(st.te_after))
+        if st.te_after
+        else None,
+        "allocation_fallback_count": int(t["fallbacks"]),
         "average_holding_period_months": (
-            sum(
-                (observations - month) * amount for month, amount in state.purchase_lots
-            )
-            / sum(amount for _, amount in state.purchase_lots)
-            if state.purchase_lots
+            sum((obs - m) * amt for m, amt in st.lots) / sum(amt for _, amt in st.lots)
+            if st.lots
             else None
         ),
-        "final_cash": float(state.cash),
-        "final_reusable_cash": float(state.book.cash),
-        "final_pending_sale_proceeds": float(state.ledger.pending_sale_proceeds()),
-        "final_total_receivables": float(state.ledger.total_receivables()),
-        "unit_nav_history": state.unit_nav_history,
-        "wealth_history": state.wealth_history,
-        "data_access_audit": state.audit,
+        "final_cash": float(st.ledger.cash),
+        "final_reusable_cash": float(st.book.cash),
+        "final_pending_sale_proceeds": float(st.ledger.pending_sale_proceeds()),
+        "final_total_receivables": float(st.ledger.total_receivables()),
+        "unit_nav_history": st.unit_nav_h,
+        "wealth_history": st.wealth_h,
+        "data_access_audit": st.audit,
     }
+
+
+def _record_step(
+    st: _State,
+    exe,
+    risky_w: pd.Series,
+    risky_codes: list[str],
+    total_w: float,
+    s_date,
+    r_date,
+    r_nav,
+    nav_before: float,
+    has_rf: bool,
+    norm_cats,
+    corp_actions,
+    action_nav,
+    dist_policy,
+):
+    diag, t = exe.allocation_diagnostics, st.totals
+    t["fee"] += exe.transaction_fees
+    t["unspent"] += float(diag.get("unspent_budget", 0.0) or 0.0)
+    t["sub"] += sum(float(v) for v in (diag.get("substitute_purchases") or {}).values())
+    for k, buf in (
+        ("tracking_error_before", st.te_before),
+        ("tracking_error_after", st.te_after),
+    ):
+        if diag.get(k) is not None:
+            buf.append(float(diag[k]))
+    t["fallbacks"] += int(bool(diag.get("fallback_used")))
+    bought = exe.total_gross_buy + exe.risk_free_gross_buy
+    if bought > 0:
+        st.lots.append((len(st.returns) + 1, bought))
+    t["trade"] += bought + exe.total_gross_sell
+    t["sells"] += sum(f.gross_sell > 1e-9 for f in exe.funds.values()) + int(
+        exe.risk_free_gross_sell > 1e-9
+    )
+    t["unfilled"] += max(
+        0.0,
+        sum(max(0.0, f.gap) * (1 + f.buy_fee_rate) for f in exe.funds.values())
+        - exe.total_gross_buy,
+    )
+
+    closing_w = (
+        sum(f.executable_holding for f in exe.funds.values())
+        + exe.risk_free_after
+        + exe.cash_after
+        + exe.pending_sale_proceeds
+    )
+    abs_diff = (
+        sum(abs(f.executable_holding - f.target_holding) for f in exe.funds.values())
+        + abs(exe.risk_free_after - exe.target_risk_free)
+        + abs(exe.cash_after - exe.target_cash)
+    )
+    st.exec_dev.append(float(abs_diff / (2 * max(total_w, closing_w, 1.0))))
+
+    def _norm(s: pd.Series) -> pd.Series:
+        tot = float(s.sum())
+        return s / tot if tot > 0 else s * 0.0
+
+    cur_w = _norm(risky_w.reindex(risky_codes).fillna(0.0))
+    act_w = _norm(
+        pd.Series(
+            {c: exe.funds[c].executable_holding for c in risky_codes}, dtype=float
+        )
+    )
+    f_chg = a_chg = 0.0
+    trans = None
+    if st.prev_w is not None:
+        td, ad = cur_w - st.prev_w, act_w - st.prev_act_w
+        f_chg, a_chg = float(td.abs().sum() / 2), float(ad.abs().sum() / 2)
+        st.w_drifts.append(f_chg)
+        st.act_drifts.append(a_chg)
+        if (t_move := float(td.abs().sum())) > 1e-9:
+            aligned = sum(
+                min(abs(float(ad[c])), abs(float(td[c])))
+                for c in risky_codes
+                if float(ad[c]) * float(td[c]) > 0
+            )
+            trans = float(np.clip(aligned / t_move, 0.0, 1.0))
+            st.transmissions.append(trans)
+    st.prev_w, st.prev_act_w = cur_w, act_w
+
+    st.ledger.process_actions(corp_actions, s_date, r_date, action_nav, dist_policy)
+    r_h, r_rf, r_wealth, r_unit_nav = ledger_wealth(st.ledger, r_nav, risky_codes)
+    st.returns.append(float(r_unit_nav / nav_before - 1.0))
+    d_key = r_date.strftime("%Y-%m")
+    st.unit_nav_h[d_key], st.wealth_h[d_key] = r_unit_nav, r_wealth
+    st.cash_exp.append(st.ledger.cash / r_wealth if r_wealth > 0 else 0.0)
+    st.cat_exp.append(
+        calculate_exposure_metrics(
+            {**r_h, **({"RiskFree": r_rf} if has_rf else {})},
+            total_wealth=r_wealth,
+            asset_categories=norm_cats,
+        )["category_exposures"]
+    )
+    st.audit.append(
+        {
+            "authorize_settled_next_period": st.book.authorize,
+            "carry_cash": st.book.carry,
+            "training_end": s_date.strftime("%Y-%m-%d"),
+            "execution_date": s_date.strftime("%Y-%m-%d"),
+            "realized_date": r_date.strftime("%Y-%m-%d"),
+            "target_fund_position": sum(f.target_holding for f in exe.funds.values())
+            / total_w
+            if total_w > 0
+            else 0.0,
+            "actual_fund_position": float(
+                sum(f.executable_holding for f in exe.funds.values()) / closing_w
+            )
+            if closing_w > 0
+            else 0.0,
+            "frontier_target_weight_change": f_chg,
+            "actual_basket_weight_change": a_chg,
+            "frontier_change_transmission": trans,
+            "frontier_target_weights": {c: float(cur_w[c]) for c in risky_codes},
+            "actual_basket_weights": {c: float(act_w[c]) for c in risky_codes},
+            "allocation_diagnostics": dict(diag),
+        }
+    )
 
 
 def evaluate_executable_walk_forward(
@@ -429,521 +349,229 @@ def evaluate_executable_walk_forward(
     redemption_limits=None,
     exit_fund_codes: Sequence[str] | None = None,
 ) -> dict:
-    """Evaluate executable strategies using only information available at each split."""
-    if monthly_investment < 0:
-        raise ValueError("monthly_investment must be non-negative")
-    if initial_cash < 0:
-        raise ValueError("initial_cash must be non-negative")
-    initial_holdings = validate_initial_holdings(
-        initial_holdings,
-        list(df_nav.columns),
-        universe_name="walk-forward universe",
+    if monthly_investment < 0 or initial_cash < 0:
+        raise ValueError("monthly_investment and initial_cash must be non-negative")
+    cols = list(df_nav.columns)
+    init_h = validate_initial_holdings(
+        initial_holdings, cols, universe_name="walk-forward universe"
     )
-    if len(df_nav) <= min_train_months:
+
+    def empty(status: str, **extra) -> dict:
         return {
-            "status": "insufficient_data",
+            "status": status,
             "minimum_training_months": min_train_months,
             "available_months": max(0, len(df_nav) - 1),
             "strategies": {},
+            **extra,
         }
-    buy_fees = buy_fees or {}
-    sell_fees = sell_fees or {}
-    risky_codes = [code for code in df_nav.columns if code != "RiskFree"]
+
+    if len(df_nav) <= min_train_months:
+        return empty("insufficient_data")
+    risky_codes = [c for c in cols if c != "RiskFree"]
     strategic_codes = strategic_fund_codes(risky_codes, substitute_for)
     if not risky_codes:
-        return {
-            "status": "not_applicable",
-            "minimum_training_months": min_train_months,
-            "available_months": len(df_nav) - 1,
-            "strategies": {},
-        }
-    normalized_exits = tuple(
-        dict.fromkeys(str(code) for code in (exit_fund_codes or ()))
-    )
-    exit_set = set(normalized_exits)
-    unknown_exits = sorted(exit_set - set(risky_codes))
-    if unknown_exits:
+        return empty("not_applicable")
+
+    norm_exits = tuple(dict.fromkeys(str(c) for c in (exit_fund_codes or ())))
+    exit_set = set(norm_exits)
+    if bad := sorted(exit_set - set(risky_codes)):
         raise ValueError(
             "exit_fund_codes contain assets outside the walk-forward universe: "
-            + ", ".join(unknown_exits)
+            + ", ".join(bad)
         )
-    normalized_asset_categories = normalize_asset_categories(
-        list(df_nav.columns), asset_categories
-    )
-    inert_exit_codes = {
-        code for code in exit_set if float(initial_holdings.get(code, 0.0)) <= 1e-12
-    }
-    required_price_cols = [
-        code for code in df_nav.columns if code not in inert_exit_codes
-    ]
-    account_nav = (
+    norm_cats = normalize_asset_categories(cols, asset_categories)
+    inert_exits = {c for c in exit_set if float(init_h.get(c, 0.0)) <= 1e-12}
+    acct_nav = (
         df_nav
         if execution_nav is None
-        else execution_nav.reindex(index=df_nav.index, columns=df_nav.columns)
+        else execution_nav.reindex(index=df_nav.index, columns=cols)
     )
-    required_nav = account_nav[required_price_cols]
-    if required_nav.isna().any().any() or (required_nav <= 0).any().any():
+    req_nav = acct_nav[[c for c in cols if c not in inert_exits]]
+    if (
+        req_nav.isna().any().any()
+        or (req_nav <= 0).any().any()
+        or any((acct_nav[c].dropna() <= 0).any() for c in inert_exits)
+    ):
         raise ValueError("execution prices must cover every replay date and asset")
-    for code in inert_exit_codes:
-        observed = account_nav[code].dropna()
-        if (observed <= 0).any():
-            raise ValueError("execution prices must cover every replay date and asset")
-    active_cov_codes = [code for code in risky_codes if code not in inert_exit_codes]
-    first_signal_position = min_train_months - 1
-    strategy_states = {
-        name: _initialize_state(
-            account_nav,
-            first_signal_position,
-            risky_codes,
-            initial_holdings,
-            initial_cash,
-        )
-        for name in WALK_FORWARD_STRATEGIES
-    }
-    states = dict(strategy_states)
-    if include_covariance_ablation:
-        states["full_strategy_ledoit_wolf"] = _initialize_state(
-            account_nav,
-            first_signal_position,
-            risky_codes,
-            initial_holdings,
-            initial_cash,
-        )
-    allocation_baseline_name = None
-    if execution_allocation_method == "constrained_tracking":
-        allocation_baseline_name = "full_strategy_proportional_gap"
-        states[allocation_baseline_name] = _initialize_state(
-            account_nav,
-            first_signal_position,
-            risky_codes,
-            initial_holdings,
-            initial_cash,
-        )
     if not strategic_codes:
         raise ValueError("at least one strategic fund is required")
-    active_strategic_codes = [code for code in strategic_codes if code not in exit_set]
-    if not active_strategic_codes:
-        return {
-            "status": "not_applicable",
-            "reason": "no_non_exited_strategic_funds",
-            "minimum_training_months": min_train_months,
-            "available_months": len(df_nav) - 1,
-            "strategies": {},
-        }
-    equal_weights = {
-        code: 1.0 / len(active_strategic_codes) for code in active_strategic_codes
-    }
-    fixed_weights = None
-    for state in states.values():
-        state.book = SimulationCash(
-            state.ledger, available_existing_cash, minimum_cash_reserve, simulation
+    active_strategic = [c for c in strategic_codes if c not in exit_set]
+    if not active_strategic:
+        return empty("not_applicable", reason="no_non_exited_strategic_funds")
+
+    has_rf, active_cov = (
+        "RiskFree" in cols,
+        [c for c in risky_codes if c not in inert_exits],
+    )
+    first_row = acct_nav.iloc[min_train_months - 1]
+    alloc_base = (
+        "full_strategy_proportional_gap"
+        if execution_allocation_method == "constrained_tracking"
+        else None
+    )
+    all_names = (
+        *WALK_FORWARD_STRATEGIES,
+        *(["full_strategy_ledoit_wolf"] if include_covariance_ablation else []),
+        *([alloc_base] if alloc_base else []),
+    )
+    invested0 = sum(
+        float(init_h.get(c, 0.0) or 0.0) for c in [*risky_codes, "RiskFree"]
+    )
+    wealth0 = float(sum(float(v or 0.0) for v in init_h.values())) + float(
+        initial_cash or 0.0
+    )
+    states = {}
+    for n in all_names:
+        ledger, book = init_simulation(
+            first_row,
+            risky_codes,
+            init_h,
+            initial_cash,
+            available_existing_cash,
+            minimum_cash_reserve,
+            simulation,
+            include_rf=has_rf,
         )
-        state.initial_wealth += state.book.pending
+        st = _State(ledger, wealth0 + book.pending, book=book)
+        if invested0 > 0:
+            st.lots.append((0, invested0))
+        states[n] = st
+
+    equal_w, fixed_w = (
+        dict.fromkeys(active_strategic, 1.0 / len(active_strategic)),
+        None,
+    )
     history = completed_returns(df_nav, df_nav.index[-1])
-    for realized_position in range(min_train_months, len(df_nav)):
-        signal_position = realized_position - 1
-        train_df = df_nav.iloc[: signal_position + 1]
-        signal_date = df_nav.index[signal_position]
-        realized_date = df_nav.index[realized_position]
-        frontier_columns = [
-            *active_strategic_codes,
-            *(["RiskFree"] if "RiskFree" in train_df.columns else []),
-        ]
-        frontier_train_df = train_df[frontier_columns]
-        if len(frontier_train_df) < 3:
-            # No covariance estimate: use an explicit equal-weight accounting baseline.
-            dynamic_weights = equal_weights
-        else:
-            frontier = calculate_efficient_frontier(frontier_train_df, dict(fund_fees))
-            if not frontier:
-                dynamic_weights = equal_weights
-            else:
-                dynamic_weights = _select_train_point(frontier, risk_free_rate)[
-                    "weights"
-                ]
-        candidate_weights = None
-        if include_covariance_ablation and len(frontier_train_df) >= 3:
-            candidate_frontier = calculate_efficient_frontier(
-                frontier_train_df,
-                dict(fund_fees),
-                covariance_method="ledoit_wolf",
-            )
-            if candidate_frontier:
-                candidate_weights = _select_train_point(
-                    candidate_frontier, risk_free_rate
-                )["weights"]
-        if fixed_weights is None:
-            fixed_weights = dict(dynamic_weights)
+    frontier_cols = [*active_strategic, *(["RiskFree"] if has_rf else [])]
+    action_nav = daily_nav if daily_nav is not None else acct_nav
+    base_ctx = make_sim_ctx(
+        rebalance_band=rebalance_band,
+        redemption_limits=redemption_limits,
+        buy_fees=buy_fees,
+        sell_fees=sell_fees,
+        investment_limits=fund_investment_limits,
+        minimum_cash_reserve=minimum_cash_reserve,
+        exit_fund_codes=norm_exits,
+        substitute_for=substitute_for,
+        planning_period_days=planning_period_days,
+        planned_purchase_days=planned_purchase_days,
+        min_purchase_amount=min_purchase_amount,
+        amount_step=amount_step,
+        group_rebalance_trim_mode=group_rebalance_trim_mode,
+    )
 
-        strategy_weights = {
-            "equal_weight_dca": equal_weights,
-            "fixed_weight_dca": fixed_weights,
-            "full_strategy": dynamic_weights,
-            **(
-                {"full_strategy_ledoit_wolf": candidate_weights}
-                if candidate_weights is not None
-                else {}
-            ),
-            **(
-                {allocation_baseline_name: dynamic_weights}
-                if allocation_baseline_name is not None
-                else {}
-            ),
-        }
-        monthly_execution_snapshots: dict[str, dict] = {}
+    for r_pos in range(min_train_months, len(df_nav)):
+        s_pos = r_pos - 1
+        train_df = df_nav.iloc[: s_pos + 1]
+        s_date, r_date, s_nav, r_nav = (
+            df_nav.index[s_pos],
+            df_nav.index[r_pos],
+            acct_nav.iloc[s_pos],
+            acct_nav.iloc[r_pos],
+        )
+        f_train = train_df[frontier_cols]
 
-        for strategy_name, weights in strategy_weights.items():
-            state = states[strategy_name]
-            state.book.open()
-            signal_nav = account_nav.iloc[signal_position]
-            realized_nav = account_nav.iloc[realized_position]
-            current_assets = pd.Series(
-                {
-                    code: (
-                        float(state.shares[code]) * float(signal_nav[code])
-                        if float(state.shares[code]) > 1e-12
-                        else 0.0
-                    )
-                    for code in risky_codes
-                },
-                dtype=float,
-            )
-            current_risk_free = (
-                state.risk_free_shares * float(signal_nav["RiskFree"])
-                if "RiskFree" in df_nav.columns
-                else 0.0
-            )
-            wealth_before_flow = float(
-                current_assets.sum()
-                + current_risk_free
-                + state.cash
-                + state.ledger.total_receivables()
-            )
-            unit_nav_before = (
-                wealth_before_flow / state.units if state.units > 0 else 1.0
-            )
-            cash_before_contribution = state.cash
-            if monthly_investment > 0:
-                state.ledger.contribute(
-                    signal_date, monthly_investment, signal_nav.to_dict()
+        def min_risk_w(method="fixed_20"):
+            if len(f_train) < 3:
+                return None
+            f = (
+                calculate_efficient_frontier(f_train, dict(fund_fees))
+                if method == "fixed_20"
+                else calculate_efficient_frontier(
+                    f_train, dict(fund_fees), covariance_method=method
                 )
-                state.external_contributions += monthly_investment
-            total_wealth = wealth_before_flow + monthly_investment
+            )
+            return min(f, key=lambda p: float(p["risk"]))["weights"] if f else None
 
-            selected = decompose_selected_weights(weights, list(df_nav.columns))
-            risky_weights = selected["risky_weights"]
-            execution = plan_month(
-                columns=list(df_nav.columns),
-                state=PortfolioState(
-                    holdings={
-                        **current_assets.to_dict(),
-                        "RiskFree": current_risk_free,
-                    },
-                    cash=cash_before_contribution,
-                ),
-                strategy=StrategySpec(strategy_name, weights),
-                context=ExecutionContext(
-                    monthly_budget=monthly_investment,
-                    rebalance_enabled=rebalance_enabled
-                    and strategy_name != "equal_weight_dca",
-                    rebalance_band=rebalance_band,
-                    group_rebalance_trim_mode=group_rebalance_trim_mode,
-                    redemption_limits=redemption_limits or {},
-                    **state.book.inputs(),
-                    buy_fees=buy_fees,
-                    sell_fees=sell_fees,
-                    investment_limits=fund_investment_limits or {},
-                    minimum_cash_reserve=minimum_cash_reserve,
-                    allow_sales=bool(normalized_exits),
-                    exit_fund_codes=normalized_exits,
-                    allocation_method="proportional_gap"
-                    if strategy_name == allocation_baseline_name
+        dyn_w = min_risk_w("fixed_20") or equal_w
+        cand_w = min_risk_w("ledoit_wolf") if include_covariance_ablation else None
+        fixed_w = fixed_w or dict(dyn_w)
+        strat_w = {
+            "equal_weight_dca": equal_w,
+            "fixed_weight_dca": fixed_w,
+            "full_strategy": dyn_w,
+            **({"full_strategy_ledoit_wolf": cand_w} if cand_w else {}),
+            **({alloc_base: dyn_w} if alloc_base else {}),
+        }
+        for name, weights in strat_w.items():
+            st = states[name]
+            st.book.open()
+            _, _, wealth_before, nav_before = ledger_wealth(
+                st.ledger, s_nav, risky_codes
+            )
+            st.ext_contrib += monthly_investment
+            risky_w = decompose_selected_weights(weights, cols)["risky_weights"]
+            exe, _, _ = run_simulation_month(
+                columns=cols,
+                ledger=st.ledger,
+                book=st.book,
+                nav_row=s_nav,
+                risky_codes=risky_codes,
+                policy_id=name,
+                weights=weights,
+                as_of=s_date,
+                contrib=monthly_investment,
+                monthly_returns=history,
+                ctx_kwargs={
+                    **base_ctx,
+                    "rebalance_enabled": rebalance_enabled
+                    and name != "equal_weight_dca",
+                    "allocation_method": "proportional_gap"
+                    if name == alloc_base
                     else execution_allocation_method,
-                    execution_covariance=build_execution_covariance(
+                    "execution_covariance": build_execution_covariance(
                         train_df,
-                        active_cov_codes,
+                        active_cov,
                         estimation_window=estimation_window,
                         covariance_method="ledoit_wolf"
-                        if strategy_name == "full_strategy_ledoit_wolf"
+                        if name == "full_strategy_ledoit_wolf"
                         else "fixed_20",
                     ),
-                    substitution_groups=groups_for(substitute_for),
-                    planning_period_days=planning_period_days,
-                    planned_purchase_days=planned_purchase_days,
-                    min_purchase_amount=min_purchase_amount,
-                    amount_step=amount_step,
-                ),
-                as_of=signal_date,
-                monthly_returns=history,
-                advisory=False,
-            )
-            target_risky_ratio = (
-                sum(item.target_holding for item in execution.funds.values())
-                / total_wealth
-                if total_wealth > 0
-                else 0.0
-            )
-            state.ledger.apply_execution(execution, signal_nav.to_dict())
-            state.book.close(execution)
-            state.total_fee_cost += execution.transaction_fees
-            allocation_diagnostics = execution.allocation_diagnostics
-            state.total_unspent_execution_budget += float(
-                allocation_diagnostics.get("unspent_budget", 0.0) or 0.0
-            )
-            state.total_substitute_purchases += sum(
-                float(value)
-                for value in (
-                    allocation_diagnostics.get("substitute_purchases", {}) or {}
-                ).values()
-            )
-            tracking_before = allocation_diagnostics.get("tracking_error_before")
-            tracking_after = allocation_diagnostics.get("tracking_error_after")
-            if tracking_before is not None:
-                state.tracking_errors_before.append(float(tracking_before))
-            if tracking_after is not None:
-                state.tracking_errors_after.append(float(tracking_after))
-            state.allocation_fallback_count += int(
-                bool(allocation_diagnostics.get("fallback_used"))
-            )
-            acquired_value = execution.total_gross_buy
-            risk_free_purchase = execution.risk_free_gross_buy
-            if acquired_value + risk_free_purchase > 0:
-                state.purchase_lots.append(
-                    (len(state.returns) + 1, acquired_value + risk_free_purchase)
-                )
-            period_trade = (
-                execution.total_gross_buy
-                + execution.risk_free_gross_buy
-                + execution.total_gross_sell
-            )
-            state.total_trade_value += period_trade
-            state.sell_count += sum(
-                1 for item in execution.funds.values() if item.gross_sell > 1e-9
-            ) + int(execution.risk_free_gross_sell > 1e-9)
-            gross_target_gaps = sum(
-                max(0.0, item.target_holding - item.current_holding)
-                * (1 + item.buy_fee_rate)
-                for item in execution.funds.values()
-            )
-            state.total_unfilled_gap += max(
-                0.0, gross_target_gaps - execution.total_gross_buy
-            )
-            closing_signal_wealth = (
-                sum(item.executable_holding for item in execution.funds.values())
-                + execution.risk_free_after
-                + execution.cash_after
-                + execution.pending_sale_proceeds
-            )
-            actual_values = pd.Series(
-                {
-                    **{
-                        code: item.executable_holding
-                        for code, item in execution.funds.items()
-                    },
-                    "RiskFree": execution.risk_free_after,
-                    "Cash": execution.cash_after,
                 },
-                dtype=float,
             )
-            target_values = pd.Series(
-                {
-                    **{
-                        code: item.target_holding
-                        for code, item in execution.funds.items()
-                    },
-                    "RiskFree": execution.target_risk_free,
-                    "Cash": execution.target_cash,
-                },
-                dtype=float,
-            )
-            denominator = max(total_wealth, closing_signal_wealth, 1.0)
-            state.execution_deviations.append(
-                float((actual_values - target_values).abs().sum() / (2 * denominator))
-            )
-            current_weight_vector = risky_weights.reindex(risky_codes).fillna(0.0)
-            current_weight_total = float(current_weight_vector.sum())
-            if current_weight_total > 0:
-                current_weight_vector = current_weight_vector / current_weight_total
-            actual_weight_vector = pd.Series(
-                {
-                    code: execution.funds[code].executable_holding
-                    for code in risky_codes
-                },
-                dtype=float,
-            )
-            actual_weight_total = float(actual_weight_vector.sum())
-            if actual_weight_total > 0:
-                actual_weight_vector = actual_weight_vector / actual_weight_total
-            else:
-                actual_weight_vector[:] = 0.0
-            frontier_target_change = 0.0
-            actual_basket_change = 0.0
-            frontier_change_transmission = None
-            if state.previous_weights is not None:
-                target_delta = current_weight_vector - state.previous_weights
-                actual_delta = actual_weight_vector - state.previous_actual_weights
-                frontier_target_change = float(target_delta.abs().sum() / 2)
-                actual_basket_change = float(actual_delta.abs().sum() / 2)
-                state.weight_drifts.append(frontier_target_change)
-                state.actual_weight_drifts.append(actual_basket_change)
-                target_move = float(target_delta.abs().sum())
-                if target_move > 1e-9:
-                    aligned_move = sum(
-                        min(
-                            abs(float(actual_delta[code])),
-                            abs(float(target_delta[code])),
-                        )
-                        for code in risky_codes
-                        if float(actual_delta[code]) * float(target_delta[code]) > 0
-                    )
-                    frontier_change_transmission = float(
-                        np.clip(aligned_move / target_move, 0.0, 1.0)
-                    )
-                    state.frontier_change_transmissions.append(
-                        frontier_change_transmission
-                    )
-            state.previous_weights = current_weight_vector
-            state.previous_actual_weights = actual_weight_vector
-
-            trade_signature = {
-                code: {
-                    "gross_buy": float(item.gross_buy),
-                    "gross_sell": float(item.gross_sell),
-                }
-                for code, item in execution.funds.items()
-            }
-            trade_signature["RiskFree"] = {
-                "gross_buy": float(execution.risk_free_gross_buy),
-                "gross_sell": float(execution.risk_free_gross_sell),
-            }
-            monthly_execution_snapshots[strategy_name] = trade_signature
-
-            state.ledger.process_actions(
+            _record_step(
+                st,
+                exe,
+                risky_w,
+                risky_codes,
+                wealth_before + monthly_investment,
+                s_date,
+                r_date,
+                r_nav,
+                nav_before,
+                has_rf,
+                norm_cats,
                 corporate_actions,
-                signal_date,
-                realized_date,
-                daily_nav if daily_nav is not None else account_nav,
+                action_nav,
                 account_distribution_policy,
-            )
-            realized_assets = pd.Series(
-                {
-                    code: (
-                        float(state.shares[code]) * float(realized_nav[code])
-                        if float(state.shares[code]) > 1e-12
-                        else 0.0
-                    )
-                    for code in risky_codes
-                },
-                dtype=float,
-            )
-            realized_risk_free = (
-                state.risk_free_shares * float(realized_nav["RiskFree"])
-                if "RiskFree" in df_nav.columns
-                else 0.0
-            )
-            realized_wealth = float(
-                realized_assets.sum()
-                + realized_risk_free
-                + state.cash
-                + sum(state.ledger.receivables.values())
-            )
-            realized_unit_nav = (
-                realized_wealth / state.units if state.units > 0 else 1.0
-            )
-            period_return = realized_unit_nav / unit_nav_before - 1.0
-            state.returns.append(float(period_return))
-            date_key = realized_date.strftime("%Y-%m")
-            state.unit_nav_history[date_key] = realized_unit_nav
-            state.wealth_history[date_key] = realized_wealth
-            state.cash_exposures.append(
-                state.cash / realized_wealth if realized_wealth > 0 else 0.0
-            )
-            realized_asset_values = {
-                **realized_assets.to_dict(),
-                **(
-                    {"RiskFree": realized_risk_free}
-                    if "RiskFree" in df_nav.columns
-                    else {}
-                ),
-            }
-            exposure_metrics = calculate_exposure_metrics(
-                realized_asset_values,
-                total_wealth=realized_wealth,
-                asset_categories=normalized_asset_categories,
-            )
-            state.category_exposures.append(exposure_metrics["category_exposures"])
-            state.audit.append(
-                {
-                    "authorize_settled_next_period": state.book.authorize,
-                    "carry_cash": state.book.carry,
-                    "training_end": signal_date.strftime("%Y-%m-%d"),
-                    "execution_date": signal_date.strftime("%Y-%m-%d"),
-                    "realized_date": realized_date.strftime("%Y-%m-%d"),
-                    "target_fund_position": target_risky_ratio,
-                    "actual_fund_position": (
-                        float(
-                            sum(
-                                item.executable_holding
-                                for item in execution.funds.values()
-                            )
-                            / closing_signal_wealth
-                        )
-                        if closing_signal_wealth > 0
-                        else 0.0
-                    ),
-                    "frontier_target_weight_change": frontier_target_change,
-                    "actual_basket_weight_change": actual_basket_change,
-                    "frontier_change_transmission": frontier_change_transmission,
-                    "frontier_target_weights": {
-                        code: float(current_weight_vector[code]) for code in risky_codes
-                    },
-                    "actual_basket_weights": {
-                        code: float(actual_weight_vector[code]) for code in risky_codes
-                    },
-                    "allocation_diagnostics": dict(execution.allocation_diagnostics),
-                }
             )
 
     strategies = {
-        name: _summarize_state(strategy_states[name], risk_free_rate, cvar_confidence)
-        for name in WALK_FORWARD_STRATEGIES
+        n: _summarize(states[n], risk_free_rate, cvar_confidence)
+        for n in WALK_FORWARD_STRATEGIES
     }
-    covariance_ablation = (
-        _compare_complete_covariance_states(
-            states["full_strategy"],
-            states["full_strategy_ledoit_wolf"],
-            risk_free_rate,
+    alloc_ablation = None
+    if alloc_base:
+        base_m, cand_m = (
+            _summarize(states[alloc_base], risk_free_rate, cvar_confidence),
+            strategies["full_strategy"],
         )
-        if include_covariance_ablation
-        else None
-    )
-    allocation_ablation = None
-    if allocation_baseline_name is not None:
-        baseline_metrics = _summarize_state(
-            states[allocation_baseline_name], risk_free_rate, cvar_confidence
+        ok = (
+            cand_m["average_execution_deviation"]
+            <= base_m["average_execution_deviation"] + 1e-9
+            and cand_m["max_drawdown"] <= base_m["max_drawdown"] + 0.01
+            and cand_m["total_transaction_fees"]
+            <= base_m["total_transaction_fees"] * 1.05 + 1e-9
         )
-        candidate_metrics = strategies["full_strategy"]
-        candidate_qualifies = (
-            candidate_metrics["average_execution_deviation"]
-            <= baseline_metrics["average_execution_deviation"] + 1e-9
-            and candidate_metrics["max_drawdown"]
-            <= baseline_metrics["max_drawdown"] + 0.01
-            and candidate_metrics["total_transaction_fees"]
-            <= baseline_metrics["total_transaction_fees"] * 1.05 + 1e-9
-        )
-        allocation_ablation = {
+        alloc_ablation = {
             "evaluation_scope": "complete_executable_strategy",
             "baseline_method": "proportional_gap",
             "candidate_method": "constrained_tracking",
             "auto_switched": False,
-            "promotion_status": (
-                "candidate" if candidate_qualifies else "retain_proportional"
-            ),
-            "selection_rule": (
-                "lower_execution_deviation_with_noninferior_drawdown_and_fees"
-            ),
-            "baseline": baseline_metrics,
-            "candidate": candidate_metrics,
+            "promotion_status": "candidate" if ok else "retain_proportional",
+            "selection_rule": "lower_execution_deviation_with_noninferior_drawdown_and_fees",
+            "baseline": base_m,
+            "candidate": cand_m,
         }
     return {
         "status": "ok",
@@ -952,15 +580,12 @@ def evaluate_executable_walk_forward(
         "selection_rule": "training_only_minimum_variance_reference",
         "limit_history_assumption": "fixed_user_scenario",
         "cash_flow_policy": "identical_initial_capital_and_monthly_contributions",
-        "metric_basis": {
-            "return_series": "unit_nav_after_external_cash_flows",
-            "external_cash_flow_timing": "start_of_period_unit_issuance",
-            "annualized_return": "geometric_from_monthly_unit_nav_returns",
-            "sharpe": "annualized_return_minus_risk_free_over_annualized_volatility",
-            "max_drawdown": "unit_nav_with_initial_nav_anchor",
-            "cvar_horizon": "monthly",
-        },
+        "metric_basis": WALK_FORWARD_METRIC_BASIS,
         "strategies": strategies,
-        "covariance_ablation": covariance_ablation,
-        "allocation_ablation": allocation_ablation,
+        "covariance_ablation": compare_walk_forward_covariance(
+            states["full_strategy"], states["full_strategy_ledoit_wolf"], risk_free_rate
+        )
+        if include_covariance_ablation
+        else None,
+        "allocation_ablation": alloc_ablation,
     }

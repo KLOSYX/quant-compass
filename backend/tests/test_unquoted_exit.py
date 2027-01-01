@@ -6,10 +6,10 @@ import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 
-from agent.asset_inspection import INSPECT_TOOL
+from agent.analysis_tools import INSPECT_TOOL
 from agent.workbench_context import WorkbenchContext
 from core import data
-from core.decision_replay import replay_decision
+from core.audit import replay_decision
 from core.domain import (
     NO_OBSERVATIONS_AT_CUTOFF,
     ReturnQuality,

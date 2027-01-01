@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api import routes
-from core.audit_store import AuditStore, AuditUnavailable, read_audit_decision
+from core.audit import AuditStore, AuditUnavailable, read_audit_decision
 from core.decision import (
     DecisionInput,
     ExecutionContext,
@@ -18,7 +18,7 @@ from core.decision import (
     StrategySpec,
     decide,
 )
-from core.decision_replay import ReplayError, apply_overrides, replay_decision
+from core.audit import ReplayError, apply_overrides, replay_decision
 from core.domain import (
     AssetPriceSeries,
     AssetTotalReturnSeries,
@@ -319,7 +319,7 @@ def test_snapshot_and_result_are_bound_to_the_same_decision(audited_input):
 
 
 def test_replay_and_simulation_apply_trim_policy(audited_input):
-    from agent.simulation import Overrides, WHAT_IF_PARAMETERS
+    from agent.analysis_tools import Overrides, WHAT_IF_PARAMETERS
     from pydantic import ValidationError
 
     path, key, base, _ = audited_input
@@ -344,7 +344,7 @@ def test_replay_and_simulation_apply_trim_policy(audited_input):
 
 
 def test_prior_engine_result_remains_readable_without_running_new_policy(audited_input):
-    from core.decision_replay import recorded_decision
+    from core.audit import recorded_decision
 
     path, key, _, _ = audited_input
     row = read_audit_decision(key, path=path)

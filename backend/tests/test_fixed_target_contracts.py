@@ -8,7 +8,7 @@ from main import app
 
 from core.backtest import backtest_dca, backtest_fixed_target, backtest_lump_sum
 from core.frontier import calculate_efficient_frontier
-from core.portfolio import decompose_selected_weights, get_frontier_weight_bounds
+from core.risk import decompose_selected_weights, get_frontier_weight_bounds
 
 client = TestClient(app)
 

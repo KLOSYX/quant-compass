@@ -10,9 +10,9 @@ from fastapi.testclient import TestClient
 
 from agent import service as services
 from agent.codex_client import CodexClient
-from agent.registry import WORKBENCH_TOOLS
+from agent.analysis_tools import WORKBENCH_TOOLS
 from agent.service import AgentService
-from agent.turn import BridgeError
+from agent.workbench_context import BridgeError
 from api import agent_routes
 from main import app
 from tests import agent_fixtures

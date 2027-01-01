@@ -1,12 +1,23 @@
-"""S1. Group drift is eligibility, not a sell order. Base purchases are immutable."""
+"""S1 v3.4 volatility-gated sales and descriptive rolling 12-month return-adjustment advisory."""
+
+from __future__ import annotations
 
 from dataclasses import replace
 from math import sqrt
+
 import numpy as np
 import pandas as pd
-from core.frontier import estimate_covariance
-from core.monthly_cash import floor_cash, money, net_sale
+
 from core.domain import asset_return_verified
+from core.execution import (
+    execute_monthly_plan,
+    floor_cash,
+    minimum_sale,
+    money,
+    net_buy,
+    net_sale,
+)
+from core.frontier import estimate_covariance
 
 EPS = 1e-12
 RF = "RiskFree"
@@ -26,8 +37,11 @@ def completed_returns(nav, as_of):
     monthly = monthly.loc[monthly.index < cutoff]
     if monthly.empty:
         return pd.DataFrame()
-    full = monthly.reindex(pd.period_range(monthly.index.min(), cutoff - 1, freq="M"))
-    return full.pct_change(fill_method=None).iloc[1:]
+    return (
+        monthly.reindex(pd.period_range(monthly.index.min(), cutoff - 1, freq="M"))
+        .pct_change(fill_method=None)
+        .iloc[1:]
+    )
 
 
 def snapshot_returns(snapshot, as_of):
@@ -53,12 +67,11 @@ def window(history, codes, ctx, as_of):
     )
     if RF in codes:
         h[RF] = (1 + (ctx.risk_free_rate or 0)) ** (1 / 12) - 1
-    matrix = h.reindex(index=dates, columns=codes)
-    # Never compress gaps into apparent adjacent monthly returns.
+    mat = h.reindex(index=dates, columns=codes)
     bad = np.flatnonzero(
-        ~np.isfinite(matrix.values).all(axis=1) | (matrix.values < -1).any(axis=1)
+        ~np.isfinite(mat.values).all(axis=1) | (mat.values < -1).any(axis=1)
     )
-    return matrix.iloc[bad[-1] + 1 :] if len(bad) else matrix
+    return mat.iloc[bad[-1] + 1 :] if len(bad) else mat
 
 
 def volatility(x, cov):
@@ -66,10 +79,10 @@ def volatility(x, cov):
 
 
 def capacities(values, targets, owners, bought, ctx, k):
-    groups = {}
+    groups: dict[str, float] = {}
     for code, v in values.items():
-        group = owners.get(code, code)
-        groups[group] = groups.get(group, 0) + v
+        g = owners.get(code, code)
+        groups[g] = groups.get(g, 0.0) + v
     band = k * ctx.rebalance_band
     trim = band / 2 if ctx.rebalance_trim_mode == "to_band" else 0.0
     return {
@@ -80,34 +93,36 @@ def capacities(values, targets, owners, bought, ctx, k):
 
 
 def choose_sales(codes, assets, cov, k, target_vol, owners, limits, ctx):
-    remaining = dict(limits)
-    x = assets.copy() / k
-    orders = {}
+    remaining, x, orders = dict(limits), assets.copy() / k, {}
     while (before := volatility(x, cov)) > target_vol + EPS:
         choices = []
         for i, code in enumerate(codes):
             owner = owners.get(code, code)
             if code in orders or cov[i, i] <= 0:
                 continue
-            cap = min(
-                remaining.get(owner, 0),
-                assets[i],
-                ctx.redemption_limits.get(code, assets[i]),
+            cents = int(
+                round(
+                    floor_cash(
+                        min(
+                            remaining.get(owner, 0),
+                            assets[i],
+                            ctx.redemption_limits.get(code, assets[i]),
+                        )
+                    )
+                    * 100
+                )
             )
-            cents = int(round(floor_cash(cap) * 100))
             if cents <= 0:
                 continue
-            # q(t) = x'Cx - 2t(Cx)i + t²Cii, t in fractions of K.
-            a = cov[i, i]
-            b = float(cov[i] @ x)
+            a, b = cov[i, i], float(cov[i] @ x)
             if b <= 0:
                 continue
-            points = {0, cents}
+            pts = {0, cents}
             disc = b * b - a * (before**2 - target_vol**2)
             for t in (b / a, (b - sqrt(max(0.0, disc))) / a):
                 j = int(t * k * 100)
-                points.update((j, j + 1))
-            for j in points:
+                pts.update((j, j + 1))
+            for j in pts:
                 if not 0 < j <= cents:
                     continue
                 s = j / 100
@@ -131,7 +146,6 @@ def choose_sales(codes, assets, cov, k, target_vol, owners, limits, ctx):
         remaining[owner] = money(remaining[owner] - s)
         orders[code] = s
         x[i] -= s / k
-    # Re-evaluate after each deletion, never delete a whole batch in parallel.
     changed = True
     while changed:
         changed = False
@@ -180,83 +194,7 @@ def gate(plan, ctx, k):
         return "cash_repair_or_exit_first"
     if not ctx.carry_confirmed:
         return "carry_unconfirmed"
-    if not k:
-        return "no_allocatable_capital"
-    return None
-
-
-def review_month(plan, ctx, history, kwargs, capital, *, advisory=True):
-    k = capital.base
-    hold = gate(plan, ctx, k)
-    risk = {
-        "band": ctx.rebalance_band,
-        "trim_mode": ctx.rebalance_trim_mode,
-        "triggered_exposures": [],
-        "conditional_buys_after_settlement": {},
-    }
-    info = {"status": hold or "insufficient_history"}
-    if not hold:
-        try:
-            plan, hold, info = review_exposure(
-                plan, ctx, history, kwargs, k, risk, advisory
-            )
-        except (RuntimeError, ArithmeticError, ValueError, np.linalg.LinAlgError):
-            hold = "solver_fallback"
-            info = {"status": hold}
-    risk["status"] = hold
-    risk["policy_decision"] = (
-        "rebalance_planned"
-        if hold == "rebalance_planned"
-        else "deferred_by_priority"
-        if hold
-        in (
-            "awaiting_existing_orders",
-            "cash_repair_or_exit_first",
-            "no_allocatable_capital",
-            "carry_unconfirmed",
-        )
-        else "policy_hold"
-    )
-    decisions = []
-    for code, f in plan.funds.items():
-        if f.gross_sell:
-            decisions.append(
-                sale_row(
-                    code,
-                    f.gross_sell,
-                    f.net_sell_proceeds,
-                    {
-                        "EXIT": "exit",
-                        "REBALANCE": "risk",
-                        "RESERVE_REPAIR": "reserve_repair",
-                    }[f.allocation_state],
-                )
-            )
-    if plan.risk_free_gross_sell:
-        s = plan.risk_free_gross_sell
-        decisions.append(
-            sale_row(RF, s, net_sale(s, ctx.sell_fees.get(RF, 0)), "reserve_repair")
-        )
-    return plan, dict(
-        policy_version=POLICY_VERSION,
-        rebalancing=risk,
-        risk_sale_analysis=risk,
-        return_adjustment_advisory=info,
-        sale_decisions=decisions,
-        investment_capital=k,
-        carry_confirmed=ctx.carry_confirmed,
-        carry_warning=None if ctx.carry_confirmed else "carry_unconfirmed",
-        carry_cash=capital.carry,
-        authorized_budget=capital.budget,
-        pending_investment_proceeds=money(
-            capital.pending
-            + plan.pending_sale_proceeds
-            - plan.reserve_repair_pending_proceeds
-        ),
-        pending_reserve_proceeds=money(
-            capital.repair + plan.reserve_repair_pending_proceeds
-        ),
-    )
+    return None if k else "no_allocatable_capital"
 
 
 def sale_row(code, s, net, reason):
@@ -265,21 +203,144 @@ def sale_row(code, s, net, reason):
     )
 
 
-def review_exposure(plan, ctx, history, kwargs, k, risk, advisory):
-    from core.return_advisory import evaluate_adjustment
+def gain_stats(d):
+    mean = float(np.mean(d))
+    v = d - mean
+    omega = float(v @ v) + sum(
+        2 * (1 - lag / 12) * float(v[lag:] @ v[:-lag]) for lag in range(1, 12)
+    )
+    return mean, mean - 1.96 * np.sqrt(max(0.0, omega)) / len(v)
 
+
+def receiving_inputs(plan, kwargs, excluded):
+    limits = {}
+    for c, f in {**plan.funds, RF: None}.items():
+        if kwargs["substitute_for"].get(c, c) in excluded:
+            limits[c] = {"monthly_limit": 0.0}
+        elif (cfg := kwargs["investment_limits"].get(c)) is not None:
+            row = cfg.model_dump() if hasattr(cfg, "model_dump") else dict(cfg)
+            row["prior_gross_buy"] = row.get("prior_gross_buy", 0) + (
+                f.gross_buy if f else plan.risk_free_gross_buy
+            )
+            limits[c] = row
+    return dict(
+        kwargs,
+        current_holdings={c: f.executable_holding for c, f in plan.funds.items()},
+        current_risk_free=plan.risk_free_after,
+        current_cash=0.0,
+        minimum_cash_reserve=0.0,
+        target_cash=0.0,
+        available_existing_cash=0.0,
+        investment_limits=limits,
+        repair_cash_reserve=False,
+        allocation_method="proportional_gap",
+        execution_covariance=None,
+    )
+
+
+def baskets(code, upper, fee, base):
+    seen = set()
+    for step in range(100, 0, -1):
+        gross = floor_cash(upper * step / 100 + 1e-9)
+        if not (budget := net_sale(gross, fee)):
+            continue
+        trial = execute_monthly_plan(**dict(base, monthly_budget=budget))
+        buys = {c: f.gross_buy for c, f in trial.funds.items() if f.gross_buy}
+        if trial.risk_free_gross_buy:
+            buys[RF] = trial.risk_free_gross_buy
+        key = tuple(sorted(buys.items()))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        total = money(sum(buys.values()))
+        if total <= budget:
+            sale = minimum_sale(total, gross, fee)
+            if sale <= upper and net_sale(sale, fee) >= total:
+                yield sale, buys, total
+
+
+def evaluate_adjustment(plan, ctx, kwargs, k, h, cov, assets, target, caps, sold):
+    if RF in h and ctx.risk_free_rate is None:
+        return {"status": "missing_rate"}
+    codes = list(h)
+    current = assets / k
+    means = h.mean().values * 12
+    goal, actual = float(target @ means), float(current @ means)
+    config = float(current.sum() * goal - actual)
+    result = dict(
+        status="no_evidence",
+        historical_gap=goal - actual,
+        configuration_gap=config,
+        target_annual_mean=goal,
+        projected_annual_mean=actual,
+        cash_gap=(k - sum(assets) - plan.pending_sale_proceeds - plan.transaction_fees)
+        * goal
+        / k,
+        pending_gap=plan.pending_sale_proceeds * goal / k,
+        fee_gap=plan.transaction_fees * goal / k,
+    )
+    if len(h) < 35:
+        return dict(result, status="insufficient_history")
+    if config <= EPS or not caps:
+        return result
+    limit = max(volatility(current, cov), volatility(target, cov)) + EPS
+    windows = np.lib.stride_tricks.sliding_window_view(1 + h.values, 12, axis=0)
+    full, delayed = windows.prod(axis=2), windows[:, :, 1:].prod(axis=2)
+    owners, best = kwargs["substitute_for"], None
+    for i, c in enumerate(codes):
+        group = owners.get(c, c)
+        if group not in caps:
+            continue
+        upper = floor_cash(
+            min(caps[group], assets[i], ctx.redemption_limits.get(c, assets[i]))
+        )
+        fee = ctx.sell_fees.get(c, 0.0)
+        base = receiving_inputs(plan, kwargs, sold | {group})
+        for s, buys, b in baskets(c, upper, fee, base):
+            if not set(buys).issubset(codes):
+                continue
+            pending = current.copy()
+            pending[i] -= s / k
+            added = np.array(
+                [net_buy(buys.get(j, 0.0), ctx.buy_fees.get(j, 0.0)) for j in codes]
+            )
+            v1, v2 = volatility(pending, cov), volatility(pending + added / k, cov)
+            if max(v1, v2) > limit:
+                continue
+            diffs = delayed @ added - s * full[:, i] + (net_sale(s, fee) - b)
+            mean, lower = gain_stats(diffs)
+            rank = (-lower, -mean, s + b, c)
+            if lower <= 0 or (best is not None and rank >= best):
+                continue
+            best = rank
+            result.update(
+                status="research_only",
+                code=c,
+                gross_sell=s,
+                simulated_buys=buys,
+                simulated_fees=money(s - net_sale(s, fee) + b - sum(added)),
+                mean_gain=money(mean),
+                lower_bound=money(lower),
+                windows=len(diffs),
+                pending_volatility=v1,
+                reallocated_volatility=v2,
+            )
+    return result
+
+
+def review_exposure(plan, ctx, history, kwargs, k, risk, advisory):
     values = {c: f.executable_holding for c, f in plan.funds.items()}
     targets = {c: f.target_holding for c, f in plan.funds.items()}
     values[RF], targets[RF] = plan.risk_free_after, plan.target_risk_free
     owners = kwargs["substitute_for"]
-    bought = {owners.get(c, c) for c, f in plan.funds.items() if f.gross_buy}
-    if plan.risk_free_gross_buy:
-        bought.add(RF)
+    bought = {owners.get(c, c) for c, f in plan.funds.items() if f.gross_buy} | (
+        {RF} if plan.risk_free_gross_buy else set()
+    )
     caps = capacities(values, targets, owners, bought, ctx, k)
-    groups = {}
+    groups: dict[str, float] = {}
     for c, v in values.items():
         g = owners.get(c, c)
-        groups[g] = groups.get(g, 0) + v
+        groups[g] = groups.get(g, 0.0) + v
     risk.update(
         triggered_exposures=list(caps),
         max_deviation_after_new_money=max(
@@ -298,8 +359,7 @@ def review_exposure(plan, ctx, history, kwargs, k, risk, advisory):
     cov = estimate_covariance(h)[0].values * 12
     assets = np.array([values[c] for c in codes], dtype=float)
     target = np.array([targets[c] / k for c in codes])
-    threshold = volatility(target, cov)
-    before = volatility(assets / k, cov)
+    threshold, before = volatility(target, cov), volatility(assets / k, cov)
     orders = choose_sales(codes, assets, cov, k, threshold, owners, caps, ctx)
     if orders:
         plan = post_sales(plan, orders, ctx)
@@ -335,3 +395,71 @@ def review_exposure(plan, ctx, history, kwargs, k, risk, advisory):
         except (RuntimeError, ArithmeticError, ValueError, np.linalg.LinAlgError):
             info = {"status": "solver_fallback"}
     return plan, status, info
+
+
+def review_month(plan, ctx, history, kwargs, capital, *, advisory=True):
+    k = capital.base
+    hold = gate(plan, ctx, k)
+    risk = {
+        "band": ctx.rebalance_band,
+        "trim_mode": ctx.rebalance_trim_mode,
+        "triggered_exposures": [],
+        "conditional_buys_after_settlement": {},
+    }
+    info = {"status": hold or "insufficient_history"}
+    if not hold:
+        try:
+            plan, hold, info = review_exposure(
+                plan, ctx, history, kwargs, k, risk, advisory
+            )
+        except (RuntimeError, ArithmeticError, ValueError, np.linalg.LinAlgError):
+            hold, info = "solver_fallback", {"status": "solver_fallback"}
+    risk["status"] = hold
+    risk["policy_decision"] = (
+        "rebalance_planned"
+        if hold == "rebalance_planned"
+        else "deferred_by_priority"
+        if hold
+        in (
+            "awaiting_existing_orders",
+            "cash_repair_or_exit_first",
+            "no_allocatable_capital",
+            "carry_unconfirmed",
+        )
+        else "policy_hold"
+    )
+    reason_map = {
+        "EXIT": "exit",
+        "REBALANCE": "risk",
+        "RESERVE_REPAIR": "reserve_repair",
+    }
+    decisions = [
+        sale_row(c, f.gross_sell, f.net_sell_proceeds, reason_map[f.allocation_state])
+        for c, f in plan.funds.items()
+        if f.gross_sell
+    ]
+    if plan.risk_free_gross_sell:
+        s = plan.risk_free_gross_sell
+        decisions.append(
+            sale_row(RF, s, net_sale(s, ctx.sell_fees.get(RF, 0)), "reserve_repair")
+        )
+    return plan, dict(
+        policy_version=POLICY_VERSION,
+        rebalancing=risk,
+        risk_sale_analysis=risk,
+        return_adjustment_advisory=info,
+        sale_decisions=decisions,
+        investment_capital=k,
+        carry_confirmed=ctx.carry_confirmed,
+        carry_warning=None if ctx.carry_confirmed else "carry_unconfirmed",
+        carry_cash=capital.carry,
+        authorized_budget=capital.budget,
+        pending_investment_proceeds=money(
+            capital.pending
+            + plan.pending_sale_proceeds
+            - plan.reserve_repair_pending_proceeds
+        ),
+        pending_reserve_proceeds=money(
+            capital.repair + plan.reserve_repair_pending_proceeds
+        ),
+    )

@@ -9,7 +9,6 @@ const labels = {
     copyFailed: ['请手动复制', 'Copy manually'], editRetry: ['编辑后重试', 'Edit and retry'],
     lastTokens: ['最近一次模型请求', 'Last model request'], startingCodex: ['正在连接 Codex…', 'Connecting to Codex…'],
     workingCodex: ['正在处理…', 'Working…'], codexWelcome: ['想了解哪一部分？', 'What would you like to explore?'],
-    codexSetupHint: ['在本机登录后，就可以用当前页面的数据提问。', 'Sign in locally to ask about this page.'],
     consentShort: ['本标签页已授权', 'Allowed in this tab'], readOnlyHint: ['仅查询和试算，不能交易或修改目标。', 'Queries and simulations only. No trades or target changes.'],
 
     chatTab: ['对话', 'Chat'], settingsTab: ['设置', 'Settings'], openSettings: ['连接 Codex', 'Connect Codex'],
@@ -30,8 +29,6 @@ const labels = {
     installHint: ['未找到 Codex CLI。请在运行工作台的电脑上安装后重试。', 'Codex CLI was not found. Install it on the workbench computer and retry.'],
     installCodex: ['查看安装说明', 'Installation guide'],
     sendHint: ['Enter 发送 · Shift+Enter 换行', 'Enter to send · Shift+Enter for newline'],
-    clearSelection: ['新建', 'New'],
-    googleUnconfirmed: ['恢复原轮以核实本地状态。', 'Recover this turn to check its local status.'],
     retryDelete: ['本地会话清理尚未完成，请再次点击清空对话。', 'Session cleanup did not finish. Choose Clear conversation again.'],
     PROVIDER_MISMATCH: ['此会话绑定到另一家提供商。请切回原提供商。', 'This session belongs to the other provider. Select its original provider.'],
     ORIGIN_FORBIDDEN: ['请从本机工作台重新打开助手。', 'Reopen the assistant from the local workbench.'],

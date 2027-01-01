@@ -15,14 +15,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "axios": "^1.22.0",
-    "bootstrap": "^5.3.9",
     "echarts": "^6.1.0",
     "echarts-for-react": "^3.1.0",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "web-vitals": "^6.2.3"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",

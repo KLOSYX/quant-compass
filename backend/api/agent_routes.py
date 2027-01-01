@@ -1,35 +1,108 @@
-"""Local-only Agent endpoints with bounded request parsing and SSE v1."""
+"""Local-only Agent HTTP models, bounded JSON route guard, and SSE v1 endpoints."""
 
-import json
 from contextlib import asynccontextmanager
-from typing import Annotated
-from urllib.parse import urlparse
+from typing import Annotated, Literal
 from uuid import UUID
+
 from fastapi import APIRouter, Body, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
-from agent.codex_client import status as codex_status
-from agent.model_catalog import ModelCatalog
-from agent.service import AgentService, event_stream
-from agent.turn import BridgeError
-from api.agent_models import (
-    AgentError,
-    AgentStatus,
-    LoginRequest,
-    LoginStatus,
-    CancelRequest,
-    CancelStatus,
-    DeleteStatus,
-    RecoverMessage,
-    SendMessage,
-)
+from pydantic import BeforeValidator, Field, field_validator
 
-LOCAL_ORIGINS = [
-    f"http://{host}:{port}"
-    for host in ("localhost", "127.0.0.1")
-    for port in (3000, 8666)
-]
+from agent.codex_client import ModelCatalog, status as codex_status
+from agent.service import AgentService, event_stream
+from agent.workbench_context import BridgeError, StrictModel, WorkbenchContext
+from api.guards import LOCAL_ORIGINS, allowed_origin, read_bounded_json
+
+
+def _uuid(value):
+    if isinstance(value, UUID):
+        return value
+    if type(value) is not str:
+        raise ValueError("Expected a UUID")
+    return UUID(value)
+
+
+LocalID = Annotated[UUID, BeforeValidator(_uuid)]
+
+
+class SendMessage(StrictModel):
+    mode: Literal["send"]
+    provider: Literal["codex"]
+    session_id: LocalID | None
+    message: Annotated[str, Field(min_length=1, max_length=4000)]
+    request_id: LocalID
+    workbench_context: WorkbenchContext
+    cloud_consent: bool
+    model: str | None = Field(default=None, min_length=1, max_length=160)
+    effort: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def trim_message(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class RecoverMessage(StrictModel):
+    mode: Literal["recover"]
+    session_id: LocalID
+    request_id: LocalID
+
+
+class CancelRequest(StrictModel):
+    request_id: LocalID
+
+
+class LoginRequest(StrictModel):
+    pass
+
+
+class LoginStatus(StrictModel):
+    id: LocalID
+    state: Literal["waiting", "completed", "failed", "expired", "cancelled"]
+    auth_url: str | None
+
+
+class CodexModel(StrictModel):
+    model: str
+    label: str
+    efforts: list[str]
+    default_effort: str | None
+    is_default: bool
+
+
+class AgentStatus(StrictModel):
+    models: list[CodexModel] = Field(default_factory=list)
+    pending_login: LocalID | None = None
+    provider: Literal["codex"] = "codex"
+    enabled: bool
+    configured: bool
+    retention: Literal["local_session"] = "local_session"
+
+
+class CancelStatus(StrictModel):
+    session_id: LocalID
+    request_id: LocalID
+    status: Literal["cancelled", "completed", "failed", "cancelling"]
+
+
+class DeleteStatus(StrictModel):
+    session_id: LocalID
+    deleted: Literal[True]
+
+
+class ErrorDetail(StrictModel):
+    code: str
+    message: str
+    retryable: bool
+
+
+class AgentError(StrictModel):
+    error: ErrorDetail
+    session_id: LocalID | None = None
+
+
 COOKIE = "quant_compass_agent_owner"
 BODY_LIMIT = 64 * 1024
 SERVICE = AgentService()
@@ -52,33 +125,13 @@ HTTP_ERRORS = {
     "UPSTREAM_LIMIT": 503,
     "UPSTREAM_TIMEOUT": 504,
 }
-
-
-def _json_object(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("Duplicate key")
-    return obj
-
-
-def _invalid_json(_):
-    raise ValueError("Invalid JSON number")
-
-
-def _allowed_origin(request: Request, origin: str) -> bool:
-    if origin in LOCAL_ORIGINS:
-        return True
-    parsed = urlparse(origin)
-    return (
-        parsed.scheme == "http"
-        and parsed.hostname in {"localhost", "127.0.0.1"}
-        and origin == str(request.base_url).rstrip("/")
-    )
+HTTP_STATUS_DESCRIPTIONS = {413: "Content Too Large", 422: "Unprocessable Content"}
 
 
 async def check_request(request):
-    origin = request.headers.get("origin")
-    if origin is not None and not _allowed_origin(request, origin):
+    if (origin := request.headers.get("origin")) is not None and not allowed_origin(
+        request, origin, LOCAL_ORIGINS
+    ):
         raise BridgeError(
             "ORIGIN_FORBIDDEN", "This origin is outside the local workbench."
         )
@@ -90,26 +143,18 @@ async def check_request(request):
         != "application/json"
     ):
         raise BridgeError("UNSUPPORTED_MEDIA_TYPE", "Use application/json.")
-    raw = bytearray()
-    async for chunk in request.stream():
-        if len(raw) + len(chunk) > BODY_LIMIT:
-            raise BridgeError("BODY_TOO_LARGE", "The request exceeds 64 KiB.")
-        raw.extend(chunk)
-    if request.method == "DELETE":
-        if raw:
-            raise BridgeError("BAD_REQUEST", "Deletion accepts an empty body.")
-        return
-    try:
-        body = json.loads(
-            raw.decode("utf-8"),
-            object_pairs_hook=_json_object,
-            parse_constant=_invalid_json,
+    _, err = await read_bounded_json(
+        request, max_bytes=BODY_LIMIT, reject_duplicates=True
+    )
+    if err == "BODY_TOO_LARGE":
+        raise BridgeError("BODY_TOO_LARGE", "The request exceeds 64 KiB.")
+    if err == "BAD_REQUEST":
+        raise BridgeError(
+            "BAD_REQUEST",
+            "Deletion accepts an empty body."
+            if request.method == "DELETE"
+            else "Invalid UTF-8 JSON.",
         )
-        json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (UnicodeError, ValueError, RecursionError):
-        raise BridgeError("BAD_REQUEST", "Invalid UTF-8 JSON.") from None
-    request._body = bytes(raw)
-    request._json = body
 
 
 def failure(error):
@@ -132,18 +177,17 @@ class LocalAgentRoute(APIRoute):
                 await check_request(request)
                 return await handler(request)
             except RequestValidationError as exc:
-                # Only schema-owned names may appear in errors (extra keys are untrusted).
                 fields = set(SendMessage.model_fields) | set(
                     RecoverMessage.model_fields
                 )
-                locations = [
-                    ".".join(str(k) for k in error["loc"] if k in fields)
-                    for error in exc.errors()[:3]
+                locs = [
+                    ".".join(str(k) for k in err["loc"] if k in fields)
+                    for err in exc.errors()[:3]
                 ]
                 return failure(
                     BridgeError(
                         "INVALID_INPUT",
-                        "Invalid field: " + ", ".join(filter(None, locations)),
+                        "Invalid field: " + ", ".join(filter(None, locs)),
                     )
                 )
             except BridgeError as exc:
@@ -154,21 +198,13 @@ class LocalAgentRoute(APIRoute):
 
 @asynccontextmanager
 async def lifespan(app):
-    service = SERVICE
-    service.lifespan_users += 1
+    SERVICE.lifespan_users += 1
     try:
         yield
     finally:
-        service.lifespan_users -= 1
-        if not service.lifespan_users:
-            await service.close()
-
-
-# Pin RFC 9110 phrases so OpenAPI output stays identical across Python 3.12 and 3.13+.
-HTTP_STATUS_DESCRIPTIONS = {
-    413: "Content Too Large",
-    422: "Unprocessable Content",
-}
+        SERVICE.lifespan_users -= 1
+        if not SERVICE.lifespan_users:
+            await SERVICE.close()
 
 
 router = APIRouter(
@@ -176,21 +212,34 @@ router = APIRouter(
     prefix="/agent",
     route_class=LocalAgentRoute,
     responses={
-        code: {
+        c: {
             "model": AgentError,
             **(
-                {"description": HTTP_STATUS_DESCRIPTIONS[code]}
-                if code in HTTP_STATUS_DESCRIPTIONS
+                {"description": HTTP_STATUS_DESCRIPTIONS[c]}
+                if c in HTTP_STATUS_DESCRIPTIONS
                 else {}
             ),
         }
-        for code in sorted(set(HTTP_ERRORS.values()))
+        for c in sorted(set(HTTP_ERRORS.values()))
     },
 )
 
 
 def owner(request):
     return SERVICE.owner(request.cookies.get(COOKIE))
+
+
+def login_owner(request, response):
+    response.headers["Cache-Control"] = "no-store"
+    identity = owner(request)
+    if (
+        not identity
+        or request.url.hostname not in {"127.0.0.1", "localhost"}
+        or request.client is None
+        or request.client.host not in {"127.0.0.1", "::1"}
+    ):
+        raise BridgeError("ORIGIN_FORBIDDEN", "Use the local workbench.")
+    return identity
 
 
 @router.get("/status", response_model=AgentStatus)
@@ -209,28 +258,14 @@ async def status(request: Request, response: Response):
         "codex" if identity in SERVICE.by_owner else ""
     )
     info = codex_status()
-    catalog = SERVICE.catalog
     models = (
-        await catalog.load()
+        await SERVICE.catalog.load()
         if info["configured"] and SERVICE.login.state not in {"starting", "waiting"}
         else []
     )
     return AgentStatus(
         **info, models=models, pending_login=SERVICE.login.pending(identity)
     )
-
-
-def login_owner(request, response):
-    response.headers["Cache-Control"] = "no-store"
-    identity = owner(request)
-    if (
-        not identity
-        or request.url.hostname not in {"127.0.0.1", "localhost"}
-        or request.client is None
-        or request.client.host not in {"127.0.0.1", "::1"}
-    ):
-        raise BridgeError("ORIGIN_FORBIDDEN", "Use the local workbench.")
-    return identity
 
 
 @router.post("/login", response_model=LoginStatus)
@@ -300,6 +335,5 @@ async def cancel(
 @router.delete("/sessions/{session_id}", response_model=DeleteStatus)
 async def delete(session_id: UUID, request: Request):
     identity = owner(request)
-    session = SERVICE.session(identity, session_id)
-    await SERVICE.delete(identity, session)
+    await SERVICE.delete(identity, SERVICE.session(identity, session_id))
     return DeleteStatus(session_id=session_id, deleted=True)

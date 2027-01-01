@@ -2,22 +2,26 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, FileSpreadsheet, Sparkles, Upload, X } from 'lucide-react';
 import { useLanguage } from '../LanguageContext';
 import { formatErrorDetail } from '../hooks/workbenchHelpers';
+import { formatCny } from '../portfolioViewUtils';
 import { runViewTransition } from '../utils/viewTransition';
 import HoldingsImportReviewList from './HoldingsImportReviewList';
-import '../styles/importModal.css';
 
-const money = value => Number.isFinite(value) ? `¥${Number(value).toFixed(2)}` : '¥0.00';
+const money = value => formatCny(value, '¥0.00');
+const AI_STATUS_KEYS = {
+    applied: 'import_ai_status_applied',
+    unconfigured: 'import_ai_status_unconfigured',
+    failed_fallback: 'import_ai_status_failed'
+};
 
 function decodeFileBytes(buffer) {
-    try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-    } catch {
+    for (const [encoding, options] of [['utf-8', { fatal: true }], ['gb18030'], ['utf-8']]) {
         try {
-            return new TextDecoder('gb18030').decode(buffer);
+            return new TextDecoder(encoding, options).decode(buffer);
         } catch {
-            return new TextDecoder('utf-8').decode(buffer);
+            // Try fallback encoding.
         }
     }
+    return '';
 }
 
 function hydrateDraftItems(groupedItems, fundCodes) {
@@ -57,12 +61,9 @@ export default function HoldingsImportModal({
     const [unmatchedDecisions, setUnmatchedDecisions] = useState({});
     const [applyCash, setApplyCash] = useState(true);
     const closeRef = useRef(null);
+
     const requestClose = useCallback(() => {
-        runViewTransition({
-            scope: 'modal',
-            type: 'modal-close',
-            update: onClose
-        });
+        runViewTransition({ scope: 'modal', type: 'modal-close', update: onClose });
     }, [onClose]);
 
     useEffect(() => {
@@ -79,21 +80,24 @@ export default function HoldingsImportModal({
             return undefined;
         }
         closeRef.current?.focus();
-        const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); requestClose(); } };
+        const onKey = event => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                requestClose();
+            }
+        };
         document.addEventListener('keydown', onKey);
         return () => document.removeEventListener('keydown', onKey);
     }, [open, requestClose]);
 
-    const workbenchFundsMap = useMemo(() => (
-        Object.fromEntries(fundCodes.map(code => [code, fundNames[code] || code]))
-    ), [fundCodes, fundNames]);
-
-    const currentHoldingsNumbers = useMemo(() => (
-        Object.fromEntries(
-            Object.entries(initialHoldings || {})
-                .map(([code, val]) => [code, parseFloat(val)])
-                .filter(([, num]) => Number.isFinite(num) && num >= 0)
-        )
+    const workbenchFundsMap = useMemo(
+        () => Object.fromEntries(fundCodes.map(c => [c, fundNames[c] || c])),
+        [fundCodes, fundNames]
+    );
+    const currentHoldingsNumbers = useMemo(() => Object.fromEntries(
+        Object.entries(initialHoldings || {})
+            .map(([c, v]) => [c, parseFloat(v)])
+            .filter(([, n]) => Number.isFinite(n) && n >= 0)
     ), [initialHoldings]);
 
     const runParse = async (overrideMonth = null) => {
@@ -128,7 +132,7 @@ export default function HoldingsImportModal({
             setItems(hydrateDraftItems(data.grouped_items, fundCodes));
             setSelectedRoles(data.available_roles || []);
             setUnmatchedDecisions(
-                Object.fromEntries((data.unmatched_existing_holdings || []).map(item => [item.code, 'keep']))
+                Object.fromEntries((data.unmatched_existing_holdings || []).map(i => [i.code, 'keep']))
             );
             setApplyCash(true);
         } catch (err) {
@@ -155,44 +159,41 @@ export default function HoldingsImportModal({
     };
 
     const roleSet = useMemo(() => new Set(selectedRoles), [selectedRoles]);
+    const computedItems = useMemo(() => items.map(item => {
+        const rows = item.source_rows.map(row => ({
+            ...row,
+            roleAllowed: !row.role || !roleSet.size || roleSet.has(row.role)
+        }));
+        const active = rows.filter(row => row.roleAllowed && row.included);
+        const computedAmount = Number(
+            active.reduce((sum, row) => sum + Number(row.amount || 0), 0).toFixed(2)
+        );
+        return {
+            ...item,
+            source_rows: rows,
+            hasActiveRows: active.length > 0,
+            effectiveIncluded: Boolean(item.included && item.bucket !== 'exclude' && active.length > 0),
+            computedAmount
+        };
+    }), [items, roleSet]);
 
-    const computedItems = useMemo(() => (
-        items.map(item => {
-            const rowsWithRole = item.source_rows.map(row => ({
-                ...row,
-                roleAllowed: !row.role || roleSet.size === 0 || roleSet.has(row.role)
-            }));
-            const activeSourceRows = rowsWithRole.filter(row => row.roleAllowed && row.included);
-            const hasActiveRows = activeSourceRows.length > 0;
-            const computedAmount = Number(
-                activeSourceRows
-                    .reduce((sum, row) => sum + Number(row.amount || 0), 0)
-                    .toFixed(2)
-            );
-            const effectiveIncluded = Boolean(item.included && item.bucket !== 'exclude' && hasActiveRows);
-            return { ...item, source_rows: rowsWithRole, hasActiveRows, effectiveIncluded, computedAmount };
-        })
-    ), [items, roleSet]);
+    const resolvedCodes = useMemo(() => new Set(computedItems.flatMap(item => {
+        if (!item.effectiveIncluded) return [];
+        if (item.bucket === 'fund' && item.selectedCode) return [item.selectedCode];
+        return item.bucket === 'risk_free' ? ['RiskFree'] : [];
+    })), [computedItems]);
 
-    const activeItems = computedItems.filter(item => item.bucket !== 'exclude');
-    const excludedItems = computedItems.filter(item => item.bucket === 'exclude');
-
-    const resolvedImportCodes = useMemo(() => {
-        const set = new Set();
-        for (const item of computedItems) {
-            if (!item.effectiveIncluded) continue;
-            if (item.bucket === 'fund' && item.selectedCode) set.add(item.selectedCode);
-            if (item.bucket === 'risk_free') set.add('RiskFree');
-        }
-        return set;
-    }, [computedItems]);
-
-    const visibleUnmatched = useMemo(() => (
-        (parsed?.unmatched_existing_holdings || []).filter(row => !resolvedImportCodes.has(row.code))
-    ), [parsed, resolvedImportCodes]);
+    const visibleUnmatched = useMemo(
+        () => (parsed?.unmatched_existing_holdings || []).filter(r => !resolvedCodes.has(r.code)),
+        [parsed, resolvedCodes]
+    );
 
     const totals = useMemo(() => {
-        let fundTotal = 0, riskFreeTotal = 0, cashTotal = 0, needsReview = 0, newPoolAdds = 0;
+        let fundTotal = 0;
+        let riskFreeTotal = 0;
+        let cashTotal = 0;
+        let needsReview = 0;
+        let newPoolAdds = 0;
         let hasActiveCash = false;
         for (const item of computedItems) {
             if (!item.effectiveIncluded) continue;
@@ -217,30 +218,31 @@ export default function HoldingsImportModal({
         };
     }, [computedItems, fundCodes]);
 
-    const toggleItem = groupId => setItems(prev => prev.map(item => {
-        if (item.group_id !== groupId) return item;
-        const nextIncluded = !item.included;
-        if (nextIncluded && item.bucket === 'exclude') {
-            return { ...item, included: true, bucket: 'fund', selectedCode: null, selectedName: null };
-        }
-        return { ...item, included: nextIncluded };
-    }));
+    const patchItem = (groupId, fn) => setItems(
+        prev => prev.map(item => (item.group_id === groupId ? fn(item) : item))
+    );
 
-    const changeBucket = (groupId, nextBucket) => setItems(prev => prev.map(item => {
-        if (item.group_id !== groupId) return item;
-        const included = nextBucket !== 'exclude';
-        const hasRealFund = item.matched_code && !['Cash', 'RiskFree'].includes(item.matched_code);
-        const selectedCode = nextBucket === 'cash' ? 'Cash'
-            : nextBucket === 'risk_free' ? 'RiskFree'
-                : (nextBucket === 'fund' && hasRealFund ? item.matched_code : null);
-        const selectedName = nextBucket === 'cash' ? 'Cash'
-            : nextBucket === 'risk_free' ? 'RiskFree'
-                : (nextBucket === 'fund' && hasRealFund ? item.matched_name : null);
-        return { ...item, bucket: nextBucket, included, selectedCode, selectedName };
-    }));
-
-    const pickCandidate = (groupId, cand) => setItems(prev => prev.map(item => (
-        item.group_id === groupId ? {
+    const reviewActions = {
+        toggleItem: id => patchItem(id, item => (
+            !item.included && item.bucket === 'exclude'
+                ? { ...item, included: true, bucket: 'fund', selectedCode: null, selectedName: null }
+                : { ...item, included: !item.included }
+        )),
+        changeBucket: (id, bucket) => patchItem(id, item => {
+            const realFund = item.matched_code && !['Cash', 'RiskFree'].includes(item.matched_code);
+            const selectedCode = bucket === 'cash'
+                ? 'Cash'
+                : bucket === 'risk_free'
+                    ? 'RiskFree'
+                    : (bucket === 'fund' && realFund ? item.matched_code : null);
+            const selectedName = bucket === 'cash'
+                ? 'Cash'
+                : bucket === 'risk_free'
+                    ? 'RiskFree'
+                    : (bucket === 'fund' && realFund ? item.matched_name : null);
+            return { ...item, bucket, included: bucket !== 'exclude', selectedCode, selectedName };
+        }),
+        pickCandidate: (id, cand) => patchItem(id, item => ({
             ...item,
             bucket: 'fund',
             included: true,
@@ -248,32 +250,19 @@ export default function HoldingsImportModal({
             selectedName: cand.name,
             asset_category: cand.asset_category || item.asset_category,
             addToPool: !fundCodes.includes(cand.code)
-        } : item
-    )));
-
-    const toggleAddToPool = groupId => setItems(prev => prev.map(item => (
-        item.group_id === groupId ? { ...item, addToPool: !item.addToPool } : item
-    )));
-
-    const toggleSourceRow = (groupId, rowId) => setItems(prev => prev.map(item => (
-        item.group_id === groupId ? {
+        })),
+        toggleAddToPool: id => patchItem(id, item => ({ ...item, addToPool: !item.addToPool })),
+        toggleSourceRow: (id, rowId) => patchItem(id, item => ({
             ...item,
-            source_rows: item.source_rows.map(row => (
-                row.row_id === rowId ? { ...row, included: !row.included } : row
-            ))
-        } : item
-    )));
-
-    const toggleRole = role => setSelectedRoles(prev => (
-        prev.includes(role) ? prev.filter(item => item !== role) : [...prev, role]
-    ));
+            source_rows: item.source_rows.map(r => (r.row_id === rowId ? { ...r, included: !r.included } : r))
+        }))
+    };
 
     const handleConfirm = () => {
         if (totals.needsReview > 0) return;
         const byCode = new Map();
         let riskFreeAmount = null;
         let hasCash = false;
-
         for (const item of computedItems) {
             if (!item.effectiveIncluded) continue;
             if (item.bucket === 'fund' && item.selectedCode) {
@@ -296,31 +285,30 @@ export default function HoldingsImportModal({
                 hasCash = true;
             }
         }
-
-        const activeUnmatchedDecisions = Object.fromEntries(
-            visibleUnmatched.map(row => [row.code, unmatchedDecisions[row.code] || 'keep'])
-        );
-
         onConfirmImport({
             fundEntries: [...byCode.values()],
             riskFreeAmount,
             cashAmount: totals.cashTotal,
             applyCash: applyCash && hasCash && totals.cashTotal > 0,
-            unmatchedDecisions: activeUnmatchedDecisions
+            unmatchedDecisions: Object.fromEntries(
+                visibleUnmatched.map(row => [row.code, unmatchedDecisions[row.code] || 'keep'])
+            )
         });
         requestClose();
     };
 
     if (!open) return null;
+    const activeItems = computedItems.filter(item => item.bucket !== 'exclude');
+    const excludedItems = computedItems.filter(item => item.bucket === 'exclude');
 
     return (
-        <div className="import-modal-overlay" onMouseDown={e => { if (e.target === e.currentTarget) requestClose(); }}>
-            <section
-                className="import-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="holdings-import-title"
-            >
+        <div
+            className="import-modal-overlay"
+            onMouseDown={event => {
+                if (event.target === event.currentTarget) requestClose();
+            }}
+        >
+            <section className="import-modal" role="dialog" aria-modal="true" aria-labelledby="holdings-import-title">
                 <header className="import-modal-head">
                     <div>
                         <h3 id="holdings-import-title">
@@ -329,49 +317,43 @@ export default function HoldingsImportModal({
                         </h3>
                         <p className="panel-copy">{t('import_subtitle')}</p>
                     </div>
-                    <button ref={closeRef} type="button" className="agent-icon-btn" aria-label={t('import_close')} onClick={requestClose}>
+                    <button
+                        ref={closeRef} type="button" className="agent-icon-btn"
+                        aria-label={t('import_close')} onClick={requestClose}
+                    >
                         <X size={18} />
                     </button>
                 </header>
 
                 <div className="import-modal-body">
                     {error && <div role="alert" className="inline-alert inline-alert-danger">{error}</div>}
-
                     {!parsed ? (
                         <div className="import-input-stage">
                             <div className="import-tabs" role="tablist">
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={tab === 'csv'}
-                                    className={`import-tab-btn${tab === 'csv' ? ' is-active' : ''}`}
-                                    onClick={() => { setTab('csv'); setError(''); }}
-                                >
-                                    <Upload size={14} aria-hidden="true" />
-                                    {t('import_tab_csv')}
-                                </button>
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={tab === 'text'}
-                                    className={`import-tab-btn${tab === 'text' ? ' is-active' : ''}`}
-                                    disabled={readingFile}
-                                    onClick={() => { setTab('text'); setError(''); }}
-                                >
-                                    <Sparkles size={14} aria-hidden="true" />
-                                    {t('import_tab_text')}
-                                </button>
+                                {[
+                                    ['csv', Upload, 'import_tab_csv', false],
+                                    ['text', Sparkles, 'import_tab_text', readingFile]
+                                ].map(([id, Icon, labelKey, disabled]) => (
+                                    <button
+                                        key={id} type="button" role="tab"
+                                        aria-selected={tab === id} disabled={disabled}
+                                        className={`import-tab-btn${tab === id ? ' is-active' : ''}`}
+                                        onClick={() => {
+                                            setTab(id);
+                                            setError('');
+                                        }}
+                                    >
+                                        <Icon size={14} aria-hidden="true" />
+                                        {t(labelKey)}
+                                    </button>
+                                ))}
                             </div>
-
                             {tab === 'csv' ? (
                                 <div className="import-upload-box">
                                     <label className="form-label" htmlFor="holdings-csv-file">{t('import_file_label')}</label>
                                     <input
-                                        id="holdings-csv-file"
-                                        type="file"
-                                        accept=".csv,.txt,.tsv"
-                                        disabled={readingFile || loading}
-                                        onChange={handleFileChange}
+                                        id="holdings-csv-file" type="file" accept=".csv,.txt,.tsv"
+                                        disabled={readingFile || loading} onChange={handleFileChange}
                                     />
                                     {fileName && (
                                         <p className={readingFile ? 'ledger-meta-note wait-indicator' : 'ledger-meta-note'}>
@@ -383,16 +365,12 @@ export default function HoldingsImportModal({
                                 <div className="form-group">
                                     <label className="form-label" htmlFor="holdings-paste-text">{t('import_text_label')}</label>
                                     <textarea
-                                        id="holdings-paste-text"
-                                        className="form-input import-textarea"
-                                        rows={6}
-                                        value={rawContent}
-                                        onChange={e => setRawContent(e.target.value)}
+                                        id="holdings-paste-text" className="form-input import-textarea" rows={6}
+                                        value={rawContent} onChange={e => setRawContent(e.target.value)}
                                         placeholder={t('import_text_placeholder')}
                                     />
                                 </div>
                             )}
-
                             <div className="import-ai-box">
                                 <label className="checkbox-label">
                                     <input type="checkbox" checked={useAi} onChange={e => setUseAi(e.target.checked)} />
@@ -418,14 +396,10 @@ export default function HoldingsImportModal({
                                         <label className="import-month-picker">
                                             <span className={loading ? 'wait-indicator' : undefined}>{t('import_month_label')}</span>
                                             <select
-                                                className="form-input"
-                                                value={parsed.selected_month || ''}
-                                                disabled={loading}
-                                                onChange={e => void runParse(e.target.value)}
+                                                className="form-input" value={parsed.selected_month || ''}
+                                                disabled={loading} onChange={e => void runParse(e.target.value)}
                                             >
-                                                {parsed.available_months.map(month => (
-                                                    <option key={month} value={month}>{month}</option>
-                                                ))}
+                                                {parsed.available_months.map(m => <option key={m} value={m}>{m}</option>)}
                                             </select>
                                         </label>
                                     )}
@@ -434,11 +408,18 @@ export default function HoldingsImportModal({
                                             <span>{t('import_roles_label')}</span>
                                             <div>
                                                 {parsed.available_roles.map(role => (
-                                                    <label key={role} className={`import-role-chip${selectedRoles.includes(role) ? ' is-selected' : ''}`}>
+                                                    <label
+                                                        key={role}
+                                                        className={`import-role-chip${selectedRoles.includes(role) ? ' is-selected' : ''}`}
+                                                    >
                                                         <input
                                                             type="checkbox"
                                                             checked={selectedRoles.includes(role)}
-                                                            onChange={() => toggleRole(role)}
+                                                            onChange={() => setSelectedRoles(prev => (
+                                                                prev.includes(role)
+                                                                    ? prev.filter(r => r !== role)
+                                                                    : [...prev, role]
+                                                            ))}
                                                         />
                                                         <span>{role}</span>
                                                     </label>
@@ -450,26 +431,26 @@ export default function HoldingsImportModal({
                             )}
 
                             {!parsed.catalog_available && (
-                                <div role="status" className="inline-alert inline-alert-warning">{t('import_catalog_offline_warn')}</div>
+                                <div role="status" className="inline-alert inline-alert-warning">
+                                    {t('import_catalog_offline_warn')}
+                                </div>
                             )}
-                            {parsed.ai_status === 'applied' && (
-                                <div role="status" className="import-status-note">{t('import_ai_status_applied')}</div>
-                            )}
-                            {parsed.ai_status === 'unconfigured' && (
-                                <div role="status" className="import-status-note">{t('import_ai_status_unconfigured')}</div>
-                            )}
-                            {parsed.ai_status === 'failed_fallback' && (
-                                <div role="status" className="import-status-note">{t('import_ai_status_failed')}</div>
+                            {AI_STATUS_KEYS[parsed.ai_status] && (
+                                <div role="status" className="import-status-note">{t(AI_STATUS_KEYS[parsed.ai_status])}</div>
                             )}
 
                             <div className="import-kpi-grid">
-                                <div className="import-kpi"><span>{t('import_kpi_funds')}</span><strong>{money(totals.fundTotal)}</strong></div>
-                                <div className="import-kpi"><span>{t('import_kpi_risk_free')}</span><strong>{money(totals.riskFreeTotal)}</strong></div>
-                                <div className="import-kpi"><span>{t('import_kpi_cash')}</span><strong>{money(totals.cashTotal)}</strong></div>
-                                <div className={`import-kpi${totals.needsReview > 0 ? ' is-warn' : ''}`}>
-                                    <span>{t('import_kpi_needs_review')}</span>
-                                    <strong>{totals.needsReview}</strong>
-                                </div>
+                                {[
+                                    ['import_kpi_funds', money(totals.fundTotal), false],
+                                    ['import_kpi_risk_free', money(totals.riskFreeTotal), false],
+                                    ['import_kpi_cash', money(totals.cashTotal), false],
+                                    ['import_kpi_needs_review', totals.needsReview, totals.needsReview > 0]
+                                ].map(([key, val, warn]) => (
+                                    <div key={key} className={`import-kpi${warn ? ' is-warn' : ''}`}>
+                                        <span>{t(key)}</span>
+                                        <strong>{val}</strong>
+                                    </div>
+                                ))}
                             </div>
 
                             {totals.needsReview > 0 && (
@@ -479,29 +460,13 @@ export default function HoldingsImportModal({
                                 </div>
                             )}
 
-                            <HoldingsImportReviewList
-                                items={activeItems}
-                                fundCodes={fundCodes}
-                                onToggleItem={toggleItem}
-                                onChangeBucket={changeBucket}
-                                onPickCandidate={pickCandidate}
-                                onToggleAddToPool={toggleAddToPool}
-                                onToggleSourceRow={toggleSourceRow}
-                            />
+                            <HoldingsImportReviewList items={activeItems} fundCodes={fundCodes} actions={reviewActions} t={t} />
 
                             {excludedItems.length > 0 && (
                                 <details className="workbench-drawer">
                                     <summary>{t('import_excluded_drawer_toggle').replace('{count}', excludedItems.length)}</summary>
                                     <div className="drawer-content">
-                                        <HoldingsImportReviewList
-                                            items={excludedItems}
-                                            fundCodes={fundCodes}
-                                            onToggleItem={toggleItem}
-                                            onChangeBucket={changeBucket}
-                                            onPickCandidate={pickCandidate}
-                                            onToggleAddToPool={toggleAddToPool}
-                                            onToggleSourceRow={toggleSourceRow}
-                                        />
+                                        <HoldingsImportReviewList items={excludedItems} fundCodes={fundCodes} actions={reviewActions} t={t} />
                                     </div>
                                 </details>
                             )}
@@ -513,26 +478,25 @@ export default function HoldingsImportModal({
                                     <ul>
                                         {visibleUnmatched.map(row => (
                                             <li key={row.code}>
-                                                <span><strong>{row.name}</strong> <span className="asset-code">{row.code}</span></span>
+                                                <span>
+                                                    <strong>{row.name}</strong>{' '}
+                                                    <span className="asset-code">{row.code}</span>
+                                                </span>
                                                 <div className="import-unmatched-radios">
-                                                    <label>
-                                                        <input
-                                                            type="radio"
-                                                            name={`unmatched-${row.code}`}
-                                                            checked={(unmatchedDecisions[row.code] || 'keep') === 'keep'}
-                                                            onChange={() => setUnmatchedDecisions(prev => ({ ...prev, [row.code]: 'keep' }))}
-                                                        />
-                                                        {t('import_unmatched_keep').replace('{amount}', money(row.current_amount))}
-                                                    </label>
-                                                    <label>
-                                                        <input
-                                                            type="radio"
-                                                            name={`unmatched-${row.code}`}
-                                                            checked={unmatchedDecisions[row.code] === 'zero'}
-                                                            onChange={() => setUnmatchedDecisions(prev => ({ ...prev, [row.code]: 'zero' }))}
-                                                        />
-                                                        {t('import_unmatched_zero')}
-                                                    </label>
+                                                    {[
+                                                        ['keep', t('import_unmatched_keep').replace('{amount}', money(row.current_amount))],
+                                                        ['zero', t('import_unmatched_zero')]
+                                                    ].map(([choice, label]) => (
+                                                        <label key={choice}>
+                                                            <input
+                                                                type="radio"
+                                                                name={`unmatched-${row.code}`}
+                                                                checked={(unmatchedDecisions[row.code] || 'keep') === choice}
+                                                                onChange={() => setUnmatchedDecisions(prev => ({ ...prev, [row.code]: choice }))}
+                                                            />
+                                                            {label}
+                                                        </label>
+                                                    ))}
                                                 </div>
                                             </li>
                                         ))}
@@ -545,7 +509,6 @@ export default function HoldingsImportModal({
                                     {t('import_target_protect_notice')}
                                 </div>
                             )}
-
                             {totals.hasActiveCash && totals.cashTotal > 0 && (
                                 <label className="checkbox-label import-cash-toggle">
                                     <input type="checkbox" checked={applyCash} onChange={e => setApplyCash(e.target.checked)} />
@@ -561,9 +524,7 @@ export default function HoldingsImportModal({
                         <>
                             <button type="button" className="btn btn-secondary" onClick={requestClose}>{t('import_close')}</button>
                             <button
-                                type="button"
-                                className="btn btn-primary"
-                                aria-busy={loading}
+                                type="button" className="btn btn-primary" aria-busy={loading}
                                 disabled={readingFile || loading || !rawContent.trim()}
                                 onClick={() => void runParse(null)}
                             >
@@ -573,12 +534,17 @@ export default function HoldingsImportModal({
                         </>
                     ) : (
                         <>
-                            <button type="button" className="btn btn-secondary" onClick={() => { setParsed(null); setError(''); }}>
+                            <button
+                                type="button" className="btn btn-secondary"
+                                onClick={() => {
+                                    setParsed(null);
+                                    setError('');
+                                }}
+                            >
                                 {t('import_back_btn')}
                             </button>
                             <button
-                                type="button"
-                                className="btn btn-primary"
+                                type="button" className="btn btn-primary"
                                 disabled={loading || totals.needsReview > 0}
                                 onClick={handleConfirm}
                             >

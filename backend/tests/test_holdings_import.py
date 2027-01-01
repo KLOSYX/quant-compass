@@ -334,7 +334,7 @@ def test_ask_json_real_paths_for_gemini_and_openai_and_rejects_booleans_and_nan(
 ):
     from types import SimpleNamespace
     from agent import holdings_import_ai
-    from agent.config import AgentConfig
+    from agent.holdings_import_ai import AgentConfig
 
     class FakeGenaiClient:
         def __init__(self, **kwargs):

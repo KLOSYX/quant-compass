@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from agent.workbench_context import WorkbenchContext
 from api import routes
-from core.audit_store import AuditStore
+from core.audit import AuditStore
 from core.domain import ReturnQuality
 from main import app
 
